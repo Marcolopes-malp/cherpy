@@ -28,6 +28,8 @@ MODELS = [
     'fish', 'cup-coffee', 'pie', 'mincemeat-pie', 'bowl-soup', 'bowl-broth', 'loaf', 'loaf-round', 'plate',
     # Utensílios e despensa (casa da fazenda e armazém)
     'pot-stew', 'frying-pan', 'cutting-board', 'knife-block', 'barrel', 'bag', 'honey', 'cheese',
+    # Rancho: ovos, leite e pratos com ovo/leite
+    'egg', 'egg-cooked', 'carton', 'pancakes', 'pudding', 'cake', 'bag-flat',
 ]
 
 

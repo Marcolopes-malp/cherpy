@@ -38,6 +38,7 @@ vale-dourado/
 │   ├── models_animals.js    # (gerado) galinha, pato, porco, ovelha e vaca
 │   ├── models_food.js       # (gerado) colheitas, pratos e utensílios de cozinha
 │   ├── state.js             # Regras de jogo, inventário, plantio, loja e save local
+│   ├── ranch.js             # Rancho: construções do jogador, animais, produtos, feno e filhotes
 │   ├── audio.js             # Efeitos sonoros procedurais (Web Audio API)
 │   ├── sprites.js           # Ícones HD, atlas procedural e modo 2D clássico
 │   ├── assets3d.js          # Materiais Cozy Fantasy, prompts V2Fun e exportador .GLB
@@ -78,14 +79,34 @@ Na câmera de 3ª pessoa, o telhado some quando você entra (vista em corte).
 
 ## 🐄 Construções, Animais e Comida (kits da pasta `Pacotes/`)
 
-- **Construções rurais** (Farm Buildings — Quaternius): Celeiro Grande, Silo & Paiol, Galinheiro, Galpão Aberto, Caixa d'Água, Catavento e Poço do Pasto na fazenda; Moinho de Vento, Silo e Estábulo na vila. Moinhos giram, telhados ficam nevados no inverno, tudo tem colisão e **E** mostra detalhes. O **Poço do Pasto** enche o regador.
-- **Animais** (FarmAnimals_v1): galinhas perto do galinheiro, vacas e ovelhas no pasto, porcos no galpão e patos nadando na lagoa e no Lago Espelhado. Eles passeiam pelo cercado; com **E** você faz carinho (+1 coração por dia e um pouquinho de energia).
+- **Construções rurais** (Farm Buildings — Quaternius): Silo & Paiol, Galpão Aberto, Caixa d'Água, Catavento e Poço do Pasto na fazenda; Moinho de Vento, Silo e Estábulo na vila. Moinhos giram, telhados ficam nevados no inverno, tudo tem colisão e **E** mostra detalhes. O **Poço do Pasto** enche o regador. Galinheiro, Estábulo e Celeiro Grande agora são **construídos por você** (veja Rancho).
+- **Animais** (FarmAnimals_v1): patos selvagens nadam na lagoa e no Lago Espelhado e o Estábulo da Vila tem uma vaca, uma ovelha e uma galinha. Com **E** você faz carinho. Os seus próprios animais vêm do Rancho.
 - **Comida** (Kenney Food Kit): colheitas maduras nos canteiros (abóbora, melancia, morangos, oxicocos, chirívias e raízes de inverno), itens na mão em 1ª pessoa (peixes, café, tortas, sopa, ensopado, pão de milho, peixe assado), a cozinha da casa (panela no fogão, frigideira, tábua com queijo, faqueiro, cesta de legumes, pão e café na mesa) e os caixotes do Armazém.
 - **Energia**: máximo de 250 (Fruta Estelar +50); enxada, machado, picareta e regador gastam 1, a vara de pesca gasta 2. Regar solo já molhado não gasta nada.
 
+### 🐔 Rancho: construir, comprar, cuidar e ter filhotes
+
+1. **Construir** — Mesa de Fabricação (**C**) → aba **Construções**. Cada obra custa ouro + materiais e vira um *kit* na mochila:
+
+   | Construção | Tamanho | Animais | Custo |
+   |---|---|---|---|
+   | Galinheiro | 3x3 | 6 aves (galinha, pato) | 300g, 50 madeira, 15 pedra, 10 fibra |
+   | Estábulo | 4x4 | 4 (vaca, ovelha, porco) | 700g, 90 madeira, 30 pedra |
+   | Celeiro Grande | 6x6 | 10 (vaca, ovelha, porco) | 1600g, 160 madeira, 60 pedra, 6 cobre |
+
+   Com o kit na mão, mire no chão: a prévia fica **verde** onde cabe e **vermelha** no que atrapalha (árvore, pedra, plantação, outra construção, porta bloqueada). A porta vira para você; clique com o **botão direito** para construir. O pasto cercado já vem com duas clareiras livres. Um abrigo vazio pode ser desmontado (o kit volta).
+2. **Comprar** — Armazém do Pedro → aba **Animais**: fêmea ou macho de galinha, pato, vaca, ovelha e porco. Eles vão para o abrigo certo que tiver vaga.
+3. **Rotina** — de manhã saem pela porta e passeiam em frente ao abrigo; à tarde, na chuva e quase todo o inverno ficam dentro. Mire num animal: **E** faz carinho (amizade/corações), com o **Balde de Ordenha** tira leite da vaca, com a **Tesoura de Tosa** tosquia a ovelha, com **Feno** na mão alimenta. **E** no abrigo abre o painel com todos eles (carinho, feno, ordenhar, tosquiar, vender, ninho e liga/desliga filhotes).
+4. **Comida** — no sol eles pastam sozinhos; na chuva e no inverno cada um come 1 feno do **Silo & Paiol** por noite (a foice no mato guarda feno lá; o Armazém vende fardos). Sem feno passam fome, perdem amizade e não produzem.
+5. **Produtos** — galinha: 1 ovo/dia; pata: ovo grande a cada 2 dias (no chão perto do abrigo, ou no ninho quando chove); vaca: leite todo dia; ovelha: lã a cada 3 dias; porco: fuça trufas nos dias de sol. Mais corações = mais chance de produto Estrela ★.
+6. **Filhotes** — macho e fêmea da mesma espécie no mesmo abrigo, alimentados e com 3+ corações, podem ter filhote (galinha choca 3 dias, vaca gesta 6). O filhote nasce com metade do tamanho, cresce um pouco a cada dia e vira adulto em 3–5 dias. Animais podem ser vendidos no painel do abrigo.
+7. **Receitas novas no fogão** — Ovo Frito, Omelete, Queijo Minas, Panquecas, Pudim de Leite, Pão de Queijo, Omelete de Trufa e Bolo de Fubá (ovo de pata vale como ovo).
+
+**Loja ampliada**: além das sementes, o Armazém vende Feno, Balde de Ordenha, Tesoura de Tosa, Farinha de Trigo, Açúcar, Café, Aspersor, Adubo de Qualidade (mais Estrela ★), Adubo Rápido (cresce ~1/3 mais rápido), Espantalho, Cerca de Madeira e Buquê de Flores (todo morador adora).
+
 ### 🧱 Colisão no tamanho real (hitbox dinâmica)
 
-A colisão sai dos próprios modelos 3D: ao montar o mundo, o renderer corta cada modelo na altura do corpo do jogador e usa o contorno resultante. Tronco de árvore, pedra, parede, móvel, balcão, poço, poste e construção bloqueiam do tamanho que aparecem na tela; se um modelo mudar, a colisão muda junto. Folhagem é macia (dá para passar sob galhos e agulhas, bate só no tronco). O jogador desliza em volta dos obstáculos em vez de travar. Sem WebGL (modo 2D puro) valem medidas fixas equivalentes.
+A colisão sai dos próprios modelos 3D: ao montar o mundo, o renderer corta cada modelo na altura do corpo do jogador e usa o contorno resultante (as construções do jogador são cortadas na hora em que ficam prontas ou são desmontadas). Tronco de árvore, pedra, parede, móvel, balcão, poço, poste e construção bloqueiam do tamanho que aparecem na tela; se um modelo mudar, a colisão muda junto. Folhagem é macia (dá para passar sob galhos e agulhas, bate só no tronco). O jogador desliza em volta dos obstáculos em vez de travar. Sem WebGL (modo 2D puro) valem medidas fixas equivalentes.
 
 ### Regenerar os modelos
 

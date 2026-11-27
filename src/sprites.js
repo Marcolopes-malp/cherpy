@@ -642,6 +642,79 @@
       for (const sx of [22, 32, 42]) fillEllipse(ctx, sx, 30, 4, 2, '#fff2b8');
       return;
     }
+    // Pratos do rancho
+    if (id === 'fried_egg' || id === 'omelette' || id === 'truffle_omelette') {
+      fillEllipse(ctx, 32, 40, 24, 11, '#f2e6cf', out, 2.2);
+      if (id === 'fried_egg') {
+        fillEllipse(ctx, 32, 36, 15, 8, '#fffaf0', out, 1.6);
+        fillCircle(ctx, 32, 35, 5.5, '#f6c32e', out, 1.4);
+      } else {
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(14, 38); ctx.quadraticCurveTo(32, 20, 50, 38); ctx.closePath();
+        ctx.fillStyle = col; ctx.fill();
+        ctx.strokeStyle = out; ctx.lineWidth = 2; ctx.stroke();
+        ctx.restore();
+        if (id === 'truffle_omelette') {
+          for (const [sx, sy] of [[25, 33], [33, 30], [40, 34]]) fillCircle(ctx, sx, sy, 2.3, '#3b2414');
+        } else {
+          fillEllipse(ctx, 27, 32, 4, 1.6, '#fff3b0');
+          fillCircle(ctx, 38, 33, 1.8, '#5aa83c');
+        }
+      }
+      return;
+    }
+    if (id === 'cheese') {
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(10, 44); ctx.lineTo(54, 44); ctx.lineTo(54, 30); ctx.lineTo(10, 22); ctx.closePath();
+      ctx.fillStyle = col; ctx.fill();
+      ctx.strokeStyle = out; ctx.lineWidth = 2.2; ctx.stroke();
+      ctx.restore();
+      fillEllipse(ctx, 32, 26, 22, 4, '#fffbe6');
+      for (const [hx, hy, hr] of [[22, 36, 3], [36, 38, 2.4], [45, 34, 2]]) fillCircle(ctx, hx, hy, hr, '#e2cf8c');
+      return;
+    }
+    if (id === 'pancakes') {
+      fillEllipse(ctx, 32, 46, 24, 8, '#f2e6cf', out, 2);
+      for (let k = 0; k < 4; k++) fillEllipse(ctx, 32, 41 - k * 5, 18, 5, k % 2 ? '#d99a4a' : col, out, 1.6);
+      fillRoundRect(ctx, 27, 19, 10, 6, 2, '#fff3b0', out, 1.4);
+      fillEllipse(ctx, 32, 24, 12, 3, 'rgba(176, 92, 24, 0.85)');
+      return;
+    }
+    if (id === 'pudding') {
+      fillEllipse(ctx, 32, 47, 24, 7, '#f2e6cf', out, 2);
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(14, 45); ctx.lineTo(19, 22); ctx.lineTo(45, 22); ctx.lineTo(50, 45); ctx.closePath();
+      ctx.fillStyle = '#f2c96a'; ctx.fill();
+      ctx.strokeStyle = out; ctx.lineWidth = 2.2; ctx.stroke();
+      ctx.restore();
+      fillEllipse(ctx, 32, 22, 13, 4, '#9a4c16', out, 1.6);
+      fillRoundRect(ctx, 20, 24, 3, 10, 1.5, '#a8561a');
+      fillRoundRect(ctx, 40, 24, 3, 8, 1.5, '#a8561a');
+      fillCircle(ctx, 32, 32, 3, '#fff6d6');
+      return;
+    }
+    if (id === 'pao_de_queijo') {
+      fillEllipse(ctx, 32, 44, 24, 9, '#c98a4b', out, 2);
+      for (const [bx, by] of [[22, 36], [42, 36], [32, 30], [32, 41]]) {
+        fillCircle(ctx, bx, by, 8.5, col, out, 1.8);
+        fillEllipse(ctx, bx - 2, by - 3, 3, 1.6, '#fff4c4');
+      }
+      return;
+    }
+    if (id === 'corn_cake') {
+      fillEllipse(ctx, 32, 46, 24, 7, '#f2e6cf', out, 2);
+      fillRoundRect(ctx, 12, 24, 40, 20, 6, col, out, 2.2);
+      fillEllipse(ctx, 32, 25, 20, 5, '#f7da74', out, 1.6);
+      fillCircle(ctx, 32, 25, 4, '#fffbea', out, 1.2);
+      ctx.save();
+      ctx.strokeStyle = '#c48a1e'; ctx.lineWidth = 1.4;
+      ctx.beginPath(); ctx.moveTo(16, 34); ctx.lineTo(48, 34); ctx.stroke();
+      ctx.restore();
+      return;
+    }
     // Tortas
     fillEllipse(ctx, 32, 40, 24, 11, '#c98a4b', out, 2.2);
     fillEllipse(ctx, 32, 36, 21, 8, col, out, 2);
@@ -989,6 +1062,145 @@
       fillRoundRect(ctx, 24, 7, 16, 7, 3, '#bd8435', out, 2);
       return;
     }
+    // -------------------- RANCHO --------------------
+    if (itemId === 'egg' || itemId === 'duck_egg') {
+      const duck = itemId === 'duck_egg';
+      fillEllipse(ctx, 32, 48, 18, 5, 'rgba(0,0,0,0.12)');
+      fillEllipse(ctx, 32, 31, 14, 18, duck ? '#dceef0' : '#f3dcb8', out, 2.2);
+      fillEllipse(ctx, 26, 24, 4, 7, '#ffffff');
+      if (duck) for (const [sx, sy] of [[36, 30], [30, 38], [39, 40]]) fillCircle(ctx, sx, sy, 1.6, '#9fb9be');
+      return;
+    }
+    if (itemId === 'milk') {
+      fillRoundRect(ctx, 20, 20, 24, 34, 4, '#f7f9fc', out, 2.2);
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(20, 21); ctx.lineTo(32, 9); ctx.lineTo(44, 21); ctx.closePath();
+      ctx.fillStyle = '#e4eaf2'; ctx.fill();
+      ctx.strokeStyle = out; ctx.lineWidth = 2; ctx.stroke();
+      ctx.restore();
+      fillRoundRect(ctx, 20, 30, 24, 12, 2, '#5d8fd6');
+      fillEllipse(ctx, 32, 36, 6, 4, '#ffffff');
+      return;
+    }
+    if (itemId === 'wool') {
+      for (const [wx, wy, wr] of [[24, 36, 11], [40, 36, 11], [32, 27, 12], [32, 42, 10]]) fillCircle(ctx, wx, wy, wr, '#f7f4ec', out, 1.8);
+      fillCircle(ctx, 28, 26, 3, '#ffffff');
+      return;
+    }
+    if (itemId === 'truffle') {
+      fillEllipse(ctx, 32, 46, 20, 6, '#7b5a3a');
+      fillCircle(ctx, 30, 34, 12, '#3a2618', out, 2.2);
+      fillCircle(ctx, 41, 37, 8, '#45301f', out, 2);
+      for (const [sx, sy] of [[26, 29], [33, 33], [28, 38], [41, 35]]) fillCircle(ctx, sx, sy, 1.4, '#6e5038');
+      return;
+    }
+    if (itemId === 'hay') {
+      fillRoundRect(ctx, 10, 20, 44, 28, 6, '#e5c45e', out, 2.2);
+      ctx.save();
+      ctx.strokeStyle = '#b88f2c'; ctx.lineWidth = 1.4;
+      for (let k = 0; k < 6; k++) { ctx.beginPath(); ctx.moveTo(14, 25 + k * 4); ctx.lineTo(50, 23 + k * 4); ctx.stroke(); }
+      ctx.restore();
+      fillRoundRect(ctx, 20, 19, 4, 30, 1.5, '#8a5628');
+      fillRoundRect(ctx, 40, 19, 4, 30, 1.5, '#8a5628');
+      return;
+    }
+    if (itemId === 'milk_pail') {
+      ctx.save();
+      ctx.strokeStyle = out; ctx.lineWidth = 3.4;
+      ctx.beginPath(); ctx.arc(32, 24, 15, Math.PI, 0); ctx.stroke();
+      ctx.restore();
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(15, 24); ctx.lineTo(49, 24); ctx.lineTo(45, 52); ctx.lineTo(19, 52); ctx.closePath();
+      const g = ctx.createLinearGradient(15, 0, 49, 0);
+      g.addColorStop(0, '#9aa5b0'); g.addColorStop(0.45, '#e2e8ee'); g.addColorStop(1, '#8a96a3');
+      ctx.fillStyle = g; ctx.fill();
+      ctx.strokeStyle = out; ctx.lineWidth = 2.2; ctx.stroke();
+      ctx.restore();
+      fillEllipse(ctx, 32, 25, 17, 4, '#ffffff', out, 1.6);
+      return;
+    }
+    if (itemId === 'shears') {
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = out; ctx.lineWidth = 7;
+      ctx.beginPath(); ctx.moveTo(26, 30); ctx.lineTo(44, 8); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(38, 30); ctx.lineTo(20, 8); ctx.stroke();
+      ctx.strokeStyle = '#d3dce5'; ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.moveTo(26, 30); ctx.lineTo(44, 8); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(38, 30); ctx.lineTo(20, 8); ctx.stroke();
+      ctx.restore();
+      fillCircle(ctx, 32, 23, 3, '#7d8792', out, 1.4);
+      fillCircle(ctx, 23, 44, 8, '#d0412e', out, 2);
+      fillCircle(ctx, 41, 44, 8, '#d0412e', out, 2);
+      fillCircle(ctx, 23, 44, 3.5, '#f5ecd8');
+      fillCircle(ctx, 41, 44, 3.5, '#f5ecd8');
+      return;
+    }
+    if (itemId === 'wheat_flour' || itemId === 'sugar' || itemId === 'fertilizer_quality' || itemId === 'fertilizer_speed') {
+      const sackCol = itemId === 'wheat_flour' ? '#f1e8d6' : itemId === 'sugar' ? '#fbfbfb' : '#b58a55';
+      fillRoundRect(ctx, 14, 18, 36, 36, 8, sackCol, out, 2.2);
+      fillRoundRect(ctx, 22, 12, 20, 9, 3, sackCol, out, 2);
+      fillRoundRect(ctx, 20, 19, 24, 3, 1.5, '#8a5628');
+      if (itemId === 'wheat_flour') {
+        for (let k = 0; k < 3; k++) fillEllipse(ctx, 26 + k * 6, 37 - Math.abs(k - 1) * 3, 2.6, 5, '#d8a640');
+        fillRoundRect(ctx, 31, 36, 2, 12, 1, '#b98a2c');
+      } else if (itemId === 'sugar') {
+        for (const [cx, cy] of [[26, 34], [36, 34], [31, 42]]) fillRoundRect(ctx, cx - 4, cy - 4, 8, 8, 1.5, '#e9eef5', out, 1.2);
+      } else {
+        const dot = itemId === 'fertilizer_speed' ? '#4ea8ff' : '#f2c23a';
+        fillCircle(ctx, 32, 37, 9, dot, out, 1.6);
+        if (itemId === 'fertilizer_speed') {
+          ctx.save(); ctx.fillStyle = '#ffffff';
+          ctx.beginPath(); ctx.moveTo(33, 30); ctx.lineTo(28, 38); ctx.lineTo(32, 38); ctx.lineTo(30, 44); ctx.lineTo(36, 35); ctx.lineTo(32, 35); ctx.closePath(); ctx.fill();
+          ctx.restore();
+        } else {
+          ctx.save(); ctx.fillStyle = '#ffffff'; ctx.font = 'bold 12px sans-serif'; ctx.textAlign = 'center'; ctx.fillText('★', 32, 41); ctx.restore();
+        }
+      }
+      return;
+    }
+    if (itemId === 'bouquet') {
+      for (const [dx, rot] of [[-6, -0.3], [0, 0], [6, 0.3]]) {
+        ctx.save(); ctx.translate(32 + dx, 50); ctx.rotate(rot);
+        fillRoundRect(ctx, -1.5, -26, 3, 26, 1.5, '#4ba33c');
+        ctx.restore();
+      }
+      for (const [fx, fy, col] of [[22, 20, '#ff7aa8'], [42, 20, '#a98bff'], [32, 14, '#ffd43b'], [27, 27, '#fff4f0'], [38, 27, '#ff9a4a']]) {
+        fillCircle(ctx, fx, fy, 6.5, col, out, 1.6);
+        fillCircle(ctx, fx, fy, 2, '#c46a18');
+      }
+      ctx.save();
+      ctx.beginPath(); ctx.moveTo(22, 34); ctx.lineTo(42, 34); ctx.lineTo(36, 46); ctx.lineTo(28, 46); ctx.closePath();
+      ctx.fillStyle = '#e14d62'; ctx.fill(); ctx.strokeStyle = out; ctx.lineWidth = 1.8; ctx.stroke();
+      ctx.restore();
+      return;
+    }
+    if (item.placeType === 'building') {
+      // Planta da obra (papel azul) com a silhueta da construção
+      fillRoundRect(ctx, 8, 10, 48, 44, 5, '#3f78c2', out, 2.2);
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255,255,255,0.35)'; ctx.lineWidth = 1;
+      for (let k = 1; k < 6; k++) {
+        ctx.beginPath(); ctx.moveTo(8 + k * 8, 11); ctx.lineTo(8 + k * 8, 53); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(9, 10 + k * 7.3); ctx.lineTo(55, 10 + k * 7.3); ctx.stroke();
+      }
+      ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2.4; ctx.lineJoin = 'round';
+      const big = item.buildingType === 'big_barn';
+      const coop = item.buildingType === 'coop';
+      const w = big ? 34 : coop ? 22 : 28;
+      const x0 = 32 - w / 2, baseY = 46, wallH = coop ? 10 : 13;
+      ctx.beginPath();
+      ctx.moveTo(x0, baseY); ctx.lineTo(x0, baseY - wallH); ctx.lineTo(32, baseY - wallH - (big ? 16 : 12)); ctx.lineTo(x0 + w, baseY - wallH); ctx.lineTo(x0 + w, baseY); ctx.closePath();
+      ctx.stroke();
+      ctx.strokeRect(28, baseY - 9, 8, 9);
+      if (!coop) { ctx.beginPath(); ctx.moveTo(28, baseY - 9); ctx.lineTo(36, baseY); ctx.moveTo(36, baseY - 9); ctx.lineTo(28, baseY); ctx.stroke(); }
+      ctx.restore();
+      if (coop) fillCircle(ctx, 47, 18, 5, '#f3dcb8', out, 1.4);
+      return;
+    }
+
     if (itemId === 'wood_fence') {
       fillRoundRect(ctx, 14, 14, 11, 38, 3, '#8f5528', out, 2);
       fillRoundRect(ctx, 39, 14, 11, 38, 3, '#8f5528', out, 2);

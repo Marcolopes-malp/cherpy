@@ -1,7 +1,11 @@
 (function (root) {
   'use strict';
 
-  const { DATA, STATE, SPRITES, ASSETS3D, WORLD, FARM_MODELS, ANIMAL_MODELS, FOOD_MODELS } = root.ValeDourado;
+  const { DATA, STATE, SPRITES, ASSETS3D, WORLD, FARM_MODELS, ANIMAL_MODELS, FOOD_MODELS, RANCH } = root.ValeDourado;
+  // Filhotes do rancho são desenhados menores e crescem dia a dia
+  function animalGrowth(ani) {
+    return RANCH && RANCH.getGrowthScale ? RANCH.getGrowthScale(ani) : 1;
+  }
   const { MAP_WIDTH, MAP_HEIGHT, TILES, ITEMS, CROPS, NPCS, ANIMALS } = DATA;
   const VX = DATA.VILLAGE_OFFSET_X || 0;
   const VY = DATA.VILLAGE_OFFSET_Y || 0;
@@ -1243,6 +1247,25 @@
     roasted_fish: [
       { model: 'plate', fit: 0.32 },
       { model: 'fish', fit: 0.24, y: 0.032, rotY: Math.PI / 2, tint: [1.9, 1.2, 0.55] }
+    ],
+    // Rancho: produtos e pratos com ovo/leite
+    egg: [{ model: 'egg', fit: 0.13 }],
+    duck_egg: [{ model: 'egg', fit: 0.155, tint: [0.92, 1.0, 1.04] }],
+    milk: [{ model: 'carton', fit: 0.24 }],
+    cheese: [{ model: 'cheese', fit: 0.26 }],
+    wheat_flour: [{ model: 'bag', fit: 0.24, recolor: [0.97, 0.95, 0.90] }],
+    sugar: [{ model: 'bag-flat', fit: 0.26, recolor: [1.0, 1.0, 1.0] }],
+    fried_egg: [{ model: 'plate', fit: 0.30 }, { model: 'egg-cooked', fit: 0.19, y: 0.026 }],
+    omelette: [{ model: 'plate', fit: 0.32 }, { model: 'egg-cooked', fit: 0.24, y: 0.026, tint: [1.0, 0.92, 0.55] }],
+    truffle_omelette: [{ model: 'plate', fit: 0.32 }, { model: 'egg-cooked', fit: 0.24, y: 0.026, tint: [0.92, 0.80, 0.48] }],
+    pancakes: [{ model: 'pancakes', fit: 0.28 }],
+    pudding: [{ model: 'pudding', fit: 0.22 }],
+    corn_cake: [{ model: 'cake', fit: 0.28, tint: [1.12, 1.0, 0.62] }],
+    pao_de_queijo: [
+      { model: 'plate', fit: 0.30 },
+      { model: 'loaf-round', fit: 0.10, x: -0.055, y: 0.02, z: 0.02, mat: MAT.STRAW_WOVEN, tint: [1.25, 1.12, 0.7] },
+      { model: 'loaf-round', fit: 0.10, x: 0.055, y: 0.02, z: 0.03, rotY: 1.2, mat: MAT.STRAW_WOVEN, tint: [1.25, 1.12, 0.7] },
+      { model: 'loaf-round', fit: 0.10, x: 0.0, y: 0.02, z: -0.055, rotY: 2.3, mat: MAT.STRAW_WOVEN, tint: [1.25, 1.12, 0.7] }
     ]
   };
 
@@ -1450,6 +1473,31 @@
 
   function buildToolMeshBuilder(toolType) {
     const mb = new MeshBuilder();
+    if (toolType === 'milk_pail') {
+      // Balde de lata com aro e alça de arame
+      mb.setMat(MAT.BRUSHED_STEEL);
+      mb.addCone(0, 0.04, 0, 0.115, 0.15, 0.25, 12, [0.80, 0.83, 0.86]);
+      mb.addCone(0, 0.285, 0, 0.155, 0.155, 0.025, 12, [0.62, 0.66, 0.70]);
+      mb.setMat(MAT.CAST_IRON);
+      mb.addBox(-0.15, 0.36, 0, 0.018, 0.15, 0.018, [0.30, 0.30, 0.32]);
+      mb.addBox(0.15, 0.36, 0, 0.018, 0.15, 0.018, [0.30, 0.30, 0.32]);
+      mb.addBox(0, 0.44, 0, 0.30, 0.018, 0.018, [0.30, 0.30, 0.32]);
+      mb.setMat(MAT.ROUGH_WOOD);
+      mb.addBox(0, 0.44, 0, 0.11, 0.04, 0.04, [0.56, 0.35, 0.17]);
+      return mb;
+    }
+    if (toolType === 'shears') {
+      // Tesoura de tosa: duas lâminas pontudas + cabos vermelhos
+      mb.setMat(MAT.BRUSHED_STEEL);
+      mb.addCone(-0.028, 0.24, 0, 0.032, 0.004, 0.30, 4, [0.84, 0.88, 0.92]);
+      mb.addCone(0.028, 0.24, 0, 0.032, 0.004, 0.30, 4, [0.76, 0.80, 0.86]);
+      mb.addSphere(0, 0.24, 0, 0.03, 0.03, 0.03, 4, 6, [0.62, 0.64, 0.66]);
+      mb.setMat(MAT.MATTE_FABRIC);
+      mb.addBox(-0.05, 0.13, 0, 0.045, 0.20, 0.05, [0.80, 0.22, 0.18]);
+      mb.addBox(0.05, 0.13, 0, 0.045, 0.20, 0.05, [0.80, 0.22, 0.18]);
+      mb.addBox(0, 0.035, 0, 0.145, 0.035, 0.05, [0.80, 0.22, 0.18]);
+      return mb;
+    }
     if (toolType === 'watering_can') {
       mb.setMat(MAT.BRUSHED_STEEL);
       mb.addCone(0, 0.04, 0, 0.16, 0.14, 0.28, 10, [0.38, 0.62, 0.82]);
@@ -2578,6 +2626,27 @@
       mbMu.addSphere(0.10, 0.31, -0.05, 0.045, 0.025, 0.045, 3, 5, [0.98, 0.95, 0.88]);
       protoBuilders.mushroom = mbMu;
 
+      // Produtos do rancho no chão: ovo num ninho de palha e trufa na terra revirada
+      const makeEggProto = (fit, tint) => {
+        const mbEgg = new MeshBuilder(MAT.STRAW_WOVEN);
+        mbEgg.addCone(0, 0, 0, 0.17, 0.14, 0.05, 10, [0.84, 0.70, 0.38]);
+        mbEgg.addCone(0, 0.0, 0, 0.12, 0.10, 0.055, 9, [0.70, 0.56, 0.28]);
+        if (!appendFoodModel(mbEgg, 'egg', { fit, y: 0.035, tint })) {
+          mbEgg.setMat(MAT.GLOSSY_FRUIT);
+          mbEgg.addSphere(0, 0.10, 0, 0.055, 0.075, 0.055, 6, 8, tint ? [0.9 * tint[0], 0.9 * tint[1], 0.84 * tint[2]] : [0.97, 0.93, 0.84]);
+        }
+        return mbEgg;
+      };
+      protoBuilders.egg = makeEggProto(0.15, null);
+      protoBuilders.duck_egg = makeEggProto(0.18, [0.92, 1.0, 1.04]);
+      const mbTruffle = new MeshBuilder(MAT.ROUGH_STONE);
+      mbTruffle.addSphere(0, 0.0, 0, 0.22, 0.05, 0.20, 4, 9, [0.38, 0.25, 0.14]);
+      mbTruffle.setMat(MAT.MATTE_FABRIC);
+      for (const [bx, by, bz, br] of [[0, 0.07, 0, 0.075], [0.06, 0.09, 0.03, 0.05], [-0.05, 0.065, 0.045, 0.055], [0.02, 0.11, -0.04, 0.04]]) {
+        mbTruffle.addSphere(bx, by, bz, br, br * 0.9, br, 4, 6, [0.22, 0.15, 0.10]);
+      }
+      protoBuilders.truffle = mbTruffle;
+
       // Veios de cobre reluzentes das pedras ricas da pedreira (relativos ao centro do tile, sem giro)
       const mbVein = new MeshBuilder(MAT.BRUSHED_COPPER);
       mbVein.addSphere(0.12, 0.26, -0.08, 0.08, 0.06, 0.08, 4, 6, [0.92, 0.52, 0.26]);
@@ -2610,7 +2679,7 @@
       meshes.selector_edge = mbEdge.build(gl);
 
       // Ferramentas 3D
-      for (const tType of ['hoe', 'watering_can', 'scythe', 'axe', 'pickaxe', 'fishing_rod']) {
+      for (const tType of ['hoe', 'watering_can', 'scythe', 'axe', 'pickaxe', 'fishing_rod', 'milk_pail', 'shears']) {
         meshes[`tool_${tType}`] = buildToolMeshBuilder(tType).build(gl);
       }
 
@@ -2728,6 +2797,20 @@
       mbSel.addBox(0.48, 0.03, 0, 0.03, 0.025, 0.96, [0.12, 0.10, 0.08]);
       meshes.selector = mbSel.build(gl);
 
+      // Tile preenchido (prévia de construção: verde = dá, vermelho = bloqueado)
+      const mbFill = new MeshBuilder();
+      mbFill.addBox(0, 0.012, 0, 0.92, 0.012, 0.92, [1, 1, 1]);
+      meshes.tile_fill = mbFill.build(gl);
+
+      // Grânulos de adubo espalhados no canteiro (dourado = qualidade, azul = rápido)
+      for (const [key, col] of [['fert_quality', [0.98, 0.78, 0.26]], ['fert_speed', [0.36, 0.70, 1.0]]]) {
+        const mbF = new MeshBuilder(MAT.GLOSSY_FRUIT);
+        for (const [gx, gz] of [[-0.28, -0.2], [0.24, -0.26], [-0.1, 0.27], [0.3, 0.16], [0.02, -0.04], [-0.32, 0.1], [0.12, 0.33], [0.18, -0.08]]) {
+          mbF.addSphere(gx, 0.055, gz, 0.028, 0.018, 0.028, 3, 5, col);
+        }
+        meshes[key] = mbF.build(gl);
+      }
+
       // Modelos 3D de 1ª Pessoa (Braço Direito + Sementes, Blocos, Recursos e Comidas estilo Minecraft!)
       const mbFpArm = new MeshBuilder(MAT.MATTE_FABRIC);
       mbFpArm.addBox(0, -0.15, 0, 0.135, 0.25, 0.135, [0.79, 0.30, 0.22]);
@@ -2782,6 +2865,46 @@
       meshes.fp_fruit = mbFruit.build(gl);
 
       meshes.fp_sprinkler = protoBuilders.sprinkler.build(gl);
+      meshes.fp_truffle = protoBuilders.truffle.build(gl);
+
+      // Rancho na mão: fardo de feno, novelo de lã, saco de adubo, buquê e kit de construção
+      const mbHay = new MeshBuilder(MAT.STRAW_WOVEN);
+      mbHay.addBox(0, 0.12, 0, 0.26, 0.17, 0.17, [0.90, 0.78, 0.40]);
+      mbHay.setMat(MAT.ROUGH_WOOD);
+      mbHay.addBox(-0.07, 0.12, 0, 0.02, 0.175, 0.175, [0.56, 0.36, 0.16]);
+      mbHay.addBox(0.07, 0.12, 0, 0.02, 0.175, 0.175, [0.56, 0.36, 0.16]);
+      meshes.fp_hay = mbHay.build(gl);
+
+      const mbWool = new MeshBuilder(MAT.MATTE_FABRIC);
+      for (const [wx, wy, wz, wr] of [[0, 0.12, 0, 0.09], [0.07, 0.15, 0.02, 0.06], [-0.07, 0.14, -0.02, 0.065], [0.01, 0.19, -0.03, 0.06], [-0.02, 0.09, 0.06, 0.055]]) {
+        mbWool.addSphere(wx, wy, wz, wr, wr, wr, 5, 7, [0.97, 0.96, 0.92]);
+      }
+      meshes.fp_wool = mbWool.build(gl);
+
+      const mbSack = new MeshBuilder(MAT.STRAW_WOVEN);
+      mbSack.addBox(0, 0.12, 0, 0.18, 0.22, 0.10, [0.66, 0.50, 0.30]);
+      mbSack.addBox(0, 0.245, 0, 0.12, 0.04, 0.07, [0.56, 0.42, 0.24]);
+      mbSack.setMat(MAT.MATTE_FABRIC);
+      mbSack.addBox(0, 0.12, 0.052, 0.12, 0.08, 0.01, [1, 1, 1]);
+      meshes.fp_sack = mbSack.build(gl);
+
+      const mbBouquet = new MeshBuilder(MAT.WAXY_FOLIAGE);
+      mbBouquet.addCone(0, 0.0, 0, 0.03, 0.06, 0.18, 7, [0.26, 0.56, 0.22]);
+      mbBouquet.setMat(MAT.MATTE_FABRIC);
+      mbBouquet.addCone(0, 0.06, 0, 0.05, 0.05, 0.035, 7, [0.84, 0.24, 0.32]);
+      mbBouquet.setMat(MAT.GLOSSY_FRUIT);
+      for (const [fx, fy, fz, col] of [[0, 0.24, 0, [1.0, 0.84, 0.22]], [0.06, 0.21, 0.03, [0.96, 0.46, 0.62]], [-0.06, 0.22, -0.02, [0.62, 0.48, 0.94]], [0.02, 0.21, -0.06, [1.0, 0.98, 0.96]], [-0.03, 0.20, 0.06, [0.98, 0.56, 0.30]]]) {
+        mbBouquet.addSphere(fx, fy, fz, 0.045, 0.035, 0.045, 4, 7, col);
+      }
+      meshes.fp_bouquet = mbBouquet.build(gl);
+
+      const mbKit = new MeshBuilder(MAT.ROUGH_WOOD);
+      mbKit.addBox(0, 0.08, 0, 0.22, 0.13, 0.16, [0.66, 0.44, 0.22]);
+      mbKit.addBox(0, 0.08, 0, 0.225, 0.03, 0.165, [0.46, 0.29, 0.13]);
+      mbKit.setMat(MAT.MATTE_FABRIC);
+      mbKit.addCone(-0.03, 0.15, -0.02, 0.025, 0.025, 0.24, 8, [0.36, 0.58, 0.86]);
+      mbKit.addBox(0.06, 0.16, 0.03, 0.05, 0.05, 0.05, [0.90, 0.30, 0.20]);
+      meshes.fp_kit = mbKit.build(gl);
       meshes.fp_scarecrow = protoBuilders.scarecrow.build(gl);
       meshes.fp_fence = protoBuilders.wood_fence.build(gl);
       meshes.fp_mushroom = protoBuilders.mushroom.build(gl);
@@ -3185,6 +3308,89 @@
         if (hulls.length) tileMap.set(key, hulls.map((poly) => ({ poly })));
       }
       STATE.registerColliderGeometry({ tiles: tileMap });
+    }
+
+    // -------------------- CONSTRUÇÕES DO JOGADOR (Galinheiro, Estábulo, Celeiro Grande) --------------------
+    // Um mesh por modelo/estação montado na origem e desenhado com posição/escala/giro: construir não refaz o mundo.
+    const placedMeshCache = new Map();
+    let placedColliderVersion = -1;
+    let placedBlockers = [];
+    let placedBlockersVersion = -1;
+
+    function placedBuildingMesh(model, season) {
+      const key = `${model}|${season}`;
+      let mesh = placedMeshCache.get(key);
+      if (mesh === undefined) {
+        const mb = new MeshBuilder();
+        mesh = appendFarmModelPart(mb, model, 'body', 0, 0, 0, 1, 0, season) ? mb.build(gl) : null;
+        placedMeshCache.set(key, mesh);
+      }
+      return mesh;
+    }
+
+    function placedBuildingBaseY(b, tiles) {
+      return Math.max(-0.02, getTileWeightsAndHeight(b.x, b.z, tiles).h) - 0.03;
+    }
+
+    // Hitbox dinâmica das construções do jogador: o mesmo corte na altura do corpo do resto do mapa,
+    // refeito só quando o registro muda (construir/desmontar)
+    function ensurePlacedColliders(state, season) {
+      if (!STATE.registerPlacedColliders || !WORLD.getPlacedVersion) return;
+      const ver = WORLD.getPlacedVersion();
+      if (ver === placedColliderVersion) return;
+      placedColliderVersion = ver;
+      const pieces = new Map();
+      const mb = new MeshBuilder();
+      for (const b of WORLD.getPlacedBuildings()) {
+        appendFarmModelPart(mb, b.model, 'body', b.x, placedBuildingBaseY(b, state.tiles), b.z, b.scale, b.rotY || 0, season);
+      }
+      const bandFn = (tx, tz) => {
+        if (tx < 0 || tz < 0 || tx >= MAP_WIDTH || tz >= MAP_HEIGHT) return null;
+        const g = getTileWeightsAndHeight(tx + 0.5, tz + 0.5, state.tiles).h;
+        return [g + 0.05, g + BODY_BAND[1]];
+      };
+      sliceVertsIntoTiles(mb.verts, 0, 0, 0, bandFn, pieces);
+      const tileMap = new Map();
+      for (const [key, list] of pieces) {
+        const hulls = clusterPiecesToHulls(list);
+        if (hulls.length) tileMap.set(key, hulls.map((poly) => ({ poly })));
+      }
+      STATE.registerPlacedColliders(tileMap, ver);
+    }
+
+    // Volumes de câmera das construções do jogador (cumeeira segue o giro do modelo)
+    function getPlacedBlockers() {
+      const ver = WORLD.getPlacedVersion ? WORLD.getPlacedVersion() : 0;
+      if (ver !== placedBlockersVersion) {
+        placedBlockersVersion = ver;
+        placedBlockers = (WORLD.getPlacedBuildings ? WORLD.getPlacedBuildings() : []).map((b) => ({
+          x0: b.footprint.x0 - 0.15,
+          x1: b.footprint.x1 + 1.15,
+          z0: b.footprint.y0 - 0.15,
+          z1: b.footprint.y1 + 1.15,
+          wallTop: b.wallTop || 2.0,
+          ridge: b.ridge || 3.0,
+          zMid: b.z,
+          xMid: b.x,
+          axis: (b.facing === 'E' || b.facing === 'W') ? 'x' : 'z',
+          halfDepth: b.halfDepth || 1.5
+        }));
+      }
+      return placedBlockers;
+    }
+
+    function drawPlacedBuildings(state, season, planes, eye, shadowLoc, maxDist) {
+      if (!WORLD.getPlacedBuildings) return;
+      for (const b of WORLD.getPlacedBuildings()) {
+        const fp = b.footprint;
+        if (!isBoxVisible(fp.x0, -0.1, fp.y0, fp.x1 + 1, (b.ridge || 4) + 1.5, fp.y1 + 1, planes, eye, maxDist)) continue;
+        const mesh = placedBuildingMesh(b.model, season);
+        if (!mesh) continue;
+        const pos = [b.x, placedBuildingBaseY(b, state.tiles), b.z];
+        const sc = [b.scale, b.scale, b.scale];
+        if (shadowLoc) bindShadowAndDraw(mesh, shadowLoc, pos, sc, b.rotY || 0);
+        else bindAttribAndDraw(mesh, pos, sc, b.rotY || 0);
+      }
     }
 
     function buildWorldGeometry(tiles, season) {
@@ -3837,6 +4043,7 @@
         let h = hashStr(chunkHashes[ci], k);
         h = Math.imul(h ^ (plot.watered ? 7 : 3), 16777619);
         h = Math.imul(h ^ (cropStage(plot.crop) + 11), 16777619);
+        h = Math.imul(h ^ (plot.fertilizer === 'quality' ? 5 : plot.fertilizer === 'speed' ? 9 : 1), 16777619);
         chunkHashes[ci] = h;
       }
       let dirty = null;
@@ -3855,6 +4062,8 @@
         const wx = tx + 0.5, wz = ty + 0.5;
         const wy = getTileWeightsAndHeight(wx, wz, state.tiles).h;
         mbFarm.appendBuilder({ verts: (plot.watered ? meshes.tilledWet : meshes.tilledDry).rawVerts }, wx, wy, wz);
+        const fertMesh = plot.fertilizer === 'quality' ? meshes.fert_quality : plot.fertilizer === 'speed' ? meshes.fert_speed : null;
+        if (fertMesh) mbFarm.appendBuilder({ verts: fertMesh.rawVerts }, wx, wy, wz);
         const st = cropStage(plot.crop);
         if (st >= 0 && st <= 2) {
           mbFarm.appendBuilder({ verts: meshes[`crop_${st}`].rawVerts }, wx, wy + 0.02, wz);
@@ -4140,7 +4349,8 @@
     ];
     function blockerContains(b, p) {
       if (p[0] < b.x0 || p[0] > b.x1 || p[2] < b.z0 || p[2] > b.z1) return false;
-      const roofH = b.wallTop + (b.ridge - b.wallTop) * Math.max(0, 1 - Math.abs(p[2] - b.zMid) / b.halfDepth);
+      const off = b.axis === 'x' ? Math.abs(p[0] - b.xMid) : Math.abs(p[2] - b.zMid);
+      const roofH = b.wallTop + (b.ridge - b.wallTop) * Math.max(0, 1 - off / b.halfDepth);
       return p[1] < roofH + 0.25;
     }
     function insideBlocker(p, skip) {
@@ -4148,11 +4358,15 @@
         if (skip && skip.has(b)) continue;
         if (blockerContains(b, p)) return true;
       }
+      for (const b of getPlacedBlockers()) {
+        if (skip && skip.has(b)) continue;
+        if (blockerContains(b, p)) return true;
+      }
       return false;
     }
     function clampCameraOutsideBuildings(target, eye) {
       // Um volume que já contém o próprio alvo (jogador colado na pedra) não pode puxar a câmera para dentro da cabeça
-      const skip = new Set(CAMERA_BLOCKERS.filter((b) => blockerContains(b, target)));
+      const skip = new Set(CAMERA_BLOCKERS.concat(getPlacedBlockers()).filter((b) => blockerContains(b, target)));
       const dx = eye[0] - target[0], dy = eye[1] - target[1], dz = eye[2] - target[2];
       const len = Math.hypot(dx, dy, dz) || 1;
       const steps = Math.ceil(len / 0.15);
@@ -4304,6 +4518,20 @@
         itemTint = hexToRgb(CROPS[activeDef.id].color);
       } else if (activeDef.id === 'wild_berry') {
         itemTint = [0.58, 0.24, 0.78];
+      } else if (activeDef.id === 'hay') {
+        itemMesh = meshes.fp_hay;
+      } else if (activeDef.id === 'wool') {
+        itemMesh = meshes.fp_wool;
+      } else if (activeDef.id === 'truffle') {
+        itemMesh = meshes.fp_truffle;
+        itemScale = [1.3, 1.3, 1.3];
+      } else if (activeDef.category === 'fertilizer') {
+        itemMesh = meshes.fp_sack;
+        itemTint = activeDef.fertilizer === 'speed' ? [0.80, 0.92, 1.10] : [1.10, 1.0, 0.72];
+      } else if (activeDef.id === 'bouquet') {
+        itemMesh = meshes.fp_bouquet;
+      } else if (activeDef.placeType === 'building') {
+        itemMesh = meshes.fp_kit;
       }
 
       // Modelo do Kenney Food Kit tem prioridade (já vem com as cores certas)
@@ -4382,8 +4610,10 @@
       if (builtSeason !== season || worldChunks.length === 0) {
         buildWorldGeometry(state.tiles, season);
       }
+      if (WORLD.syncPlacedBuildings) WORLD.syncPlacedBuildings(state);
       ensureObjectsBatchMesh(state);
       ensureFarmBatchMesh(state);
+      ensurePlacedColliders(state, season);
 
       const w = canvasEl.width;
       const h = canvasEl.height;
@@ -4450,18 +4680,20 @@
         }
         for (const ani of Object.values(state.animalStates || {})) {
           const amesh = meshes[`animal_${ani.species}`];
-          if (!amesh || !isBoxVisible(ani.x, -0.3, ani.y, ani.x + 1, 1.4, ani.y + 1, lightPlanes)) continue;
+          if (!amesh || ani.inside || !isBoxVisible(ani.x, -0.3, ani.y, ani.x + 1, 1.4, ani.y + 1, lightPlanes)) continue;
           const ax = ani.x + 0.5, az = ani.y + 0.5;
           const atile = state.tiles[Math.round(ani.y)] && state.tiles[Math.round(ani.y)][Math.round(ani.x)];
           const agy = atile === TILES.WATER ? -0.20 : Math.max(-0.02, getTileWeightsAndHeight(ax, az, state.tiles).h);
-          const hop = ani.moving ? Math.abs(Math.sin((ani.walkPhase || 0) * 4.5)) * (ani.species === 'chicken' || ani.species === 'duck' ? 0.055 : 0.024) : 0;
-          bindShadowAndDraw(amesh, shadowFBO.sLoc, [ax, agy + hop, az], [1, 1, 1], ani.rotY || 0);
+          const gs = animalGrowth(ani);
+          const hop = ani.moving ? Math.abs(Math.sin((ani.walkPhase || 0) * 4.5)) * (ani.species === 'chicken' || ani.species === 'duck' ? 0.055 : 0.024) * gs : 0;
+          bindShadowAndDraw(amesh, shadowFBO.sLoc, [ax, agy + hop, az], [gs, gs, gs], ani.rotY || 0);
         }
         bindShadowAndDraw(houseUpperMesh, shadowFBO.sLoc, [0, 0, 0]);
         bindShadowAndDraw(houseRoofMesh, shadowFBO.sLoc, [0, 0, 0]);
         for (const sp of worldSpinners) {
           bindShadowAndDraw(sp.mesh, shadowFBO.sLoc, sp.pos, sp.scale, sp.rotY, 0, 0, uTimeVal * sp.speed);
         }
+        drawPlacedBuildings(state, season, lightPlanes, null, shadowFBO.sLoc);
         bindShadowAndDraw(meshes.char_torso, shadowFBO.sLoc, [state.player.x + 0.5, playerGroundY + playerJumpY, state.player.y + 0.5], [1, 1, 1], -(camCfg.yaw || 0) + Math.PI);
         bindShadowAndDraw(meshes.char_hat, shadowFBO.sLoc, [state.player.x + 0.5, playerGroundY + playerJumpY, state.player.y + 0.5]);
 
@@ -4618,6 +4850,7 @@
         });
       }
       for (const vc of visibleChunks) if (vc.stat) bindAttribAndDraw(vc.stat, [0, 0, 0]);
+      drawPlacedBuildings(state, season, viewPlanes, eye, null, CULL_DIST);
       for (const sp of worldSpinners) {
         if (Math.hypot(sp.pos[0] - eye[0], sp.pos[2] - eye[2]) <= CULL_DIST) {
           bindAttribAndDraw(sp.mesh, sp.pos, sp.scale, sp.rotY, [1, 1, 1], { rotZ: uTimeVal * sp.speed });
@@ -4684,6 +4917,41 @@
             : Math.max(-0.14, getTileWeightsAndHeight(mx, mz, state.tiles).h);
           bindAttribAndDraw(meshes.selector, [mx, my + 0.015, mz], [1, 1, 1], 0, [1, 1, 1], { unlit: true, alpha: 0.62 });
         }
+        // Regador de Cobre: marca em azul os outros canteiros da área 3x3 que serão regados
+        const heldSlot = state.inventory[state.selectedSlot];
+        if (heldSlot && heldSlot.id === 'watering_can') {
+          const tgt = runtime.targetTile3D;
+          for (const pos of STATE.getWateringArea(state, tgt.x, tgt.y)) {
+            if ((pos.x === tgt.x && pos.y === tgt.y) || !state.tilled[`${pos.x},${pos.y}`]) continue;
+            const ax = pos.x + 0.5;
+            const az = pos.y + 0.5;
+            const ay = Math.max(-0.14, getTileWeightsAndHeight(ax, az, state.tiles).h);
+            bindAttribAndDraw(meshes.selector, [ax, ay + 0.015, az], [1, 1, 1], 0, [0.45, 0.8, 1], { unlit: true, alpha: 0.45 });
+          }
+        }
+      }
+
+      // 4b. Prévia da construção com o kit na mão: pegada no chão + modelo translúcido (verde = cabe, vermelho = não)
+      const bp = runtime.buildPreview;
+      if (bp && bp.footprint && meshes.tile_fill) {
+        const okCol = [0.40, 0.95, 0.45], badCol = [1.0, 0.34, 0.28];
+        gl.depthMask(false);
+        for (const t of bp.tiles || []) {
+          const ax = t.x + 0.5, az = t.y + 0.5;
+          const ay = Math.max(-0.14, getTileWeightsAndHeight(ax, az, state.tiles).h);
+          bindAttribAndDraw(meshes.tile_fill, [ax, ay + 0.02, az], [1, 1, 1], 0, t.ok ? okCol : badCol, { unlit: true, alpha: 0.38 });
+        }
+        if (bp.door) {
+          const ax = bp.door.x + 0.5, az = bp.door.y + 0.5;
+          const ay = Math.max(-0.14, getTileWeightsAndHeight(ax, az, state.tiles).h);
+          bindAttribAndDraw(meshes.tile_fill, [ax, ay + 0.02, az], [1, 1, 1], 0, bp.doorBlocked ? badCol : [1.0, 0.86, 0.30], { unlit: true, alpha: 0.45 });
+        }
+        const ghost = placedBuildingMesh(bp.model, season);
+        if (ghost) {
+          const gy = Math.max(-0.02, getTileWeightsAndHeight(bp.x, bp.z, state.tiles).h) - 0.03;
+          bindAttribAndDraw(ghost, [bp.x, gy, bp.z], [bp.scale, bp.scale, bp.scale], bp.rotY || 0, bp.ok ? [0.75, 1.25, 0.8] : [1.35, 0.62, 0.55], { alpha: 0.42 });
+        }
+        gl.depthMask(true);
       }
 
       // 5. Personagens 3D sobre o relevo suave do terreno
@@ -4709,12 +4977,12 @@
       let aniIdx = 0;
       for (const ani of Object.values(state.animalStates || {})) {
         const amesh = meshes[`animal_${ani.species}`];
-        if (!amesh || !isBoxVisible(ani.x, -0.3, ani.y, ani.x + 1, 1.4, ani.y + 1, viewPlanes, eye, CULL_DIST)) {
+        if (!amesh || ani.inside || !isBoxVisible(ani.x, -0.3, ani.y, ani.x + 1, 1.4, ani.y + 1, viewPlanes, eye, CULL_DIST)) {
           aniIdx++;
           continue;
         }
         const pose = animalPose(state, ani, aniIdx, runtime.animTick);
-        bindAttribAndDraw(amesh, [pose.x, pose.y, pose.z], WHITE, pose.rotY, WHITE, { rotX: pose.rotX });
+        bindAttribAndDraw(amesh, [pose.x, pose.y, pose.z], [pose.scale, pose.scale, pose.scale], pose.rotY, WHITE, { rotX: pose.rotX });
         aniIdx++;
       }
 
@@ -4827,13 +5095,14 @@
         ? -0.20 + Math.sin(animTick * 0.08 + aniIdx) * 0.015
         : Math.max(-0.02, getTileWeightsAndHeight(ax, az, state.tiles).h);
       const isSmallBird = ani.species === 'chicken' || ani.species === 'duck';
+      const scale = animalGrowth(ani);
       const hop = ani.moving && !inWater
-        ? Math.abs(Math.sin((ani.walkPhase || 0) * 4.5)) * (isSmallBird ? 0.055 : 0.024)
+        ? Math.abs(Math.sin((ani.walkPhase || 0) * 4.5)) * (isSmallBird ? 0.055 : 0.024) * scale
         : 0;
       const pitchSway = ani.moving
         ? Math.sin((ani.walkPhase || 0) * 4.5) * 0.05
         : Math.max(0, Math.sin(animTick * 0.045 + aniIdx * 1.9)) * (isSmallBird ? 0.16 : 0.07);
-      return { x: ax, y: gy + hop, z: az, rotY: ani.rotY || 0, rotX: pitchSway };
+      return { x: ax, y: gy + hop, z: az, rotY: ani.rotY || 0, rotX: pitchSway, scale };
     }
 
     // NPCs são desenhados parados (sem passada) e sem mochila/chapéu
@@ -5090,9 +5359,9 @@
       let aniIdx = 0;
       for (const [id, ani] of Object.entries(state.animalStates || {})) {
         const amesh = meshes[`animal_${ani.species}`];
-        if (amesh) {
+        if (amesh && !ani.inside) {
           const pose = animalPose(state, ani, aniIdx, lastAnimTick);
-          const parts = [[amesh, pose.x, pose.y, pose.z, 1, pose.rotY, pose.rotX]];
+          const parts = [[amesh, pose.x, pose.y, pose.z, pose.scale, pose.rotY, pose.rotX]];
           consider(pickParts(ray, parts, bestT), { x: Math.round(ani.x), y: Math.round(ani.y), kind: 'animal', animalId: id }, parts);
         }
         aniIdx++;

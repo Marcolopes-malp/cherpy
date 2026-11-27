@@ -606,6 +606,7 @@
       name: 'Espantalho',
       category: 'placeable',
       placeType: 'scarecrow',
+      buyPrice: 180,
       sellPrice: 25,
       description: 'Aumenta a chance de colheita Estrela ★ (+50% valor) em raio 3.'
     },
@@ -614,9 +615,229 @@
       name: 'Cerca de Madeira',
       category: 'placeable',
       placeType: 'wood_fence',
+      buyPrice: 15,
       sellPrice: 4,
-      description: 'Cerca decorativa para organizar sua fazenda.'
+      description: 'Cerca para organizar sua fazenda e o pasto dos animais.'
+    },
+
+    // Rancho: produtos dos animais
+    egg: {
+      id: 'egg',
+      name: 'Ovo',
+      category: 'animal',
+      sellPrice: 40,
+      description: 'Ovo fresquinho do galinheiro. Base de omeletes, panquecas e bolos.'
+    },
+    duck_egg: {
+      id: 'duck_egg',
+      name: 'Ovo de Pata',
+      category: 'animal',
+      sellPrice: 80,
+      description: 'Ovo grande e cremoso. Vale como ovo em qualquer receita.'
+    },
+    milk: {
+      id: 'milk',
+      name: 'Leite',
+      category: 'animal',
+      sellPrice: 95,
+      energyRestore: 20,
+      description: 'Leite fresco da vaca. Restaura 20 de energia ou vira queijo e pudim.'
+    },
+    wool: {
+      id: 'wool',
+      name: 'Lã',
+      category: 'animal',
+      sellPrice: 240,
+      description: 'Lã macia tosquiada da ovelha. Vale um bom dinheiro!'
+    },
+    truffle: {
+      id: 'truffle',
+      name: 'Trufa',
+      category: 'animal',
+      sellPrice: 180,
+      description: 'Iguaria rara que os porcos farejam e desenterram em dias de sol.'
+    },
+    hay: {
+      id: 'hay',
+      name: 'Feno',
+      category: 'feed',
+      buyPrice: 10,
+      sellPrice: 2,
+      description: 'Comida dos animais na chuva e no inverno. Guarde no Silo ou dê na mão.'
+    },
+    milk_pail: {
+      id: 'milk_pail',
+      name: 'Balde de Ordenha',
+      category: 'tool',
+      toolType: 'milk_pail',
+      buyPrice: 300,
+      description: 'Use numa vaca adulta para tirar o leite do dia.'
+    },
+    shears: {
+      id: 'shears',
+      name: 'Tesoura de Tosa',
+      category: 'tool',
+      toolType: 'shears',
+      buyPrice: 300,
+      description: 'Use numa ovelha com a lã crescida para tosquiar.'
+    },
+
+    // Despensa e fazenda (Armazém do Pedro)
+    wheat_flour: {
+      id: 'wheat_flour',
+      name: 'Farinha de Trigo',
+      category: 'ingredient',
+      buyPrice: 30,
+      sellPrice: 12,
+      description: 'Ingrediente de panquecas e pão de queijo.'
+    },
+    sugar: {
+      id: 'sugar',
+      name: 'Açúcar',
+      category: 'ingredient',
+      buyPrice: 25,
+      sellPrice: 10,
+      description: 'Adoça pudins e bolos.'
+    },
+    fertilizer_quality: {
+      id: 'fertilizer_quality',
+      name: 'Adubo de Qualidade',
+      category: 'fertilizer',
+      fertilizer: 'quality',
+      buyPrice: 40,
+      sellPrice: 10,
+      description: 'Espalhe na terra arada: muito mais chance de colheita Estrela ★.'
+    },
+    fertilizer_speed: {
+      id: 'fertilizer_speed',
+      name: 'Adubo Rápido',
+      category: 'fertilizer',
+      fertilizer: 'speed',
+      buyPrice: 60,
+      sellPrice: 15,
+      description: 'Espalhe na terra arada: a planta cresce cerca de 1/3 mais rápido.'
+    },
+    bouquet: {
+      id: 'bouquet',
+      name: 'Buquê de Flores',
+      category: 'gift',
+      buyPrice: 120,
+      sellPrice: 40,
+      description: 'Todo morador do vale adora receber um buquê!'
+    },
+
+    // Kits de construção (Mesa de Fabricação -> Construções)
+    kit_coop: {
+      id: 'kit_coop',
+      name: 'Kit Galinheiro',
+      category: 'placeable',
+      placeType: 'building',
+      buildingType: 'coop',
+      description: 'Mire no chão da fazenda e clique com o botão direito para construir.'
+    },
+    kit_barn: {
+      id: 'kit_barn',
+      name: 'Kit Estábulo',
+      category: 'placeable',
+      placeType: 'building',
+      buildingType: 'barn',
+      description: 'Mire no chão da fazenda e clique com o botão direito para construir.'
+    },
+    kit_big_barn: {
+      id: 'kit_big_barn',
+      name: 'Kit Celeiro Grande',
+      category: 'placeable',
+      placeType: 'building',
+      buildingType: 'big_barn',
+      description: 'Mire no chão da fazenda e clique com o botão direito para construir.'
+    },
+
+    // Pratos do rancho (fogão da casa)
+    fried_egg: {
+      id: 'fried_egg',
+      name: 'Ovo Frito',
+      category: 'consumable',
+      dish: true,
+      color: '#f6d34a',
+      sellPrice: 70,
+      energyRestore: 40,
+      description: 'Gema molinha na frigideira. Restaura 40 de energia.'
+    },
+    omelette: {
+      id: 'omelette',
+      name: 'Omelete',
+      category: 'consumable',
+      dish: true,
+      color: '#f2c84b',
+      sellPrice: 220,
+      energyRestore: 90,
+      description: 'Ovos batidos com leite. Restaura 90 de energia.'
+    },
+    cheese: {
+      id: 'cheese',
+      name: 'Queijo Minas',
+      category: 'consumable',
+      dish: true,
+      color: '#f5e7b8',
+      sellPrice: 230,
+      energyRestore: 50,
+      description: 'Queijo fresco feito com o leite da fazenda. Restaura 50 de energia.'
+    },
+    pancakes: {
+      id: 'pancakes',
+      name: 'Panquecas',
+      category: 'consumable',
+      dish: true,
+      color: '#e0a556',
+      sellPrice: 210,
+      energyRestore: 80,
+      description: 'Pilha de panquecas douradas. Restaura 80 de energia.'
+    },
+    pudding: {
+      id: 'pudding',
+      name: 'Pudim de Leite',
+      category: 'consumable',
+      dish: true,
+      color: '#e39a3b',
+      sellPrice: 420,
+      energyRestore: 120,
+      description: 'Pudim com calda de caramelo. Restaura 120 de energia.'
+    },
+    pao_de_queijo: {
+      id: 'pao_de_queijo',
+      name: 'Pão de Queijo',
+      category: 'consumable',
+      dish: true,
+      color: '#f3cf6a',
+      sellPrice: 380,
+      energyRestore: 110,
+      description: 'Quentinho e puxa-puxa. Restaura 110 de energia.'
+    },
+    truffle_omelette: {
+      id: 'truffle_omelette',
+      name: 'Omelete de Trufa',
+      category: 'consumable',
+      dish: true,
+      color: '#d9b24a',
+      sellPrice: 480,
+      energyRestore: 140,
+      description: 'Omelete perfumada com trufa do porco. Restaura 140 de energia.'
+    },
+    corn_cake: {
+      id: 'corn_cake',
+      name: 'Bolo de Fubá',
+      category: 'consumable',
+      dish: true,
+      color: '#f0c040',
+      sellPrice: 400,
+      energyRestore: 130,
+      description: 'Bolo de milho fofinho da vovó. Restaura 130 de energia.'
     }
+  };
+
+  // Ingrediente que aceita substitutos (ovo de pata vale como ovo)
+  const INGREDIENT_GROUPS = {
+    egg: ['egg', 'duck_egg']
   };
 
   // Receitas do fogão da casa
@@ -626,7 +847,16 @@
     { id: 'cook_mushroom_stew', outputId: 'mushroom_stew', outputQty: 1, ingredients: [{ id: 'mushroom', qty: 2 }, { id: 'potato', qty: 1 }] },
     { id: 'cook_corn_bread', outputId: 'corn_bread', outputQty: 1, ingredients: [{ id: 'corn', qty: 2 }] },
     { id: 'cook_pumpkin_pie', outputId: 'pumpkin_pie', outputQty: 1, ingredients: [{ id: 'pumpkin', qty: 1 }, { id: 'wild_berry', qty: 2 }] },
-    { id: 'cook_berry_pie', outputId: 'berry_pie', outputQty: 1, ingredients: [{ id: 'wild_berry', qty: 3 }] }
+    { id: 'cook_berry_pie', outputId: 'berry_pie', outputQty: 1, ingredients: [{ id: 'wild_berry', qty: 3 }] },
+    // Rancho: ovos, leite e trufas
+    { id: 'cook_fried_egg', outputId: 'fried_egg', outputQty: 1, ingredients: [{ id: 'egg', qty: 1 }] },
+    { id: 'cook_omelette', outputId: 'omelette', outputQty: 1, ingredients: [{ id: 'egg', qty: 2 }, { id: 'milk', qty: 1 }] },
+    { id: 'cook_cheese', outputId: 'cheese', outputQty: 1, ingredients: [{ id: 'milk', qty: 2 }] },
+    { id: 'cook_pancakes', outputId: 'pancakes', outputQty: 1, ingredients: [{ id: 'egg', qty: 1 }, { id: 'milk', qty: 1 }, { id: 'wheat_flour', qty: 1 }] },
+    { id: 'cook_pudding', outputId: 'pudding', outputQty: 1, ingredients: [{ id: 'egg', qty: 2 }, { id: 'milk', qty: 2 }, { id: 'sugar', qty: 1 }] },
+    { id: 'cook_pao_de_queijo', outputId: 'pao_de_queijo', outputQty: 1, ingredients: [{ id: 'cheese', qty: 1 }, { id: 'egg', qty: 1 }, { id: 'wheat_flour', qty: 1 }] },
+    { id: 'cook_truffle_omelette', outputId: 'truffle_omelette', outputQty: 1, ingredients: [{ id: 'egg', qty: 2 }, { id: 'truffle', qty: 1 }] },
+    { id: 'cook_corn_cake', outputId: 'corn_cake', outputQty: 1, ingredients: [{ id: 'egg', qty: 2 }, { id: 'milk', qty: 1 }, { id: 'corn', qty: 2 }, { id: 'sugar', qty: 1 }] }
   ];
 
   // Cores de camisa do guarda-roupa
@@ -641,7 +871,9 @@
     'Botânica de Luna: os cogumelos crescem à sombra das árvores da Floresta do Norte.',
     'Manual da Fazenda: aspersores regam os 4 vizinhos sozinhos ao amanhecer.',
     'Anotação na margem: "Dá para atravessar o rio nadando, mas a ponte da vila é mais rápida."',
-    'Lenda do Vale: dizem que a Carpa Dourada só aparece para quem tem paciência no outono.'
+    'Lenda do Vale: dizem que a Carpa Dourada só aparece para quem tem paciência no outono.',
+    'Caderno do Rancho: animal feliz é animal alimentado e com carinho todo dia. Com 3 corações, um casal no mesmo abrigo pode ter filhotes!',
+    'Caderno do Rancho: no sol eles pastam sozinhos; na chuva e no inverno comem o feno do Silo. Cortar mato com a foice enche o Silo.'
   ];
 
   const CRAFTING_RECIPES = [
@@ -681,11 +913,81 @@
     }
   ];
 
+  // Construções do rancho: viram um kit na mochila e são colocadas no mundo pelo jogador.
+  // size = [largura (x), fundo (y)] em tiles com a porta virada para o sul (+y).
+  const RANCH_BUILDINGS = {
+    coop: {
+      id: 'coop',
+      name: 'Galinheiro',
+      kind: 'coop',
+      model: 'ChickenCoop',
+      scale: 1.0,
+      size: [3, 3],
+      capacity: 6,
+      houses: 'coop',
+      kitId: 'kit_coop',
+      roam: 2.8,
+      wallTop: 1.45,
+      ridge: 1.85,
+      halfDepth: 1.1,
+      interactY: 1.6,
+      cost: { gold: 300, items: [{ id: 'wood', qty: 50 }, { id: 'stone', qty: 15 }, { id: 'fiber', qty: 10 }] },
+      desc: 'Abrigo de galinhas e patos. Cabem 6 aves, com ninho para os ovos.'
+    },
+    barn: {
+      id: 'barn',
+      name: 'Estábulo',
+      kind: 'barn',
+      model: 'SmallBarn',
+      scale: 0.62,
+      size: [4, 4],
+      capacity: 4,
+      houses: 'barn',
+      kitId: 'kit_barn',
+      roam: 3.6,
+      wallTop: 1.9,
+      ridge: 3.1,
+      halfDepth: 1.9,
+      interactY: 2.0,
+      cost: { gold: 700, items: [{ id: 'wood', qty: 90 }, { id: 'stone', qty: 30 }] },
+      desc: 'Celeiro pequeno para vacas, ovelhas e porcos. Cabem 4 animais.'
+    },
+    big_barn: {
+      id: 'big_barn',
+      name: 'Celeiro Grande',
+      kind: 'barn',
+      model: 'BigBarn',
+      scale: 0.70,
+      size: [6, 6],
+      capacity: 10,
+      houses: 'barn',
+      kitId: 'kit_big_barn',
+      roam: 4.4,
+      wallTop: 2.6,
+      ridge: 5.4,
+      halfDepth: 2.8,
+      interactY: 2.3,
+      cost: { gold: 1600, items: [{ id: 'wood', qty: 160 }, { id: 'stone', qty: 60 }, { id: 'copper_ore', qty: 6 }] },
+      desc: 'Celeirão para o rebanho todo. Cabem 10 animais grandes.'
+    }
+  };
+
+  // Silo & Paiol da fazenda: estoque de feno usado à noite quando os animais não pastam
+  const SILO_CAPACITY = 240;
+
+  // Prateleiras do Armazém do Pedro (além das sementes da estação)
+  const SHOP_STOCK = [
+    { title: 'Rancho', items: ['hay', 'milk_pail', 'shears'] },
+    { title: 'Despensa', items: ['wheat_flour', 'sugar', 'coffee'] },
+    { title: 'Fazenda', items: ['sprinkler', 'fertilizer_quality', 'fertilizer_speed', 'scarecrow', 'wood_fence'] },
+    { title: 'Presentes', items: ['bouquet'] }
+  ];
+
   const SHOP_UPGRADES = [
     {
       id: 'watering_can_lv2',
       name: 'Regador de Cobre',
-      description: 'Rega 3 blocos à frente de uma vez e armazena 40 cargas de água.',
+      description: 'Rega uma área 3x3 (9 blocos) em volta do bloco mirado e armazena 40 cargas de água.',
       costGold: 220,
       costItems: [{ id: 'copper_ore', qty: 5 }]
     },
@@ -721,7 +1023,8 @@
         Primavera: [
           'Bem-vindo ao Armazém! Chirívias crescem rápido e garantem um ótimo começo.',
           'Se achar minério de cobre nas pedras, traga aqui para melhorar suas ferramentas!',
-          'Dica: deixe colheitas na Caixa de Entregas ao lado de sua casa para receber ouro ao amanhecer.'
+          'Dica: deixe colheitas na Caixa de Entregas ao lado de sua casa para receber ouro ao amanhecer.',
+          'Quer criar bichos? Monte um Galinheiro ou Estábulo na Mesa de Fabricação e venha escolher seus animais aqui!'
         ],
         Verão: [
           'O sol de verão é perfeito para melões e mirtilos!',
@@ -729,6 +1032,7 @@
         ],
         Outono: [
           'Adoro o cheiro do outono! Abóboras demoram um pouco, mas valem ouro.',
+          'O inverno está chegando: encha o Silo de feno para os seus animais não passarem fome!',
           'Dias chuvosos economizam seu trabalho no regador.'
         ],
         Inverno: [
@@ -813,6 +1117,9 @@
     return valid[Math.floor(r * valid.length) % valid.length].id;
   }
 
+  // Animais: os campos do rancho dizem onde moram, o que produzem e como crescem.
+  // productMode: 'lay' (bota no ninho/chão), 'tool' (coleta com ferramenta), 'dig' (fuça trufas no sol)
+  // producerSex: só esse sexo produz (null = os dois). Dias: gestação/choco e até virar adulto.
   const ANIMALS = {
     chicken: {
       id: 'chicken',
@@ -823,7 +1130,21 @@
       boxW: 0.55,
       boxH: 0.55,
       color2d: '#9c5a32',
-      accent2d: '#e8523f'
+      accent2d: '#e8523f',
+      emoji: '🐔',
+      buyPrice: 300,
+      house: 'coop',
+      product: 'egg',
+      productMode: 'lay',
+      produceEvery: 1,
+      producerSex: 'F',
+      gestationDays: 3,
+      adultDays: 3,
+      femaleLabel: 'Galinha',
+      maleLabel: 'Galo',
+      babyLabel: 'Pintinho',
+      birthText: 'chocou um ovo',
+      shopDesc: 'Galinha bota 1 ovo por dia. Galo + galinha felizes = pintinhos!'
     },
     duck: {
       id: 'duck',
@@ -834,7 +1155,21 @@
       boxW: 0.55,
       boxH: 0.50,
       color2d: '#f5efe0',
-      accent2d: '#f2a134'
+      accent2d: '#f2a134',
+      emoji: '🦆',
+      buyPrice: 450,
+      house: 'coop',
+      product: 'duck_egg',
+      productMode: 'lay',
+      produceEvery: 2,
+      producerSex: 'F',
+      gestationDays: 3,
+      adultDays: 4,
+      femaleLabel: 'Pata',
+      maleLabel: 'Pato',
+      babyLabel: 'Patinho',
+      birthText: 'chocou um ovo',
+      shopDesc: 'Pata bota um ovo grande a cada 2 dias. Adora nadar.'
     },
     pig: {
       id: 'pig',
@@ -845,7 +1180,21 @@
       boxW: 0.75,
       boxH: 0.68,
       color2d: '#f5b0b6',
-      accent2d: '#d97a86'
+      accent2d: '#d97a86',
+      emoji: '🐷',
+      buyPrice: 1000,
+      house: 'barn',
+      product: 'truffle',
+      productMode: 'dig',
+      produceEvery: 1,
+      producerSex: null,
+      gestationDays: 4,
+      adultDays: 5,
+      femaleLabel: 'Porca',
+      maleLabel: 'Porco',
+      babyLabel: 'Leitãozinho',
+      birthText: 'teve um filhote',
+      shopDesc: 'Fuça trufas perto do abrigo nos dias de sol (fora do inverno).'
     },
     sheep: {
       id: 'sheep',
@@ -856,7 +1205,22 @@
       boxW: 0.80,
       boxH: 0.78,
       color2d: '#f7f5ee',
-      accent2d: '#4b4540'
+      accent2d: '#4b4540',
+      emoji: '🐑',
+      buyPrice: 800,
+      house: 'barn',
+      product: 'wool',
+      productMode: 'tool',
+      tool: 'shears',
+      produceEvery: 3,
+      producerSex: null,
+      gestationDays: 5,
+      adultDays: 5,
+      femaleLabel: 'Ovelha',
+      maleLabel: 'Carneiro',
+      babyLabel: 'Cordeirinho',
+      birthText: 'teve um filhote',
+      shopDesc: 'A lã cresce a cada 3 dias: tosquie com a Tesoura de Tosa.'
     },
     cow: {
       id: 'cow',
@@ -867,27 +1231,56 @@
       boxW: 0.95,
       boxH: 1.05,
       color2d: '#f5f2eb',
-      accent2d: '#2c2927'
+      accent2d: '#2c2927',
+      emoji: '🐄',
+      buyPrice: 900,
+      house: 'barn',
+      product: 'milk',
+      productMode: 'tool',
+      tool: 'milk_pail',
+      produceEvery: 1,
+      producerSex: 'F',
+      gestationDays: 6,
+      adultDays: 5,
+      femaleLabel: 'Vaca',
+      maleLabel: 'Touro',
+      babyLabel: 'Bezerro',
+      birthText: 'deu à luz',
+      shopDesc: 'Vaca dá leite todo dia: tire com o Balde de Ordenha.'
     }
   };
 
+  // Nomes sorteados para animais comprados e filhotes
+  const ANIMAL_NAMES = {
+    chicken: {
+      F: ['Pipoca', 'Pintadinha', 'Canela', 'Paçoca', 'Cocada', 'Gema', 'Farofa', 'Quindim', 'Pamonha', 'Cuscuz', 'Tapioca', 'Rapadura'],
+      M: ['Coco', 'Amendoim', 'Galo Cantor', 'Zé Crista', 'Fubá', 'Torrão', 'Sabiá', 'Caju']
+    },
+    duck: {
+      F: ['Pluma', 'Patativa', 'Bolha', 'Nenúfar', 'Garoa', 'Lagoa', 'Pingo', 'Marola'],
+      M: ['Quack', 'Marreco', 'Remo', 'Pato Donato', 'Ribeiro', 'Junco']
+    },
+    pig: {
+      F: ['Rosinha', 'Bolinha', 'Trufinha', 'Fofinha', 'Pudim', 'Jujuba', 'Mortadela'],
+      M: ['Torresmo', 'Linguiça', 'Lamaçal', 'Bacon', 'Toicinho', 'Pernil', 'Chouriço']
+    },
+    sheep: {
+      F: ['Nuvem', 'Algodão', 'Neblina', 'Merengue', 'Pompom', 'Suspiro', 'Novelinha'],
+      M: ['Floco', 'Novelo', 'Lanudo', 'Cachinho', 'Carneirão', 'Tricô']
+    },
+    cow: {
+      F: ['Mimosa', 'Estrela', 'Malhada', 'Mococa', 'Nata', 'Requeijona', 'Brisa', 'Pintada', 'Doce de Leite', 'Coalhada'],
+      M: ['Bravo', 'Trovão', 'Café', 'Boiadeiro', 'Zebu', 'Moleque', 'Fumaça']
+    }
+  };
+
+
+  // Animais do vale que não são do jogador (patos selvagens das lagoas e o Estábulo da Vila)
   const FARM_ANIMALS_SPAWNS = [
-    // Galinheiro (leste da casa)
-    { id: 'chicken_1', species: 'chicken', name: 'Pipoca',     x: 38, y: 27, radius: 3.2 },
-    { id: 'chicken_2', species: 'chicken', name: 'Coco',       x: 39, y: 27, radius: 3.2 },
-    { id: 'chicken_3', species: 'chicken', name: 'Pintadinha', x: 40, y: 27, radius: 3.2 },
     // Lagoa da Fazenda & Lago Espelhado (patos nadadores)
     { id: 'duck_1',    species: 'duck',    name: 'Quack',      x: 32, y: 41, radius: 2.2 },
     { id: 'duck_2',    species: 'duck',    name: 'Pluma',      x: 33, y: 40, radius: 2.2 },
     { id: 'duck_3',    species: 'duck',    name: 'Marreco',    x: 15, y: 34, radius: 3.6 },
-    // Pasto Principal (Celeiro Grande & Poço do Pasto)
-    { id: 'cow_1',     species: 'cow',     name: 'Mimosa',     x: 21, y: 30, radius: 4.0 },
-    { id: 'cow_2',     species: 'cow',     name: 'Estrela',    x: 24, y: 31, radius: 4.0 },
-    { id: 'sheep_1',   species: 'sheep',   name: 'Nuvem',      x: 22, y: 33, radius: 3.8 },
-    { id: 'sheep_2',   species: 'sheep',   name: 'Floco',      x: 25, y: 34, radius: 3.8 },
-    // Galpão Aberto (pasto sul-oeste)
-    { id: 'pig_1',     species: 'pig',     name: 'Torresmo',   x: 18, y: 39, radius: 3.4 },
-    { id: 'pig_2',     species: 'pig',     name: 'Bolinha',    x: 24, y: 40, radius: 3.4 },
     // Estábulo da Vila (leste da praça)
     { id: 'cow_3',     species: 'cow',     name: 'Malhada',    x: 64, y: 41, radius: 3.6 },
     { id: 'sheep_3',   species: 'sheep',   name: 'Algodão',    x: 66, y: 41, radius: 3.6 },
@@ -920,7 +1313,12 @@
     SHOP_UPGRADES,
     NPCS,
     ANIMALS,
+    ANIMAL_NAMES,
     FARM_ANIMALS_SPAWNS,
+    RANCH_BUILDINGS,
+    SILO_CAPACITY,
+    SHOP_STOCK,
+    INGREDIENT_GROUPS,
     getShopSeedIdsForSeason,
     getMixedCropForSeason
   };

@@ -793,6 +793,111 @@ html, body {
   margin-top: 2px;
 }
 
+/* Loja por seções, animais e rancho */
+.shop-section-title {
+  grid-column: 1 / -1;
+  font-weight: 900;
+  font-size: 13px;
+  color: #5a2f10;
+  border-bottom: 2px dashed #c79b5c;
+  padding: 6px 2px 3px;
+  margin-top: 2px;
+}
+
+.shop-have {
+  font-weight: 600;
+  font-size: 11.5px;
+  color: #8a5a2c;
+}
+
+.shop-warn {
+  color: #b0331f;
+  font-weight: 800;
+}
+
+.shop-emoji {
+  font-size: 24px;
+  line-height: 1;
+}
+
+.shop-emoji.baby {
+  font-size: 16px;
+}
+
+.mat-ok {
+  color: #2f7a1f;
+  font-weight: 700;
+}
+
+.mat-missing {
+  color: #b0331f;
+  font-weight: 700;
+}
+
+.game-btn.small {
+  padding: 4px 8px;
+  font-size: 12px;
+}
+
+.ranch-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+  justify-content: flex-end;
+}
+
+.ranch-row {
+  grid-column: 1 / -1;
+}
+
+.ranch-row .ranch-actions {
+  margin-top: 0;
+  flex-shrink: 0;
+}
+
+.chip {
+  display: inline-block;
+  font-size: 10.5px;
+  font-weight: 700;
+  border-radius: 9px;
+  padding: 1px 6px;
+  margin: 2px 2px 0 0;
+  background: #efe0bd;
+  color: #6b4322;
+}
+
+.chip-ready { background: #cdeec0; color: #2a6b1a; }
+.chip-hungry { background: #f6cfc8; color: #9c2c1c; }
+.chip-pregnant { background: #f7d6ea; color: #8e2c66; }
+.chip-baby { background: #d6e7f7; color: #2c5a8e; }
+.chip-lonely { background: #fbe9c4; color: #8a5a1a; }
+.chip-fed { background: #e8efc4; color: #5a6b1a; }
+
+.hearts {
+  color: #e2456b;
+  letter-spacing: -1px;
+  font-size: 12px;
+}
+
+.hearts-off {
+  color: #d9c3a3;
+}
+
+.silo-bar {
+  height: 12px;
+  border: 2px solid #8a5628;
+  border-radius: 6px;
+  background: #f3e3bf;
+  margin: 6px 0 8px;
+  overflow: hidden;
+}
+
+.silo-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #e3bf55, #c99a2c);
+}
+
 .summary-table {
   width: 100%;
   border-collapse: collapse;

@@ -115,6 +115,30 @@ function runTests() {
   assert.strictEqual(state.toolsLevel.watering_can, 2);
   assert.strictEqual(state.inventory[1].maxWater, 40);
 
+  // Regador de Cobre rega a área 3x3 em volta do bloco mirado com uma carga só
+  assert.strictEqual(STATE.getWateringArea(state, 5, 5).length, 9);
+  let areaCenter = null;
+  for (let y = 2; y < DATA.MAP_HEIGHT - 2 && !areaCenter; y++) {
+    for (let x = 2; x < DATA.MAP_WIDTH - 2 && !areaCenter; x++) {
+      if (WORLD.isAdjacentToWater(state.tiles, x, y)) continue;
+      if (STATE.getWateringArea(state, x, y).every((p) => STATE.canTillTile(state, p.x, p.y))) areaCenter = { x, y };
+    }
+  }
+  assert.ok(areaCenter, 'Should find a free 3x3 patch to test the copper watering can');
+  for (const p of STATE.getWateringArea(state, areaCenter.x, areaCenter.y)) {
+    state.tilled[WORLD.tileKey(p.x, p.y)] = { watered: false, crop: null };
+  }
+  state.selectedSlot = 1;
+  const copperWaterBefore = state.inventory[1].water;
+  const areaRes = STATE.useSelectedItemAt(state, areaCenter.x, areaCenter.y);
+  assert.strictEqual(areaRes.ok, true);
+  assert.strictEqual(areaRes.action, 'water');
+  assert.strictEqual(areaRes.positions.length, 9, 'Copper watering can should water all 9 plots of the 3x3 area');
+  assert.strictEqual(state.inventory[1].water, copperWaterBefore - 1);
+  for (const p of STATE.getWateringArea(state, areaCenter.x, areaCenter.y)) {
+    assert.strictEqual(state.tilled[WORLD.tileKey(p.x, p.y)].watered, true);
+  }
+
   const rainRng = () => 0.05;
   STATE.advanceToNextDay(state, { rng: rainRng });
   assert.strictEqual(state.weather, 'rainy');
@@ -619,7 +643,7 @@ function runTests() {
 
   // 16. Construções e cercas rurais (Farm Buildings)
   const bState = STATE.createNewGameState();
-  assert.ok(Array.isArray(WORLD.FARM_BUILDINGS) && WORLD.FARM_BUILDINGS.length >= 9, 'Farm buildings should be registered');
+  assert.ok(Array.isArray(WORLD.FARM_BUILDINGS) && WORLD.FARM_BUILDINGS.length >= 7, 'Farm buildings should be registered');
   assert.ok(Array.isArray(WORLD.FARM_FENCES) && WORLD.FARM_FENCES.length >= 5, 'Pasture fences should be registered');
 
   // Nenhuma construção pode sobrepor água, caminho, ponte, casa, loja ou morador
@@ -647,8 +671,8 @@ function runTests() {
 
   // Não permite arar dentro de uma construção
   bState.selectedSlot = 0; // Enxada
-  assert.strictEqual(STATE.canTillTile(bState, 22, 25), false, 'Cannot till inside BigBarn');
-  assert.strictEqual(STATE.useSelectedItemAt(bState, 22, 25).ok, false);
+  assert.strictEqual(STATE.canTillTile(bState, 17, 26), false, 'Cannot till inside the Silo & Paiol');
+  assert.strictEqual(STATE.useSelectedItemAt(bState, 17, 26).ok, false);
 
   // Poço do pasto (26,32) reabastece o regador ao redor
   bState.selectedSlot = 1; // Regador
@@ -662,23 +686,24 @@ function runTests() {
   // Save v4 migrado para v5 limpa árvores antigas sob construções e devolve itens do jogador ao baú
   const v4 = JSON.parse(STATE.serializeState(STATE.createNewGameState()));
   v4.worldVersion = 4;
-  v4.objects[WORLD.tileKey(22, 25)] = { type: 'tree', hp: 4 };
-  v4.objects[WORLD.tileKey(23, 25)] = { type: 'scarecrow', hp: 1 };
-  v4.tilled[WORLD.tileKey(21, 25)] = { watered: false, crop: { id: 'parsnip', stageDays: 1, ready: false } };
+  v4.objects[WORLD.tileKey(17, 26)] = { type: 'tree', hp: 4 };
+  v4.objects[WORLD.tileKey(18, 26)] = { type: 'scarecrow', hp: 1 };
+  v4.tilled[WORLD.tileKey(16, 27)] = { watered: false, crop: { id: 'parsnip', stageDays: 1, ready: false } };
   v4.storage = new Array(STATE.STORAGE_SIZE).fill(null);
   const v5 = STATE.deserializeState(JSON.stringify(v4));
   assert.strictEqual(v5.worldVersion, STATE.WORLD_VERSION);
-  assert.strictEqual(v5.objects[WORLD.tileKey(22, 25)], undefined, 'Natural tree under BigBarn is cleared');
-  assert.strictEqual(v5.objects[WORLD.tileKey(23, 25)], undefined, 'Player scarecrow under BigBarn is moved');
-  assert.strictEqual(v5.tilled[WORLD.tileKey(21, 25)], undefined, 'Tilled crop under BigBarn is moved');
+  assert.strictEqual(v5.objects[WORLD.tileKey(17, 26)], undefined, 'Natural tree under the silo is cleared');
+  assert.strictEqual(v5.objects[WORLD.tileKey(18, 26)], undefined, 'Player scarecrow under the silo is moved');
+  assert.strictEqual(v5.tilled[WORLD.tileKey(16, 27)], undefined, 'Tilled crop under the silo is moved');
   const v5Storage = (id) => v5.storage.reduce((acc, st) => acc + (st && st.id === id ? st.qty : 0), 0);
   assert.strictEqual(v5Storage('scarecrow'), 1, 'Moved scarecrow goes to chest');
   assert.strictEqual(v5Storage('parsnip_seed'), 1, 'Moved crop returns as seed in chest');
 
-  // 17. Animais da fazenda (FarmAnimals_v1)
+  // 17. Animais do vale (FarmAnimals_v1): patos selvagens e o Estábulo da Vila; o pasto do jogador começa vazio
   const aState = STATE.createNewGameState();
   const animalList = Object.values(aState.animalStates || {});
-  assert.strictEqual(animalList.length, DATA.FARM_ANIMALS_SPAWNS.length, 'All farm animals should spawn in new game');
+  assert.strictEqual(animalList.length, DATA.FARM_ANIMALS_SPAWNS.length, 'All valley animals should spawn in new game');
+  assert.ok(animalList.every((a) => !a.owned), 'New game starts without owned animals');
   for (const ani of animalList) {
     const def = DATA.ANIMALS[ani.species];
     assert.ok(def, `Missing species definition for ${ani.species}`);
@@ -687,20 +712,20 @@ function runTests() {
 
   // Carinho diário no bichinho (+1 coração, apenas 1 bônus/dia, reseta ao dormir)
   aState.energy = 100;
-  const pet1 = STATE.petAnimal(aState, 'cow_1');
+  const pet1 = STATE.petAnimal(aState, 'cow_3');
   assert.strictEqual(pet1.ok, true);
   assert.strictEqual(pet1.firstPetToday, true);
   assert.strictEqual(pet1.hearts, 1);
   assert.ok(aState.energy > 100, 'First pet of the day restores a little energy');
   const energyAfterPet1 = aState.energy;
-  const pet2 = STATE.petAnimal(aState, 'cow_1');
+  const pet2 = STATE.petAnimal(aState, 'cow_3');
   assert.strictEqual(pet2.ok, true);
   assert.strictEqual(pet2.firstPetToday, false);
   assert.strictEqual(pet2.hearts, 1);
   assert.strictEqual(aState.energy, energyAfterPet1);
 
   STATE.advanceToNextDay(aState, { rng: () => 0.9 });
-  assert.strictEqual(aState.animalStates.cow_1.pettedToday, false, 'Petted flag resets on new day');
+  assert.strictEqual(aState.animalStates.cow_3.pettedToday, false, 'Petted flag resets on new day');
 
   // Save antigo sem animalStates ganha todos os animaizinhos ao carregar
   const oldNoAnimals = JSON.parse(STATE.serializeState(STATE.createNewGameState()));
@@ -806,6 +831,271 @@ function runTests() {
   for (let y = 0; y < DATA.MAP_HEIGHT; y++) for (let x = 0; x < DATA.MAP_WIDTH; x++) if (cState.tiles[y][x] === DATA.TILES.HOUSE_WALL) wallTiles.push({ x, y });
   assert.ok(wallTiles.length > 0);
   assert.strictEqual(STATE.isCircleBlocked(cState, wallTiles[0].x, wallTiles[0].y, R), true, 'House walls block');
+
+
+  // 19. Rancho: construir abrigos, comprar animais, cuidar, produtos e filhotes
+  {
+  const RANCH = require('../src/ranch');
+  const seq = (vals) => { let i = 0; return () => vals[(i++) % vals.length]; };
+  const rs = STATE.createNewGameState();
+  rs.gold = 100000;
+  for (const [id, q] of [['wood', 400], ['stone', 200], ['fiber', 40], ['copper_ore', 10]]) STATE.addItem(rs, id, q);
+  // Lugar livre: o jogador fica 2 tiles ao sul do tile mirado (porta virada para ele)
+  const findBuildSpot = (st, type) => {
+    for (let y = 20; y < 60; y++) {
+      for (let x = 10; x < 80; x++) {
+        st.player.x = x; st.player.y = y + 2; st.player.dir = 'up';
+        const pl = RANCH.computePlacement(st, type, x, y);
+        if (pl.ok) return { x, y, pl };
+      }
+    }
+    return null;
+  };
+  const kitSlot = (st, id) => st.inventory.findIndex((sl) => sl && sl.id === id);
+
+  // Sem abrigo não dá para comprar animal
+  const noHouse = RANCH.buyAnimal(rs, 'chicken', 'F');
+  assert.strictEqual(noHouse.ok, false);
+  assert.ok(/Galinheiro/.test(noHouse.message), 'Explains that a coop is needed');
+
+  // O kit da obra custa ouro + materiais (e falha sem eles)
+  const poor = STATE.createNewGameState();
+  assert.strictEqual(RANCH.craftBuildingKit(poor, 'coop').ok, false, 'Cannot build without materials');
+  const goldBefore = rs.gold;
+  const woodBefore = STATE.getItemCount(rs, 'wood');
+  const coopDef = DATA.RANCH_BUILDINGS.coop;
+  assert.strictEqual(RANCH.craftBuildingKit(rs, 'coop').ok, true);
+  assert.strictEqual(rs.gold, goldBefore - coopDef.cost.gold);
+  assert.strictEqual(STATE.getItemCount(rs, 'wood'), woodBefore - coopDef.cost.items.find((i) => i.id === 'wood').qty);
+  assert.strictEqual(STATE.getItemCount(rs, 'kit_coop'), 1);
+
+  // Árvore no terreno bloqueia a obra
+  const coopSpot = findBuildSpot(rs, 'coop');
+  assert.ok(coopSpot, 'There is room on the map for a coop');
+  const treeKey = WORLD.tileKey(coopSpot.pl.footprint.x0, coopSpot.pl.footprint.y0);
+  rs.objects[treeKey] = { type: 'tree', hp: 4 };
+  rs.player.x = coopSpot.x; rs.player.y = coopSpot.y + 2;
+  const blockedPl = RANCH.computePlacement(rs, 'coop', coopSpot.x, coopSpot.y);
+  assert.strictEqual(blockedPl.ok, false);
+  assert.ok(blockedPl.tiles.some((t) => !t.ok), 'Blocked tile is marked red in the preview');
+  delete rs.objects[treeKey];
+  // Mato e coleta são limpos pela obra
+  rs.objects[treeKey] = { type: 'weed', hp: 1 };
+
+  // Construir: porta virada para o jogador, terreno vira estrutura sólida, kit some
+  rs.selectedSlot = kitSlot(rs, 'kit_coop');
+  const built = STATE.useSelectedItemAt(rs, coopSpot.x, coopSpot.y);
+  assert.strictEqual(built.ok, true, built.message);
+  assert.strictEqual(built.action, 'build');
+  assert.strictEqual(STATE.getItemCount(rs, 'kit_coop'), 0, 'Kit is consumed');
+  assert.strictEqual(rs.objects[treeKey], undefined, 'Weeds under the building are cleared');
+  const coopUid = built.uid;
+  const coopGeo = RANCH.getBuildingGeometry(rs, coopUid);
+  assert.strictEqual(coopGeo.facing, 'S', 'Door faces the player (south)');
+  assert.strictEqual(coopGeo.door.y, coopGeo.footprint.y1 + 1, 'Door tile is right in front of the building');
+  for (let y = coopGeo.footprint.y0; y <= coopGeo.footprint.y1; y++) {
+    for (let x = coopGeo.footprint.x0; x <= coopGeo.footprint.x1; x++) {
+      assert.strictEqual(WORLD.isStructureTile(x, y), true);
+      assert.strictEqual(STATE.isTileBlockedForMovement(rs, x, y), true, `Coop blocks ${x},${y}`);
+      assert.strictEqual(STATE.canTillTile(rs, x, y), false);
+    }
+  }
+  assert.strictEqual(STATE.isTileBlockedForMovement(rs, coopGeo.door.x, coopGeo.door.y), false, 'Door stays walkable');
+  const walkIn = STATE.moveCircle(rs, coopGeo.door.x, coopGeo.door.y + 0.4, 0, -3, STATE.PLAYER_RADIUS);
+  assert.ok(walkIn.y > coopGeo.footprint.y1 + 0.5, 'Player cannot walk into the coop');
+  // Não dá para construir em cima de outra construção
+  rs.player.x = coopSpot.x; rs.player.y = coopSpot.y + 3;
+  assert.strictEqual(RANCH.computePlacement(rs, 'coop', coopSpot.x, coopSpot.y - 1).ok, false, 'Cannot overlap buildings');
+
+  // Registro do mundo acompanha o save certo mesmo com outro jogo carregado no meio
+  STATE.createNewGameState();
+  assert.strictEqual(STATE.isTileBlockedForMovement(rs, coopGeo.footprint.x0, coopGeo.footprint.y0), true, 'Building registry resyncs per state');
+
+  // Comprar aves: casal + 1 galinha; vaca precisa de Estábulo; capacidade do Galinheiro
+  const hen = RANCH.buyAnimal(rs, 'chicken', 'F', () => 0.1);
+  const rooster = RANCH.buyAnimal(rs, 'chicken', 'M', () => 0.1);
+  assert.strictEqual(hen.ok && rooster.ok, true);
+  assert.strictEqual(hen.animal.buildingId, coopUid);
+  assert.strictEqual(rooster.animal.sex, 'M');
+  assert.ok(DATA.ANIMAL_NAMES.chicken.M.includes(rooster.animal.name), 'Rooster gets a male name');
+  assert.strictEqual(rs.gold, goldBefore - coopDef.cost.gold - 2 * DATA.ANIMALS.chicken.buyPrice);
+  assert.strictEqual(RANCH.buyAnimal(rs, 'cow', 'F').ok, false, 'Cows need a barn');
+  for (let i = 0; i < coopDef.capacity - 2; i++) assert.strictEqual(RANCH.buyAnimal(rs, 'duck', 'F').ok, true);
+  const full = RANCH.buyAnimal(rs, 'chicken', 'F');
+  assert.strictEqual(full.ok, false, 'Coop capacity is enforced');
+  assert.ok(/lotados/.test(full.message));
+  // Libera vagas vendendo as patas (preço menor que o de compra)
+  const ducks = RANCH.getBuildingAnimals(rs, coopUid).filter((a) => a.species === 'duck');
+  const goldPreSale = rs.gold;
+  const sale = RANCH.sellAnimal(rs, ducks[0].id);
+  assert.strictEqual(sale.ok, true);
+  assert.ok(sale.earned > 0 && sale.earned < DATA.ANIMALS.duck.buyPrice);
+  assert.strictEqual(rs.gold, goldPreSale + sale.earned);
+  assert.strictEqual(rs.animalStates[ducks[0].id], undefined);
+  for (const d of ducks.slice(1)) RANCH.sellAnimal(rs, d.id);
+
+  // Estábulo + vaca (já chega com leite) + touro
+  RANCH.craftBuildingKit(rs, 'barn');
+  const barnSpot = findBuildSpot(rs, 'barn');
+  rs.player.x = barnSpot.x; rs.player.y = barnSpot.y + 2;
+  rs.selectedSlot = kitSlot(rs, 'kit_barn');
+  const barnBuilt = STATE.useSelectedItemAt(rs, barnSpot.x, barnSpot.y);
+  assert.strictEqual(barnBuilt.ok, true, barnBuilt.message);
+  const cow = RANCH.buyAnimal(rs, 'cow', 'F').animal;
+  const bull = RANCH.buyAnimal(rs, 'cow', 'M').animal;
+  assert.strictEqual(cow.buildingId, barnBuilt.uid);
+  assert.strictEqual(cow.produceReady, 'milk', 'Bought cow comes ready to milk');
+
+  // Balde de Ordenha na vaca mirada
+  STATE.addItem(rs, 'milk_pail', 1);
+  rs.selectedSlot = kitSlot(rs, 'milk_pail');
+  const milked = STATE.useSelectedItemAt(rs, Math.round(cow.x), Math.round(cow.y), undefined, { animalId: cow.id });
+  assert.strictEqual(milked.ok, true, milked.message);
+  assert.strictEqual(milked.action, 'milk');
+  assert.strictEqual(STATE.getItemCount(rs, 'milk'), 1);
+  const again = STATE.useSelectedItemAt(rs, 0, 0, undefined, { animalId: cow.id });
+  assert.strictEqual(again.ok, false, 'Only one milking per day');
+  const bullMilk = STATE.useSelectedItemAt(rs, 0, 0, undefined, { animalId: bull.id });
+  assert.strictEqual(bullMilk.ok, false);
+  assert.ok(/touro/i.test(bullMilk.message), 'Bulls do not give milk');
+  const villageCow = STATE.useSelectedItemAt(rs, 0, 0, undefined, { animalId: 'cow_3' });
+  assert.strictEqual(villageCow.ok, false, 'Village cows are not yours');
+
+  // Noite de sol: pastaram, galinha bota ovo no chão perto do abrigo, vaca tem leite de novo
+  for (const a of RANCH.getOwnedAnimals(rs)) STATE.petAnimal(rs, a.id);
+  rs.weather = 'sunny';
+  const sunnyNight = STATE.advanceToNextDay(rs, { rng: seq([0.9, 0.1, 0.5, 0.95]) });
+  assert.ok(sunnyNight.ranch, 'Day summary carries the ranch report');
+  assert.strictEqual(sunnyNight.ranch.hungry.length, 0, 'Animals graze on sunny days');
+  assert.strictEqual(sunnyNight.ranch.products.egg, 1, 'Only the hen lays (the rooster does not)');
+  assert.strictEqual(rs.animalStates[cow.id].produceReady, 'milk');
+  const egg = Object.entries(rs.objects).find(([, o]) => o.product && o.itemId === 'egg') ||
+    (RANCH.getBuildingEntry(rs, coopUid).nest.length ? ['nest'] : null);
+  assert.ok(egg, 'The egg is on the ground (or in the nest when it rains)');
+  if (egg[0] !== 'nest') {
+    const [ex, ey] = egg[0].split(',').map(Number);
+    const picked = STATE.collectForageAt(rs, ex, ey);
+    assert.strictEqual(picked.ok, true);
+    assert.strictEqual(STATE.getItemCount(rs, 'egg') >= 1, true);
+  }
+  // De manhã todos estão dentro do abrigo e saem quando chega a hora
+  assert.ok(RANCH.getOwnedAnimals(rs).every((a) => a.inside), 'Everyone starts the day inside');
+  rs.timeMinutes = 600;
+  assert.strictEqual(RANCH.isAnimalOutsideTime(rs), rs.weather !== 'rainy');
+
+  // Chuva sem feno: fome e sem produto. Com feno no silo: comem e o estoque cai
+  rs.weather = 'rainy';
+  const rainyNight = STATE.advanceToNextDay(rs, { rng: () => 0.99 });
+  assert.strictEqual(rainyNight.ranch.hungry.length, RANCH.getOwnedAnimals(rs).length, 'Nobody grazes on rainy days without hay');
+  assert.ok(!rainyNight.ranch.products.egg, 'Hungry hens do not lay');
+  rs.ranch.hay = 0;
+  STATE.addItem(rs, 'hay', 20);
+  assert.strictEqual(RANCH.depositHay(rs).qty, 20);
+  assert.strictEqual(STATE.getItemCount(rs, 'hay'), 0);
+  rs.weather = 'rainy';
+  const fedNight = STATE.advanceToNextDay(rs, { rng: () => 0.99 });
+  assert.strictEqual(fedNight.ranch.hungry.length, 0);
+  assert.strictEqual(rs.ranch.hay, 20 - RANCH.getOwnedAnimals(rs).length, 'Each animal eats 1 hay from the silo');
+  // Feno na mão também alimenta
+  STATE.addItem(rs, 'hay', 1);
+  rs.selectedSlot = kitSlot(rs, 'hay');
+  const handFed = STATE.useSelectedItemAt(rs, 0, 0, undefined, { animalId: hen.animal.id });
+  assert.strictEqual(handFed.ok, true);
+  assert.strictEqual(rs.animalStates[hen.animal.id].fedToday, true);
+
+  // Foice no mato guarda feno no silo
+  const weedState = STATE.createNewGameState();
+  weedState.objects[WORLD.tileKey(40, 40)] = { type: 'weed', hp: 1 };
+  weedState.selectedSlot = 2; // Foice
+  const cut = STATE.useSelectedItemAt(weedState, 40, 40, () => 0.1);
+  assert.ok(cut.drops.includes('hay_silo'));
+  assert.strictEqual(weedState.ranch.hay, 1);
+
+  // Namoro: casal feliz e alimentado no mesmo abrigo tem filhote depois da gestação
+  const henA = rs.animalStates[hen.animal.id];
+  const roosterA = rs.animalStates[rooster.animal.id];
+  RANCH.setFriendship(henA, 400);
+  RANCH.setFriendship(roosterA, 400);
+  const before = RANCH.getBuildingAnimals(rs, coopUid).length;
+  rs.weather = 'sunny';
+  STATE.advanceToNextDay(rs, { rng: () => 0.05 });
+  assert.strictEqual(henA.pregnantDays, DATA.ANIMALS.chicken.gestationDays, 'Hen starts brooding an egg');
+  let birth = null;
+  for (let d = 0; d < DATA.ANIMALS.chicken.gestationDays && !birth; d++) {
+    rs.weather = 'sunny';
+    const rep = STATE.advanceToNextDay(rs, { rng: () => 0.05 });
+    if (rep.ranch.births.length) birth = rep.ranch.births[0];
+  }
+  assert.ok(birth, 'A chick is born after the gestation days');
+  const chick = rs.animalStates[birth.id];
+  assert.strictEqual(RANCH.getBuildingAnimals(rs, coopUid).length, before + 1);
+  assert.strictEqual(chick.ageDays, 0);
+  assert.strictEqual(RANCH.isAdult(chick), false);
+  assert.ok(Math.abs(RANCH.getGrowthScale(chick) - 0.5) < 1e-9, 'Newborns are half size');
+  assert.ok(henA.breedRest > 0, 'Mother rests before the next chick');
+  for (let d = 0; d < DATA.ANIMALS.chicken.adultDays; d++) {
+    rs.weather = 'sunny';
+    STATE.advanceToNextDay(rs, { rng: () => 0.99 });
+  }
+  assert.strictEqual(RANCH.isAdult(chick), true, 'The chick grows up');
+  assert.strictEqual(RANCH.getGrowthScale(chick), 1);
+  // Filhotes desligados: ninguém namora
+  RANCH.setBreeding(rs, coopUid, false);
+  henA.breedRest = 0;
+  rs.weather = 'sunny';
+  STATE.advanceToNextDay(rs, { rng: () => 0.01 });
+  assert.ok(!(henA.pregnantDays > 0), 'Breeding can be turned off per building');
+
+  // Salvar e carregar: construções, animais e silo voltam iguais
+  const loaded = STATE.deserializeState(STATE.serializeState(rs));
+  assert.strictEqual(loaded.ranch.buildings.length, 2);
+  assert.strictEqual(Object.values(loaded.animalStates).filter((a) => a.owned).length, RANCH.getOwnedAnimals(rs).length);
+  assert.strictEqual(STATE.isTileBlockedForMovement(loaded, coopGeo.footprint.x0, coopGeo.footprint.y0), true);
+
+  // Desmontar só vazio, e o kit volta para a mochila
+  assert.strictEqual(RANCH.demolishBuilding(rs, barnBuilt.uid).ok, false, 'Cannot demolish with animals inside');
+  RANCH.sellAnimal(rs, cow.id);
+  RANCH.sellAnimal(rs, bull.id);
+  const demo = RANCH.demolishBuilding(rs, barnBuilt.uid);
+  assert.strictEqual(demo.ok, true);
+  assert.strictEqual(STATE.getItemCount(rs, 'kit_barn'), 1);
+  assert.strictEqual(WORLD.isStructureTile(barnSpot.x, barnSpot.y), false, 'Demolished barn frees the ground');
+
+  // Receitas do rancho: ovo de pata vale como ovo
+  const cook = STATE.createNewGameState();
+  STATE.addItem(cook, 'egg', 1);
+  STATE.addItem(cook, 'duck_egg', 1);
+  STATE.addItem(cook, 'milk', 1);
+  const omelette = STATE.cookRecipe(cook, 'cook_omelette');
+  assert.strictEqual(omelette.ok, true);
+  assert.strictEqual(STATE.getItemCount(cook, 'omelette'), 1);
+  assert.strictEqual(STATE.getIngredientCount(cook, 'egg'), 0);
+  assert.strictEqual(STATE.getItemCount(cook, 'milk'), 0);
+  for (const r of DATA.COOKING_RECIPES) {
+    assert.ok(DATA.ITEMS[r.outputId], `Recipe ${r.id} outputs a known item`);
+    for (const ing of r.ingredients) assert.ok(DATA.ITEMS[ing.id], `Recipe ${r.id} uses known ${ing.id}`);
+  }
+
+  // Adubo: Rápido acelera, Qualidade aumenta a chance de Estrela
+  const fert = STATE.createNewGameState();
+  const fx = 40, fy = 40;
+  delete fert.objects[WORLD.tileKey(fx, fy)];
+  fert.tilled[WORLD.tileKey(fx, fy)] = { watered: false, crop: { id: 'parsnip', stageDays: 0, ready: false, isRegrow: false } };
+  STATE.addItem(fert, 'fertilizer_speed', 1);
+  fert.selectedSlot = kitSlot(fert, 'fertilizer_speed');
+  assert.strictEqual(STATE.useSelectedItemAt(fert, fx, fy).action, 'fertilize');
+  assert.strictEqual(STATE.useSelectedItemAt(fert, fx, fy).ok, false, 'Out of fertilizer / already fertilized');
+  let days = 0;
+  while (!fert.tilled[WORLD.tileKey(fx, fy)].crop.ready && days < 10) {
+    fert.tilled[WORLD.tileKey(fx, fy)].watered = true;
+    STATE.advanceToNextDay(fert, { rng: () => 0.99 });
+    days++;
+  }
+  assert.ok(days < DATA.CROPS.parsnip.days, `Speed fertilizer grows faster (${days} < ${DATA.CROPS.parsnip.days} days)`);
+  // Todos os itens à venda existem e têm preço
+  for (const sec of DATA.SHOP_STOCK) for (const id of sec.items) assert.ok(DATA.ITEMS[id] && DATA.ITEMS[id].buyPrice > 0, `Shop item ${id} has a price`);
+  for (const b of Object.values(DATA.RANCH_BUILDINGS)) assert.ok(DATA.ITEMS[b.kitId] && DATA.ITEMS[b.kitId].placeType === 'building');
+  }
 
   console.log('Todos os testes de simulação de Vale Dourado passaram com sucesso!');
 }

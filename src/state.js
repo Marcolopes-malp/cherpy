@@ -30,6 +30,7 @@
     NPCS,
     ANIMALS,
     FARM_ANIMALS_SPAWNS,
+    INGREDIENT_GROUPS,
     getMixedCropForSeason
   } = DATA;
 
@@ -46,6 +47,18 @@
     isAdjacentToWater,
     isStructureTile
   } = WORLD;
+
+  // Rancho (src/ranch.js) depende deste módulo: carregado sob demanda para evitar ciclo de require
+  let ranchModule = null;
+  function getRanch() {
+    if (ranchModule) return ranchModule;
+    if (typeof module !== 'undefined' && module.exports) {
+      try { ranchModule = require('./ranch'); } catch (_) { ranchModule = null; }
+    } else {
+      ranchModule = (root.ValeDourado && root.ValeDourado.RANCH) || null;
+    }
+    return ranchModule;
+  }
 
   const SAVE_KEY = 'vale_dourado_save_v1';
   const SAVE_VERSION = 2;
@@ -97,7 +110,35 @@
     for (const [id, def] of Object.entries(defaults)) {
       if (!state.animalStates[id]) state.animalStates[id] = def;
     }
+    // Bichos antigos que não são do jogador nem do vale (o pasto agora começa vazio: você compra os seus)
+    for (const [id, ani] of Object.entries(state.animalStates)) {
+      if (!ani || (!ani.owned && !defaults[id])) delete state.animalStates[id];
+    }
     return state.animalStates;
+  }
+
+  function createRanchState() {
+    return { buildings: [], hay: 0, nextId: 1, rev: 0 };
+  }
+
+  // Campos do rancho (saves antigos) + registro das construções do jogador no mundo
+  function ensureRanchState(state) {
+    if (!state.ranch || typeof state.ranch !== 'object') state.ranch = createRanchState();
+    const r = state.ranch;
+    if (!Array.isArray(r.buildings)) r.buildings = [];
+    if (typeof r.hay !== 'number') r.hay = 0;
+    if (typeof r.nextId !== 'number') r.nextId = 1;
+    if (typeof r.rev !== 'number') r.rev = 0;
+    for (const b of r.buildings) {
+      if (!Array.isArray(b.nest)) b.nest = [];
+      if (b.breeding === undefined) b.breeding = true;
+    }
+    if (WORLD.syncPlacedBuildings) WORLD.syncPlacedBuildings(state);
+    return r;
+  }
+
+  function syncBuildings(state) {
+    if (state && WORLD.syncPlacedBuildings) WORLD.syncPlacedBuildings(state);
   }
 
   function createNewGameState(rng = Math.random) {
@@ -125,7 +166,7 @@
       };
     }
 
-    return {
+    const newState = {
       version: SAVE_VERSION,
       worldVersion: WORLD_VERSION,
       dayTotal: 1,
@@ -159,6 +200,7 @@
       relationships,
       npcStates,
       animalStates: createInitialAnimalStates(),
+      ranch: createRanchState(),
       stats: {
         cropsHarvested: 0,
         fishCaught: 0,
@@ -168,6 +210,8 @@
       storage: new Array(STORAGE_SIZE).fill(null), // Baú da casa
       house: { fireOn: true, warmedToday: false }
     };
+    syncBuildings(newState);
+    return newState;
   }
 
   function getSeasonName(state) {
@@ -193,6 +237,29 @@
       }
     }
     return total;
+  }
+
+  // Ingrediente de receita: 'egg' aceita ovo de galinha ou de pata
+  function getIngredientIds(itemId) {
+    return (INGREDIENT_GROUPS && INGREDIENT_GROUPS[itemId]) || [itemId];
+  }
+
+  function getIngredientCount(state, itemId) {
+    let total = 0;
+    for (const id of getIngredientIds(itemId)) total += getItemCount(state, id);
+    return total;
+  }
+
+  function removeIngredient(state, itemId, qty) {
+    if (getIngredientCount(state, itemId) < qty) return false;
+    let left = qty;
+    for (const id of getIngredientIds(itemId)) {
+      const take = Math.min(left, getItemCount(state, id));
+      if (take > 0) removeItemById(state, id, take);
+      left -= take;
+      if (left <= 0) break;
+    }
+    return true;
   }
 
   function addItem(state, itemId, qty = 1, quality = 0) {
@@ -261,6 +328,7 @@
   // opts.npc: moradores não entram na água (o jogador entra e atravessa nadando)
   function isTileBlockedForMovement(state, tx, ty, opts = null) {
     if (!inBounds(tx, ty)) return true;
+    syncBuildings(state);
     // Borda do mundo nunca é atravessável (inclusive onde o rio sai do mapa)
     if (tx === 0 || ty === 0 || tx === MAP_WIDTH - 1 || ty === MAP_HEIGHT - 1) return true;
     const tile = state.tiles[ty][tx];
@@ -284,6 +352,9 @@
   const PLAYER_RADIUS = 0.24;
   let objectColliderProfiles = null; // { tree_0: [x, z, ...] contorno no espaço do protótipo, ... }
   let tileColliderMap = null;        // Map 'x,y' -> [{ poly }] já em coordenadas do jogador
+  // Construções do jogador: contorno cortado dos modelos, válido só para a versão atual do registro
+  let placedColliderMap = null;
+  let placedColliderVersion = -1;
   const objectPolyCache = new WeakMap();
 
   function registerColliderGeometry(geometry) {
@@ -295,6 +366,22 @@
   function clearColliderGeometry() {
     objectColliderProfiles = null;
     tileColliderMap = null;
+    placedColliderMap = null;
+    placedColliderVersion = -1;
+  }
+
+  function registerPlacedColliders(map, version) {
+    placedColliderMap = map || null;
+    placedColliderVersion = version;
+  }
+
+  function modelCollidersAt(key) {
+    const base = tileColliderMap ? tileColliderMap.get(key) : null;
+    const placed = placedColliderMap && WORLD.getPlacedVersion && placedColliderVersion === WORLD.getPlacedVersion()
+      ? placedColliderMap.get(key)
+      : null;
+    if (base && placed) return base.concat(placed);
+    return base || placed || null;
   }
 
   // Resumo das formas geradas: raio externo (ponto mais longe) e interno (borda mais perto) de cada contorno
@@ -316,7 +403,8 @@
     return {
       objectProfiles: Object.keys(objectColliderProfiles || {}),
       extents,
-      tileCount: tileColliderMap ? tileColliderMap.size : 0
+      tileCount: tileColliderMap ? tileColliderMap.size : 0,
+      placedTileCount: placedColliderMap ? placedColliderMap.size : 0
     };
   }
 
@@ -410,7 +498,7 @@
     if (tile === TILES.WATER) return opts && opts.npc ? fullTileShape(tx, ty) : NO_SHAPES;
     // Contorno real cortado dos modelos 3D (paredes, móveis, armazém, poço, postes, construções e
     // o que avança para o tile vizinho, como o balcão do armazém)
-    const fromModel = tileColliderMap ? tileColliderMap.get(tileKey(tx, ty)) : null;
+    const fromModel = modelCollidersAt(tileKey(tx, ty));
 
     let shapes;
     if (tile === TILES.FENCE) {
@@ -492,6 +580,7 @@
 
   // Maior penetração do círculo contra o mapa (e moradores, se opts.npcs); null se está livre
   function deepestPenetration(state, cx, cy, r, opts = null) {
+    syncBuildings(state);
     let best = null;
     const reach = r + 0.95; // formas podem passar do próprio tile (saia do pinheiro, cama de 2 tiles...)
     const x0 = Math.round(cx - reach), x1 = Math.round(cx + reach);
@@ -562,6 +651,7 @@
       if (Math.round(npc.x) === tx && Math.round(npc.y) === ty) return true;
     }
     for (const ani of Object.values(state.animalStates || {})) {
+      if (ani.inside) continue;
       if (Math.round(ani.x) === tx && Math.round(ani.y) === ty) return true;
     }
     return false;
@@ -582,9 +672,22 @@
     return list;
   }
 
+  // Área que o regador molha a partir do bloco mirado: nível 1 = só ele; Regador de Cobre = quadrado 3x3 em volta dele.
+  function getWateringArea(state, tx, ty) {
+    if (!(state.toolsLevel && state.toolsLevel.watering_can >= 2)) return [{ x: tx, y: ty }];
+    const list = [];
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        list.push({ x: tx + dx, y: ty + dy });
+      }
+    }
+    return list;
+  }
+
   function canTillTile(state, tx, ty) {
     // Mundo aberto: dá para arar qualquer grama ou terra livre do mapa (não só a fazenda original)
     if (!inBounds(tx, ty)) return false;
+    syncBuildings(state);
     const t = state.tiles[ty][tx];
     if (t !== TILES.DIRT && t !== TILES.GRASS && t !== TILES.GRASS_FLOWER) return false;
     if (isStructureTile && isStructureTile(tx, ty)) return false;
@@ -627,7 +730,9 @@
       }
     }
 
-    const quality = hasScarecrowBonus(state, tx, ty) && rng() < 0.45 ? 1 : 0;
+    // Espantalho por perto e/ou Adubo de Qualidade no canteiro aumentam a chance de Estrela ★
+    const starChance = (hasScarecrowBonus(state, tx, ty) ? 0.45 : 0) + (plot.fertilizer === 'quality' ? 0.4 : 0);
+    const quality = starChance > 0 && rng() < Math.min(0.85, starChance) ? 1 : 0;
     if (!addItem(state, cropDef.id, qty, quality)) {
       return { ok: false, reason: 'inventory_full' };
     }
@@ -639,18 +744,74 @@
       plot.crop.isRegrow = true;
     } else {
       plot.crop = null;
+      delete plot.fertilizer; // o adubo vai embora com a planta
+      delete plot.growTick;
     }
 
     return { ok: true, itemId: cropDef.id, qty, quality };
   }
 
-  function useSelectedItemAt(state, tx, ty, rng = Math.random) {
+  // Animal do jogador ou da vila mais perto do tile (modo 2D / sem mira exata)
+  function findAnimalNear(state, tx, ty, maxDist = 1.05) {
+    let best = null;
+    let bestD = maxDist;
+    for (const [id, ani] of Object.entries(state.animalStates || {})) {
+      if (!ani || ani.inside) continue;
+      const d = Math.hypot(ani.x - tx, ani.y - ty);
+      if (d <= bestD) { bestD = d; best = id; }
+    }
+    return best;
+  }
+
+  // opts.animalId: animal acertado pela mira 3D (balde, tesoura e feno agem nele)
+  function useSelectedItemAt(state, tx, ty, rng = Math.random, opts = null) {
     const slot = state.inventory[state.selectedSlot];
     if (!slot) return { ok: false, message: 'Nada selecionado na barra.' };
     const def = ITEMS[slot.id];
     if (!def) return { ok: false };
+    syncBuildings(state);
 
     const key = tileKey(tx, ty);
+    const RANCH = getRanch();
+
+    // Balde de Ordenha / Tesoura de Tosa / Feno na mão: agem no animal mirado
+    if (RANCH && (def.toolType === 'milk_pail' || def.toolType === 'shears' || def.id === 'hay')) {
+      const animalId = (opts && opts.animalId) || findAnimalNear(state, tx, ty);
+      if (!animalId) {
+        return {
+          ok: false,
+          action: def.category === 'tool' ? 'swing' : undefined,
+          message: def.id === 'hay'
+            ? 'Mire num animal para dar feno (ou guarde no Silo).'
+            : (def.toolType === 'milk_pail' ? 'Mire numa vaca para tirar o leite.' : 'Mire numa ovelha para tosquiar.')
+        };
+      }
+      if (def.id === 'hay') {
+        const res = RANCH.feedAnimalByHand(state, animalId);
+        return res.ok ? { ok: true, action: 'feed_animal', animalId, name: res.name } : res;
+      }
+      const res = RANCH.collectWithTool(state, animalId, def.toolType);
+      return res.ok
+        ? { ok: true, action: def.toolType === 'milk_pail' ? 'milk' : 'shear', animalId, itemId: res.itemId, qty: 1, quality: res.quality, name: res.name }
+        : res;
+    }
+
+    // Kit de construção: Galinheiro / Estábulo / Celeiro Grande
+    if (def.placeType === 'building') {
+      if (!RANCH) return { ok: false, message: 'Construções indisponíveis.' };
+      return RANCH.placeBuildingFromSelected(state, tx, ty);
+    }
+
+    // Adubo na terra arada (com ou sem planta, desde que não esteja madura)
+    if (def.category === 'fertilizer') {
+      const plot = state.tilled[key];
+      if (!plot) return { ok: false, message: 'Espalhe o adubo na terra arada.' };
+      if (plot.fertilizer) return { ok: false, message: 'Esse canteiro já está adubado.' };
+      if (plot.crop && plot.crop.ready) return { ok: false, message: 'Colha a planta madura antes de adubar.' };
+      plot.fertilizer = def.fertilizer;
+      removeItemFromSlot(state, state.selectedSlot, 1);
+      return { ok: true, action: 'fertilize', fertilizer: def.fertilizer, x: tx, y: ty };
+    }
 
     // Consumíveis podem ser usados em qualquer lugar
     if (def.category === 'consumable' || (def.energyRestore && def.category !== 'crop' && def.category !== 'fish' && def.category !== 'forage')) {
@@ -663,7 +824,7 @@
     }
 
     // Comer colheitas, peixes ou frutas silvestres se clicar em si mesmo ou pressionar usar fora do solo
-    if (def.energyRestore && (def.category === 'forage' || def.category === 'crop' || def.category === 'fish')) {
+    if (def.energyRestore && (def.category === 'forage' || def.category === 'crop' || def.category === 'fish' || def.category === 'animal')) {
       const px = Math.round(state.player.x);
       const py = Math.round(state.player.y);
       if (tx === px && ty === py) {
@@ -759,8 +920,7 @@
         return { ok: false, message: 'Regador vazio! Encha no poço, lagoa ou rio.' };
       }
 
-      const reach = state.toolsLevel.watering_can >= 2 ? 3 : 1;
-      const targets = getFrontTiles(tx, ty, state.player.dir, reach);
+      const targets = getWateringArea(state, tx, ty);
       const dryPlots = [];
       for (const pos of targets) {
         if (!inBounds(pos.x, pos.y)) continue;
@@ -804,6 +964,9 @@
           addItem(state, 'mixed_seed', 1);
           drops.push('mixed_seed');
         }
+        // Mato cortado vira feno guardado direto no Silo & Paiol
+        const RANCH_H = getRanch();
+        if (RANCH_H && rng() < 0.5 && RANCH_H.addHayToSilo(state, 1) > 0) drops.push('hay_silo');
         return { ok: true, action: 'cut_weed', drops, x: tx, y: ty };
       }
       return { ok: false, action: 'swing', tool: 'scythe' };
@@ -1011,14 +1174,15 @@
     const recipe = COOKING_RECIPES.find((r) => r.id === recipeId);
     if (!recipe) return { ok: false, message: 'Receita desconhecida.' };
     for (const ing of recipe.ingredients) {
-      if (getItemCount(state, ing.id) < ing.qty) {
+      if (getIngredientCount(state, ing.id) < ing.qty) {
         return { ok: false, message: 'Faltam ingredientes!' };
       }
     }
-    for (const ing of recipe.ingredients) removeItemById(state, ing.id, ing.qty);
+    // Guarda a mochila para devolver tudo igualzinho se o prato não couber
+    const backup = state.inventory.map((s) => (s ? Object.assign({}, s) : null));
+    for (const ing of recipe.ingredients) removeIngredient(state, ing.id, ing.qty);
     if (!addItem(state, recipe.outputId, recipe.outputQty, 0)) {
-      // Devolve os ingredientes se não couber o prato
-      for (const ing of recipe.ingredients) addItem(state, ing.id, ing.qty, 0);
+      state.inventory = backup;
       return { ok: false, message: 'Mochila cheia!' };
     }
     return { ok: true, itemId: recipe.outputId, qty: recipe.outputQty };
@@ -1088,7 +1252,7 @@
 
     let delta = 15;
     let reaction = 'normal';
-    if (npc.lovedGifts.includes(slot.id)) {
+    if (npc.lovedGifts.includes(slot.id) || slot.id === 'bouquet') {
       delta = 45;
       reaction = 'love';
     } else if (npc.likedGifts.includes(slot.id)) {
@@ -1131,7 +1295,9 @@
     let energyGain = 0;
     if (firstPetToday) {
       ani.pettedToday = true;
-      ani.hearts = Math.min(10, (ani.hearts || 0) + 1);
+      const RANCH = getRanch();
+      if (ani.owned && RANCH) RANCH.onPetted(ani);
+      else ani.hearts = Math.min(10, (ani.hearts || 0) + 1);
       energyGain = Math.min(3, Math.max(0, state.maxEnergy - state.energy));
       state.energy = Math.min(state.maxEnergy, state.energy + energyGain);
     }
@@ -1142,6 +1308,7 @@
       name: ani.name,
       soundText: def.soundText,
       hearts: ani.hearts,
+      owned: !!ani.owned,
       energyGain
     };
   }
@@ -1150,11 +1317,11 @@
     const key = tileKey(tx, ty);
     const obj = state.objects[key];
     if (!obj || obj.type !== 'forage') return null;
-    if (!addItem(state, obj.itemId, 1, 0)) {
+    if (!addItem(state, obj.itemId, 1, obj.quality || 0)) {
       return { ok: false, reason: 'inventory_full' };
     }
     delete state.objects[key];
-    return { ok: true, itemId: obj.itemId };
+    return { ok: true, itemId: obj.itemId, quality: obj.quality || 0, product: !!obj.product };
   }
 
   function eatSelectedItem(state) {
@@ -1177,6 +1344,10 @@
 
   function advanceToNextDay(state, options = {}) {
     const { passedOut = false, rng = Math.random } = options;
+    ensureRanchState(state);
+    // Como foi o dia que terminou (decide se os animais pastaram ou comeram feno)
+    const endedWeather = state.weather;
+    const endedSeason = getSeasonName(state);
 
     // 1. Liquidar Caixa de Entregas
     const grouped = {};
@@ -1215,9 +1386,17 @@
         const cropDef = CROPS[plot.crop.id];
         if (!cropDef || !cropDef.seasons.includes(newSeason)) {
           plot.crop = null;
+          delete plot.fertilizer;
+          delete plot.growTick;
           cropsWithered += 1;
         } else if (plot.watered && !plot.crop.ready) {
-          plot.crop.stageDays += 1;
+          // Adubo Rápido: a cada 2 dias regados a planta avança 1 dia extra
+          let step = 1;
+          if (plot.fertilizer === 'speed') {
+            plot.growTick = (plot.growTick || 0) + 1;
+            if (plot.growTick % 2 === 0) step = 2;
+          }
+          plot.crop.stageDays += step;
           cropsGrown += 1;
           const needed = plot.crop.isRegrow ? cropDef.regrowDays : cropDef.days;
           if (plot.crop.stageDays >= needed) {
@@ -1255,11 +1434,18 @@
       const t = state.tiles[spot.y] && state.tiles[spot.y][spot.x];
       if (t !== TILES.GRASS && t !== TILES.GRASS_FLOWER) continue;
       if (state.objects[k] || state.tilled[k]) continue;
+      if (isStructureTile && isStructureTile(spot.x, spot.y)) continue; // embaixo de uma construção do jogador
       if (rng() < 0.35) {
         const picked = spot.pool[Math.floor(rng() * spot.pool.length) % spot.pool.length];
         state.objects[k] = { type: 'forage', itemId: picked };
       }
     }
+
+    // 6b. Rancho: comida, crescimento, filhotes e produtos (antes de zerar o carinho do dia)
+    const RANCH = getRanch();
+    const ranchReport = RANCH
+      ? RANCH.processNight(state, { rng, endedWeather, endedSeason, newSeason, newWeather: state.weather })
+      : null;
 
     // 7. Reset diário do jogador e NPCs
     state.timeMinutes = 360;
@@ -1288,7 +1474,8 @@
       cropsGrown,
       cropsWithered,
       itemsSold: Object.values(grouped),
-      shippingTotal
+      shippingTotal,
+      ranch: ranchReport
     };
     state.lastDaySummary = summary;
     return summary;
@@ -1378,7 +1565,7 @@
     const isOpen = (t) => t === TILES.GRASS || t === TILES.GRASS_FLOWER || t === TILES.DIRT;
     // Onde nenhum objeto pode ficar: água, pedra/paredes/móveis (sólidos), interior da casa e construções rurais
     const blocksObjects = (t, x, y) => t === undefined || t === TILES.WATER || SOLID_TILES.has(t) ||
-      t === TILES.HOUSE_FLOOR || t === TILES.DOOR || (isStructureTile && isStructureTile(x, y));
+      t === TILES.HOUSE_FLOOR || t === TILES.DOOR || WORLD.isStaticStructureTile(x, y);
     // Estradas, pontes e trechos de rio antigo que viraram terra recebem natureza de volta
     const wasRoad = (t) => t === TILES.PATH || t === TILES.BRIDGE || t === TILES.LAMP || t === TILES.FLOWER_BED || t === TILES.WATER;
     const sameSize = Array.isArray(oldTiles) && oldTiles.length === MAP_HEIGHT &&
@@ -1401,7 +1588,7 @@
     for (const k of Object.keys(parsed.tilled)) {
       const [x, y] = k.split(',').map(Number);
       const nt = newTiles[y] ? newTiles[y][x] : undefined;
-      if (nt !== undefined && isOpen(nt) && !(isStructureTile && isStructureTile(x, y))) continue;
+      if (nt !== undefined && isOpen(nt) && !WORLD.isStaticStructureTile(x, y)) continue;
       const plot = parsed.tilled[k];
       const cropDef = plot && plot.crop ? CROPS[plot.crop.id] : null;
       if (cropDef) refund(plot.crop.ready && ITEMS[plot.crop.id] ? plot.crop.id : cropDef.seedId);
@@ -1469,6 +1656,7 @@
       // Campos novos (saves antigos)
       ensureStorage(parsed);
       ensureAnimalStates(parsed);
+      ensureRanchState(parsed);
       const boostCount = Array.isArray(parsed.upgradesPurchased)
         ? parsed.upgradesPurchased.filter((x) => x === 'stamina_boost').length
         : 0;
@@ -1526,6 +1714,7 @@
     isTileBlockedForMovement,
     PLAYER_RADIUS,
     registerColliderGeometry,
+    registerPlacedColliders,
     clearColliderGeometry,
     getColliderGeometryInfo,
     getTileColliders,
@@ -1533,6 +1722,7 @@
     moveCircle,
     isTileOccupiedByEntity,
     canTillTile,
+    getWateringArea,
     hasScarecrowBonus,
     harvestCropAt,
     useSelectedItemAt,
@@ -1547,6 +1737,10 @@
     talkToNpc,
     petAnimal,
     ensureAnimalStates,
+    ensureRanchState,
+    findAnimalNear,
+    getIngredientCount,
+    removeIngredient,
     collectForageAt,
     eatSelectedItem,
     advanceToNextDay,

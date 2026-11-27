@@ -2,6 +2,7 @@
   'use strict';
 
   const { DATA, WORLD, STATE, AUDIO, SPRITES } = root.ValeDourado;
+  const RANCH = root.ValeDourado.RANCH;
   const {
     TILE_SIZE,
     RENDER_SCALE,
@@ -21,6 +22,9 @@
     SHOP_UPGRADES,
     NPCS,
     ANIMALS,
+    RANCH_BUILDINGS,
+    SHOP_STOCK,
+    SILO_CAPACITY,
     getShopSeedIdsForSeason
   } = DATA;
 
@@ -812,93 +816,188 @@
     }
   }
 
+  function makeTabs(tabsDef, current, onPick) {
+    const tabs = document.createElement('div');
+    tabs.className = 'shop-tabs';
+    for (const [id, label] of tabsDef) {
+      const b = document.createElement('button');
+      b.className = `game-btn${current === id ? '' : ' secondary'}`;
+      b.textContent = label;
+      b.addEventListener('click', () => {
+        AUDIO.playClick();
+        onPick(id);
+      });
+      tabs.appendChild(b);
+    }
+    return tabs;
+  }
+
+  function makeSectionTitle(text) {
+    const h = document.createElement('div');
+    h.className = 'shop-section-title';
+    h.textContent = text;
+    return h;
+  }
+
+  function ownsTool(itemId) {
+    return state.inventory.some((s) => s && s.id === itemId) || (state.storage || []).some((s) => s && s.id === itemId);
+  }
+
+  // Quantos de uma vez nos botões extras (feno vem em fardos de 10)
+  function bulkQtyFor(def) {
+    if (def.id === 'hay') return 10;
+    if (['seed', 'fertilizer', 'ingredient'].includes(def.category) || def.id === 'wood_fence') return 5;
+    return 0;
+  }
+
+  function makeShopBuyRow(itemId) {
+    const def = ITEMS[itemId];
+    const row = document.createElement('div');
+    row.className = 'shop-row';
+
+    const info = document.createElement('div');
+    info.className = 'shop-row-info';
+    const iconBox = document.createElement('div');
+    iconBox.className = 'shop-icon-box';
+    SPRITES.renderItemToElement(itemId, iconBox, 30);
+    info.appendChild(iconBox);
+    const textWrap = document.createElement('div');
+    const have = STATE.getItemCount(state, itemId);
+    textWrap.innerHTML = `<div class="shop-name">${def.name}${have > 0 ? ` <span class="shop-have">(tem ${have})</span>` : ''}</div><div class="shop-desc">${def.description}</div>`;
+    info.appendChild(textWrap);
+    row.appendChild(info);
+
+    const btnGroup = document.createElement('div');
+    btnGroup.style.display = 'flex';
+    btnGroup.style.gap = '4px';
+    const buy = (qty) => {
+      const res = STATE.buyItem(state, itemId, qty);
+      if (res.ok) {
+        AUDIO.playCoin();
+        renderHud();
+        renderHotbar();
+        openShopModal('buy');
+      } else {
+        showToast(res.message);
+      }
+    };
+
+    if (def.category === 'tool' && ownsTool(itemId)) {
+      const owned = document.createElement('button');
+      owned.className = 'game-btn';
+      owned.textContent = 'Já tem';
+      owned.disabled = true;
+      btnGroup.appendChild(owned);
+    } else {
+      const btn1 = document.createElement('button');
+      btn1.className = 'game-btn green';
+      btn1.textContent = `${def.buyPrice}g`;
+      btn1.disabled = state.gold < def.buyPrice;
+      btn1.addEventListener('click', () => buy(1));
+      btnGroup.appendChild(btn1);
+      const bulk = bulkQtyFor(def);
+      if (bulk > 1) {
+        const btnN = document.createElement('button');
+        btnN.className = 'game-btn';
+        btnN.textContent = `${bulk}x`;
+        btnN.disabled = state.gold < def.buyPrice * bulk;
+        btnN.title = `Comprar ${bulk} por ${def.buyPrice * bulk}g`;
+        btnN.addEventListener('click', () => buy(bulk));
+        btnGroup.appendChild(btnN);
+      }
+    }
+    row.appendChild(btnGroup);
+    return row;
+  }
+
+  // Vagas livres para a espécie em todos os abrigos do jogador
+  function ranchVacancy(species) {
+    const def = ANIMALS[species];
+    let free = 0;
+    let houses = 0;
+    for (const b of (state.ranch && state.ranch.buildings) || []) {
+      const bDef = RANCH_BUILDINGS[b.type];
+      if (!bDef || bDef.houses !== def.house) continue;
+      houses++;
+      free += bDef.capacity - RANCH.getBuildingAnimals(state, b.uid).length;
+    }
+    return { free, houses };
+  }
+
   function openShopModal(tab = runtime.shopTab || 'buy') {
     runtime.shopTab = tab;
     const season = STATE.getSeasonName(state);
     openModal('shop', `Armazém do Pedro — ${season}`);
 
-    const tabs = document.createElement('div');
-    tabs.className = 'shop-tabs';
-    [
+    elModalContent.appendChild(makeTabs([
       ['buy', 'Comprar'],
+      ['animals', 'Animais'],
       ['upgrades', 'Melhorias'],
       ['sell', 'Vender']
-    ].forEach(([id, label]) => {
-      const b = document.createElement('button');
-      b.className = `game-btn${tab === id ? '' : ' secondary'}`;
-      b.textContent = label;
-      b.addEventListener('click', () => {
-        AUDIO.playClick();
-        openShopModal(id);
-      });
-      tabs.appendChild(b);
-    });
-    elModalContent.appendChild(tabs);
+    ], tab, (id) => openShopModal(id)));
 
     const list = document.createElement('div');
     list.className = 'shop-list';
 
     if (tab === 'buy') {
-      const seedIds = getShopSeedIdsForSeason(season);
-      const shopItems = [...seedIds, 'sprinkler', 'coffee'];
-      for (const itemId of shopItems) {
-        const def = ITEMS[itemId];
+      const sections = [{ title: `🌱 Sementes de ${season}`, items: getShopSeedIdsForSeason(season) }];
+      const icons = { Rancho: '🐄', Despensa: '🧺', Fazenda: '🧑‍🌾', Presentes: '🎁' };
+      for (const sec of SHOP_STOCK || []) sections.push({ title: `${icons[sec.title] || '•'} ${sec.title}`, items: sec.items });
+      for (const sec of sections) {
+        const items = sec.items.filter((id) => ITEMS[id] && ITEMS[id].buyPrice);
+        if (!items.length) continue;
+        list.appendChild(makeSectionTitle(sec.title));
+        for (const itemId of items) list.appendChild(makeShopBuyRow(itemId));
+      }
+    } else if (tab === 'animals') {
+      const intro = document.createElement('div');
+      intro.className = 'help-card';
+      const coop = ranchVacancy('chicken');
+      const barn = ranchVacancy('cow');
+      intro.innerHTML = `Galinhas e patos moram no <b>Galinheiro</b>; vacas, ovelhas e porcos no <b>Estábulo</b> ou <b>Celeiro Grande</b>.<br>
+        Construa na <b>Mesa de Fabricação (C) → Construções</b>. Vagas agora: aves <b>${coop.free}</b> • gado <b>${barn.free}</b>.<br>
+        💞 Casal (macho + fêmea) no mesmo abrigo, bem alimentado e com <b>3 corações</b> tem filhotes!`;
+      elModalContent.appendChild(intro);
+      for (const species of ['chicken', 'duck', 'cow', 'sheep', 'pig']) {
+        const def = ANIMALS[species];
+        if (!def || !def.buyPrice) continue;
+        const vac = ranchVacancy(species);
         const row = document.createElement('div');
         row.className = 'shop-row';
-
         const info = document.createElement('div');
         info.className = 'shop-row-info';
         const iconBox = document.createElement('div');
-        iconBox.className = 'shop-icon-box';
-        SPRITES.renderItemToElement(itemId, iconBox, 30);
+        iconBox.className = 'shop-icon-box shop-emoji';
+        iconBox.textContent = def.emoji || '🐾';
         info.appendChild(iconBox);
-
+        const houseName = def.house === 'coop' ? 'Galinheiro' : 'Estábulo / Celeiro';
+        const vacText = vac.houses ? `${vac.free} vaga${vac.free === 1 ? '' : 's'}` : `<span class="shop-warn">construa um ${houseName}</span>`;
         const textWrap = document.createElement('div');
-        textWrap.innerHTML = `<div class="shop-name">${def.name}</div><div class="shop-desc">${def.description}</div>`;
+        textWrap.innerHTML = `<div class="shop-name">${def.femaleLabel} / ${def.maleLabel}</div><div class="shop-desc">${def.shopDesc}<br>Produz: <b>${ITEMS[def.product].name}</b> • Mora no ${houseName} (${vacText})</div>`;
         info.appendChild(textWrap);
         row.appendChild(info);
-
         const btnGroup = document.createElement('div');
         btnGroup.style.display = 'flex';
         btnGroup.style.gap = '4px';
-
-        const btn1 = document.createElement('button');
-        btn1.className = 'game-btn green';
-        btn1.textContent = `${def.buyPrice}g`;
-        btn1.disabled = state.gold < def.buyPrice;
-        btn1.addEventListener('click', () => {
-          const res = STATE.buyItem(state, itemId, 1);
-          if (res.ok) {
-            AUDIO.playCoin();
-            renderHud();
-            renderHotbar();
-            openShopModal('buy');
-          } else {
-            showToast(res.message);
-          }
-        });
-        btnGroup.appendChild(btn1);
-
-        if (def.category === 'seed') {
-          const btn5 = document.createElement('button');
-          btn5.className = 'game-btn';
-          btn5.textContent = '5x';
-          btn5.disabled = state.gold < def.buyPrice * 5;
-          btn5.title = `Comprar 5 por ${def.buyPrice * 5}g`;
-          btn5.addEventListener('click', () => {
-            const res = STATE.buyItem(state, itemId, 5);
+        for (const [sex, label] of [['F', `♀ ${def.femaleLabel}`], ['M', `♂ ${def.maleLabel}`]]) {
+          const b = document.createElement('button');
+          b.className = `game-btn${sex === 'F' ? ' green' : ''}`;
+          b.textContent = `${label} ${def.buyPrice}g`;
+          b.disabled = state.gold < def.buyPrice || vac.free <= 0;
+          b.addEventListener('click', () => {
+            const res = RANCH.buyAnimal(state, species, sex);
             if (res.ok) {
               AUDIO.playCoin();
+              AUDIO.playAnimalSound(species);
+              showToast(`${def.emoji} ${res.animal.name} (${RANCH.sexLabel(res.animal)}) foi para o seu abrigo!`);
               renderHud();
-              renderHotbar();
-              openShopModal('buy');
+              openShopModal('animals');
             } else {
               showToast(res.message);
             }
           });
-          btnGroup.appendChild(btn5);
+          btnGroup.appendChild(b);
         }
-
         row.appendChild(btnGroup);
         list.appendChild(row);
       }
@@ -988,10 +1087,75 @@
     elModalContent.appendChild(list);
   }
 
-  function openCraftModal() {
+  function materialsText(items) {
+    return items
+      .map((ing) => {
+        const have = STATE.getIngredientCount(state, ing.id);
+        const ok = have >= ing.qty;
+        const anyOf = DATA.INGREDIENT_GROUPS && DATA.INGREDIENT_GROUPS[ing.id] && DATA.INGREDIENT_GROUPS[ing.id].length > 1;
+        return `<span class="${ok ? 'mat-ok' : 'mat-missing'}">${ITEMS[ing.id].name}${anyOf ? ' (qualquer)' : ''}: ${have}/${ing.qty}</span>`;
+      })
+      .join(' • ');
+  }
+
+  function openCraftModal(tab = runtime.craftTab || 'items') {
+    runtime.craftTab = tab;
     openModal('craft', 'Mesa de Fabricação');
+    elModalContent.appendChild(makeTabs([
+      ['items', 'Itens'],
+      ['buildings', '🏠 Construções']
+    ], tab, (id) => openCraftModal(id)));
+
     const list = document.createElement('div');
     list.className = 'shop-list';
+
+    if (tab === 'buildings') {
+      const intro = document.createElement('div');
+      intro.className = 'help-card';
+      intro.innerHTML = `Junte <b>madeira</b> (machado nas árvores), <b>pedra</b> e <b>fibra</b>, pague a obra e receba o <b>kit</b>.<br>
+        Selecione o kit na barra, mire no chão da fazenda e clique com o <b>botão direito</b>: verde = cabe, vermelho = bloqueado. A porta fica virada para você.`;
+      elModalContent.appendChild(intro);
+      for (const def of Object.values(RANCH_BUILDINGS)) {
+        const check = RANCH.canAffordConstruction(state, def.id);
+        const built = ((state.ranch && state.ranch.buildings) || []).filter((b) => b.type === def.id).length;
+        const kits = STATE.getItemCount(state, def.kitId);
+        const row = document.createElement('div');
+        row.className = 'shop-row';
+        const info = document.createElement('div');
+        info.className = 'shop-row-info';
+        const iconBox = document.createElement('div');
+        iconBox.className = 'shop-icon-box';
+        SPRITES.renderItemToElement(def.kitId, iconBox, 30);
+        info.appendChild(iconBox);
+        const goldOk = state.gold >= def.cost.gold;
+        const textWrap = document.createElement('div');
+        textWrap.innerHTML = `<div class="shop-name">${def.name} <span class="shop-have">(${def.size[0]}x${def.size[1]} • ${def.capacity} animais${built ? ` • construídos: ${built}` : ''}${kits ? ` • kits: ${kits}` : ''})</span></div>
+          <div class="shop-desc">${def.desc}<br><b>Custo:</b> <span class="${goldOk ? 'mat-ok' : 'mat-missing'}">${def.cost.gold}g</span> • ${materialsText(def.cost.items)}</div>`;
+        info.appendChild(textWrap);
+        row.appendChild(info);
+        const btn = document.createElement('button');
+        btn.className = 'game-btn green';
+        btn.textContent = 'Fazer kit';
+        btn.disabled = !check.ok;
+        btn.title = check.ok ? '' : check.message;
+        btn.addEventListener('click', () => {
+          const res = RANCH.craftBuildingKit(state, def.id);
+          if (res.ok) {
+            AUDIO.playFishCatch();
+            showToast(`🔨 Kit ${res.name} pronto! Selecione na barra e mire no chão para construir.`);
+            renderHud();
+            renderHotbar();
+            openCraftModal('buildings');
+          } else {
+            showToast(res.message);
+          }
+        });
+        row.appendChild(btn);
+        list.appendChild(row);
+      }
+      elModalContent.appendChild(list);
+      return;
+    }
 
     for (const recipe of CRAFTING_RECIPES) {
       const outDef = ITEMS[recipe.outputId];
@@ -1007,11 +1171,8 @@
       SPRITES.renderItemToElement(recipe.outputId, iconBox, 30);
       info.appendChild(iconBox);
 
-      const ingStr = recipe.ingredients
-        .map((ing) => `${ITEMS[ing.id].name}: ${STATE.getItemCount(state, ing.id)}/${ing.qty}`)
-        .join(' • ');
       const textWrap = document.createElement('div');
-      textWrap.innerHTML = `<div class="shop-name">${outDef.name} (x${recipe.outputQty})</div><div class="shop-desc">${outDef.description}<br><b>Materiais:</b> ${ingStr}</div>`;
+      textWrap.innerHTML = `<div class="shop-name">${outDef.name} (x${recipe.outputQty})</div><div class="shop-desc">${outDef.description}<br><b>Materiais:</b> ${materialsText(recipe.ingredients)}</div>`;
       info.appendChild(textWrap);
       row.appendChild(info);
 
@@ -1025,7 +1186,7 @@
           AUDIO.playHarvest();
           showToast(`Fabricado: ${res.qty}x ${outDef.name}!`);
           renderHotbar();
-          openCraftModal();
+          openCraftModal('items');
         } else {
           showToast(res.message);
         }
@@ -1363,6 +1524,15 @@
           • Cada estação dura <b>10 dias</b> — fique atento às sementes da estação!<br>
           • <b>Aspersores</b> regam automaticamente os 4 lados toda manhã.
         </div>
+        <div class="help-card">
+          <h3>Rancho</h3>
+          1. Junte madeira e pedra e faça o kit na <b>Mesa de Fabricação (C) → Construções</b>.<br>
+          2. Com o kit na mão, mire no chão (verde = cabe) e clique com o <b>Botão Direito</b>.<br>
+          3. Compre os animais no <b>Armazém do Pedro → Animais</b> (macho ou fêmea).<br>
+          4. Todo dia: carinho 💕, recolha os ovos 🥚, tire o leite com o <b>Balde</b> e tosquie com a <b>Tesoura</b>.<br>
+          5. Na chuva e no inverno eles comem o feno do <b>Silo & Paiol</b> (a foice no mato enche o silo).<br>
+          6. Casal feliz no mesmo abrigo tem <b>filhotes</b>, que crescem dia a dia!
+        </div>
       </div>
     `;
   }
@@ -1395,9 +1565,16 @@
   function openBuildingModal(building) {
     if (!building) return;
     AUDIO.playClick();
+    if (building.placed && RANCH) {
+      openRanchBuildingModal(building.uid);
+      return;
+    }
+    if (building.id === 'silo_house' && RANCH) {
+      openSiloModal(building);
+      return;
+    }
     openModal('building', building.name);
 
-    const plantedCount = Object.keys(state.tilled || {}).filter((k) => state.tilled[k] && state.tilled[k].crop).length;
     let storedCount = 0;
     for (const s of [...(state.inventory || []), ...(state.storage || [])]) {
       if (!s) continue;
@@ -1406,11 +1583,11 @@
     }
 
     const extraByKind = {
-      barn: `Pastagens cercadas preparadas para receber gado • Cultivos ativos no vale: <b>${plantedCount}</b>`,
-      coop: `Poleiros limpos e rampa pronta para galinhas e patos do vale.`,
+      barn: 'Os animais da vila descansam aqui. Quer os seus? Compre no Armazém do Pedro (aba Animais).',
+      coop: 'Poleiros limpos e rampa pronta para galinhas e patos do vale.',
       silo: `Grãos e sementes em estoque (mochila + baú): <b>${storedCount}</b> unidades.`,
-      open_barn: `Área coberta protegida da chuva para ferramentas e feno.`,
-      water_tower: `Reservatório elevado ativo abastecendo os canais do pasto.`,
+      open_barn: 'Área coberta protegida da chuva para ferramentas e feno.',
+      water_tower: 'Reservatório elevado ativo abastecendo os canais do pasto.',
       windmill: `Pás girando com a brisa do vale (${STATE.getSeasonName(state)}).`
     };
     const statusLine = extraByKind[building.kind] || 'Estrutura rural integrada ao vale.';
@@ -1421,23 +1598,225 @@
         <p style="margin:0;color:#5a3b1e;">${statusLine}</p>
       </div>
     `;
+    if (building.kind === 'barn' && RANCH) {
+      const btn = document.createElement('button');
+      btn.className = 'game-btn green';
+      btn.textContent = '🐮 Ver animais à venda';
+      btn.addEventListener('click', () => openShopModal('animals'));
+      elModalContent.appendChild(btn);
+    }
+  }
+
+  function heartsText(hearts) {
+    const h = Math.max(0, Math.min(10, hearts || 0));
+    return `<span class="hearts">${'♥'.repeat(h)}<span class="hearts-off">${'♥'.repeat(10 - h)}</span></span>`;
+  }
+
+  function ranchButton(label, cls, onClick, disabled = false, title = '') {
+    const b = document.createElement('button');
+    b.className = `game-btn small${cls ? ` ${cls}` : ''}`;
+    b.textContent = label;
+    b.disabled = disabled;
+    if (title) b.title = title;
+    b.addEventListener('click', onClick);
+    return b;
+  }
+
+  // Painel do abrigo do jogador: animais, ninho, filhotes, vender e desmontar
+  function openRanchBuildingModal(uid) {
+    const entry = RANCH.getBuildingEntry(state, uid);
+    if (!entry) return;
+    const def = RANCH_BUILDINGS[entry.type];
+    const animals = RANCH.getBuildingAnimals(state, uid);
+    openModal('ranch', `${def.kind === 'coop' ? '🐔' : '🐄'} ${def.name}`);
+
+    const head = document.createElement('div');
+    head.className = 'help-card';
+    const hay = state.ranch ? state.ranch.hay : 0;
+    head.innerHTML = `<b>${animals.length}/${def.capacity}</b> animais • 🌾 Feno no silo: <b>${hay}/${SILO_CAPACITY}</b><br>
+      No sol eles pastam sozinhos; na chuva e no inverno comem 1 feno do silo por noite.`;
+    const headBtns = document.createElement('div');
+    headBtns.className = 'ranch-actions';
+    headBtns.appendChild(ranchButton(entry.breeding === false ? '💤 Filhotes: desligado' : '💞 Filhotes: ligado', entry.breeding === false ? 'secondary' : '', () => {
+      RANCH.setBreeding(state, uid, entry.breeding === false);
+      openRanchBuildingModal(uid);
+    }, false, 'Liga/desliga o namoro dos casais deste abrigo'));
+    headBtns.appendChild(ranchButton('🛒 Comprar animais', 'green', () => openShopModal('animals')));
+    head.appendChild(headBtns);
+    elModalContent.appendChild(head);
+
+    if (entry.nest && entry.nest.length) {
+      const nest = document.createElement('div');
+      nest.className = 'shop-row';
+      const txt = entry.nest.map((n) => `${n.qty}x ${ITEMS[n.id].name}${n.quality ? ' ★' : ''}`).join(', ');
+      nest.innerHTML = `<div class="shop-row-info"><div class="shop-icon-box shop-emoji">🪺</div><div><div class="shop-name">Ninho</div><div class="shop-desc">${txt}</div></div></div>`;
+      nest.appendChild(ranchButton('Recolher', 'green', () => {
+        const res = RANCH.collectNest(state, uid);
+        if (res.ok) {
+          AUDIO.playHarvest();
+          showToast(`🥚 Recolhido: ${res.items.map((n) => `${n.qty}x ${ITEMS[n.id].name}`).join(', ')}${res.full ? ' (mochila cheia!)' : ''}`);
+          renderHotbar();
+        } else showToast(res.message);
+        openRanchBuildingModal(uid);
+      }));
+      elModalContent.appendChild(nest);
+    }
+
+    const list = document.createElement('div');
+    list.className = 'shop-list';
+    if (!animals.length) {
+      const p = document.createElement('p');
+      p.innerHTML = 'Ainda vazio! Compre animais no <b>Armazém do Pedro</b>, aba <b>Animais</b>.';
+      list.appendChild(p);
+    }
+    const hasPail = STATE.getItemCount(state, 'milk_pail') > 0;
+    const hasShears = STATE.getItemCount(state, 'shears') > 0;
+    const hasHay = STATE.getItemCount(state, 'hay') > 0;
+    for (const ani of animals) {
+      const aDef = ANIMALS[ani.species];
+      const row = document.createElement('div');
+      row.className = 'shop-row ranch-row';
+      const info = document.createElement('div');
+      info.className = 'shop-row-info';
+      const icon = document.createElement('div');
+      icon.className = `shop-icon-box shop-emoji${RANCH.isAdult(ani) ? '' : ' baby'}`;
+      icon.textContent = aDef.emoji;
+      info.appendChild(icon);
+      const chips = RANCH.getAnimalStatus(state, ani)
+        .map((c) => `<span class="chip chip-${c.kind}">${c.text}</span>`)
+        .join(' ');
+      const where = ani.inside ? 'no abrigo' : 'lá fora';
+      const text = document.createElement('div');
+      text.innerHTML = `<div class="shop-name">${ani.name} <span class="shop-have">${ani.sex === 'M' ? '♂' : '♀'} ${RANCH.sexLabel(ani)} • ${where}</span></div>
+        <div class="shop-desc">${heartsText(ani.hearts)} ${chips}</div>`;
+      info.appendChild(text);
+      row.appendChild(info);
+
+      const actions = document.createElement('div');
+      actions.className = 'ranch-actions';
+      actions.appendChild(ranchButton('💕', '', () => {
+        const res = STATE.petAnimal(state, ani.id);
+        if (res.ok) {
+          AUDIO.playAnimalSound(res.species);
+          showToast(`${res.name}: ${res.soundText}${res.firstPetToday ? ' 💕' : ''}`);
+          renderHud();
+        }
+        openRanchBuildingModal(uid);
+      }, ani.pettedToday, 'Fazer carinho (1x por dia)'));
+      actions.appendChild(ranchButton('🌾', '', () => {
+        const res = RANCH.feedAnimalByHand(state, ani.id);
+        if (res.ok) {
+          AUDIO.playEat();
+          showToast(`🌾 ${res.name} comeu feno.`);
+          renderHotbar();
+        } else showToast(res.message);
+        openRanchBuildingModal(uid);
+      }, ani.fedToday || !hasHay, hasHay ? 'Dar 1 feno da mochila' : 'Sem feno na mochila'));
+      if (aDef.productMode === 'tool' && RANCH.canProduce(ani)) {
+        const toolId = aDef.tool;
+        const hasTool = toolId === 'milk_pail' ? hasPail : hasShears;
+        const label = toolId === 'milk_pail' ? '🪣 Ordenhar' : '✂️ Tosquiar';
+        actions.appendChild(ranchButton(label, 'green', () => {
+          const res = RANCH.collectWithTool(state, ani.id, toolId);
+          if (res.ok) {
+            AUDIO.playAnimalSound(ani.species);
+            AUDIO.playHarvest();
+            showToast(`+1 ${ITEMS[res.itemId].name}${res.quality ? ' ★' : ''} de ${res.name}!`);
+            renderHotbar();
+          } else showToast(res.message);
+          openRanchBuildingModal(uid);
+        }, !hasTool || ani.produceReady !== aDef.product, hasTool ? '' : `Compre ${ITEMS[toolId].name} no Armazém`));
+      }
+      const price = RANCH.getAnimalSellPrice(ani);
+      const sellBtn = ranchButton(`Vender ${price}g`, 'secondary', () => {
+        if (!sellBtn.dataset.confirm) {
+          sellBtn.dataset.confirm = '1';
+          sellBtn.textContent = `Confirmar? ${price}g`;
+          return;
+        }
+        const res = RANCH.sellAnimal(state, ani.id);
+        if (res.ok) {
+          AUDIO.playCoin();
+          showToast(`${res.name} foi vendido por ${res.earned}g. Tchau, ${res.name}!`);
+          renderHud();
+        }
+        openRanchBuildingModal(uid);
+      });
+      actions.appendChild(sellBtn);
+      row.appendChild(actions);
+      list.appendChild(row);
+    }
+    elModalContent.appendChild(list);
+
+    if (!animals.length) {
+      elModalFooter.classList.remove('hidden');
+      elModalFooter.appendChild(ranchButton('🔧 Desmontar (devolve o kit)', 'secondary', () => {
+        const res = RANCH.demolishBuilding(state, uid);
+        if (res.ok) {
+          AUDIO.playChop();
+          showToast(`${res.name} desmontado: o kit voltou para a mochila.`);
+          renderHotbar();
+          closeModal(true);
+        } else showToast(res.message);
+      }));
+    }
+  }
+
+  // Silo & Paiol da fazenda: estoque de feno para a chuva e o inverno
+  function openSiloModal(building) {
+    openModal('silo', `🌾 ${building.name}`);
+    const r = STATE.ensureRanchState(state);
+    const haveHay = STATE.getItemCount(state, 'hay');
+    const pct = Math.round((r.hay / SILO_CAPACITY) * 100);
+    const owned = RANCH.getOwnedAnimals(state).length;
+    elModalContent.innerHTML = `
+      <div class="help-card">
+        <b>Feno guardado: ${r.hay}/${SILO_CAPACITY}</b>
+        <div class="silo-bar"><div class="silo-fill" style="width:${pct}%"></div></div>
+        Seus animais (${owned}) comem 1 feno cada por noite quando chove ou no inverno.<br>
+        ✂️ Cortar mato com a <b>Foice</b> guarda feno aqui sozinho. O Armazém também vende fardos.
+      </div>`;
+    const actions = document.createElement('div');
+    actions.className = 'ranch-actions';
+    actions.appendChild(ranchButton(`Guardar feno da mochila (${haveHay})`, 'green', () => {
+      const res = RANCH.depositHay(state);
+      if (res.ok) {
+        AUDIO.playHarvest();
+        showToast(`🌾 ${res.qty} feno guardado no silo (${res.hay}/${SILO_CAPACITY}).`);
+        renderHotbar();
+      } else showToast(res.message);
+      openSiloModal(building);
+    }, haveHay <= 0 || r.hay >= SILO_CAPACITY));
+    actions.appendChild(ranchButton('Pegar 10 feno', '', () => {
+      const res = RANCH.withdrawHay(state, 10);
+      if (res.ok) {
+        AUDIO.playClick();
+        showToast(`Você pegou ${res.qty} feno do silo.`);
+        renderHotbar();
+      } else showToast(res.message);
+      openSiloModal(building);
+    }, r.hay <= 0));
+    elModalContent.appendChild(actions);
   }
 
   function getNearbyBuilding(maxDist = 2.1) {
+    const all = WORLD.getFarmBuildings ? WORLD.getFarmBuildings() : (WORLD.FARM_BUILDINGS || []);
     if (runtime.targetTile3D && runtime.targetTile3D.buildingId && isWithinReach(runtime.targetTile3D.x, runtime.targetTile3D.y, 4.2)) {
-      const b = (WORLD.FARM_BUILDINGS || []).find((it) => it.id === runtime.targetTile3D.buildingId);
+      const b = all.find((it) => it.id === runtime.targetTile3D.buildingId);
       if (b) return { building: b, x: runtime.targetTile3D.x + 0.5, y: runtime.targetTile3D.y + 0.5 };
     }
     let best = null;
     let bestDist = maxDist;
-    for (const b of WORLD.FARM_BUILDINGS || []) {
+    for (const b of all) {
       const fp = b.footprint;
       const cx = Math.max(fp.x0, Math.min(fp.x1, state.player.x));
       const cy = Math.max(fp.y0, Math.min(fp.y1, state.player.y));
       const d = Math.hypot(state.player.x - cx, state.player.y - cy);
       if (d <= bestDist) {
         bestDist = d;
-        best = { building: b, x: b.x, y: fp.y1 + 0.85 };
+        best = b.door
+          ? { building: b, x: (b.x + b.door.x + 0.5) / 2, y: (b.z + b.door.y + 0.5) / 2 }
+          : { building: b, x: b.x, y: fp.y1 + 0.85 };
       }
     }
     return best;
@@ -1568,7 +1947,7 @@
     list.className = 'shop-list';
     for (const recipe of COOKING_RECIPES) {
       const outDef = ITEMS[recipe.outputId];
-      const canCook = recipe.ingredients.every((ing) => STATE.getItemCount(state, ing.id) >= ing.qty);
+      const canCook = recipe.ingredients.every((ing) => STATE.getIngredientCount(state, ing.id) >= ing.qty);
       const row = document.createElement('div');
       row.className = 'shop-row';
       const info = document.createElement('div');
@@ -1577,11 +1956,8 @@
       iconBox.className = 'shop-icon-box';
       SPRITES.renderItemToElement(recipe.outputId, iconBox, 30);
       info.appendChild(iconBox);
-      const ingStr = recipe.ingredients
-        .map((ing) => `${ITEMS[ing.id].name}: ${STATE.getItemCount(state, ing.id)}/${ing.qty}`)
-        .join(' • ');
       const textWrap = document.createElement('div');
-      textWrap.innerHTML = `<div class="shop-name">${outDef.name}</div><div class="shop-desc">${outDef.description}<br><b>Ingredientes:</b> ${ingStr} • Vende por ${outDef.sellPrice}g</div>`;
+      textWrap.innerHTML = `<div class="shop-name">${outDef.name}</div><div class="shop-desc">${outDef.description}<br><b>Ingredientes:</b> ${materialsText(recipe.ingredients)} • Vende por ${outDef.sellPrice}g</div>`;
       info.appendChild(textWrap);
       row.appendChild(info);
       const btn = document.createElement('button');
@@ -1709,6 +2085,23 @@
       const card = document.createElement('div');
       card.className = 'help-card';
       card.innerHTML = notices.join('<br>');
+      elModalContent.appendChild(card);
+    }
+
+    // Rancho: o que os animais produziram, nasceram, cresceram ou passaram fome
+    const ranch = summary.ranch;
+    if (ranch && (ranch.events.length || Object.keys(ranch.products).length)) {
+      const card = document.createElement('div');
+      card.className = 'help-card';
+      const prods = Object.entries(ranch.products)
+        .map(([id, n]) => `${n}x ${ITEMS[id] ? ITEMS[id].name : id}`)
+        .join(' • ');
+      const lines = [];
+      if (prods) lines.push(`<b>Produção da noite:</b> ${prods}`);
+      if (ranch.onGround) lines.push('🥚 Ovos e trufas estão no chão perto dos abrigos: é só recolher.');
+      if (ranch.nested) lines.push(`🪺 ${ranch.nested} ovo${ranch.nested > 1 ? 's ficaram' : ' ficou'} no ninho (chuva/frio): abra o Galinheiro para recolher.`);
+      for (const ev of ranch.events) lines.push(ev);
+      card.innerHTML = `<h3 style="margin:0 0 4px 0;">🐾 Rancho</h3>${lines.join('<br>')}`;
       elModalContent.appendChild(card);
     }
 
@@ -1973,8 +2366,15 @@
       : ((runtime.targetTile3D && runtime.targetTile3D.animalId) || findAnimalNearTile(tx, ty));
     if (hitAnimalId && state.animalStates && state.animalStates[hitAnimalId]) {
       const ani = state.animalStates[hitAnimalId];
-      if (isWithinReach(ani.x, ani.y, 4.2)) {
+      if (!ani.inside && isWithinReach(ani.x, ani.y, 4.2)) {
         faceTowards(ani.x, ani.y);
+        // Balde, tesoura ou feno na mão: usa no bicho em vez de fazer carinho
+        const heldSlot = state.inventory[state.selectedSlot];
+        const heldDef = heldSlot ? ITEMS[heldSlot.id] : null;
+        if (heldDef && (heldDef.toolType === 'milk_pail' || heldDef.toolType === 'shears' || heldDef.id === 'hay')) {
+          triggerUseAction(Math.round(ani.x), Math.round(ani.y), false, { kind: 'animal', animalId: hitAnimalId });
+          return true;
+        }
         const res = STATE.petAnimal(state, hitAnimalId);
         if (res.ok) {
           AUDIO.playAnimalSound(res.species);
@@ -2051,9 +2451,12 @@
       if (res && res.ok) {
         runtime.swingTimer = 0.22;
         AUDIO.playHarvest();
-        spawnParticles(tx, ty, '#ffe47a', 6);
-        spawnFloatingText(tx, ty, `+1 ${ITEMS[res.itemId].name}`, '#d9ff8f');
+        spawnParticles(tx, ty, res.product ? '#fff3d6' : '#ffe47a', 6);
+        spawnFloatingText(tx, ty, `+1 ${ITEMS[res.itemId].name}${res.quality > 0 ? ' ★' : ''}`, '#d9ff8f');
         renderHotbar();
+        return true;
+      } else if (res && res.reason === 'inventory_full') {
+        showToast('Mochila cheia!');
         return true;
       }
     }
@@ -2078,7 +2481,8 @@
     return false;
   }
 
-  function triggerUseAction(tx, ty, allowEatFallback = true) {
+  // hit: alvo exato da mira 3D (balde/tesoura/feno usam o animal acertado)
+  function triggerUseAction(tx, ty, allowEatFallback = true, hit = null) {
     if (isUiBlocked()) return;
     if (!inBounds(tx, ty)) return;
 
@@ -2091,7 +2495,8 @@
       runtime.swingTool = def.toolType;
     }
 
-    const res = STATE.useSelectedItemAt(state, tx, ty);
+    const useOpts = hit && hit.kind === 'animal' ? { animalId: hit.animalId } : null;
+    const res = STATE.useSelectedItemAt(state, tx, ty, undefined, useOpts);
     if (!res.ok) {
       if (allowEatFallback && def && def.energyRestore && def.category !== 'tool') {
         const eatRes = STATE.eatSelectedItem(state);
@@ -2116,7 +2521,9 @@
       for (const pos of res.positions) spawnParticles(pos.x, pos.y, '#8c572b', 5);
     } else if (res.action === 'water') {
       AUDIO.playWater();
-      spawnParticles(tx, ty, '#4ec1ff', 7);
+      const many = res.positions.length > 1;
+      for (const pos of res.positions) spawnParticles(pos.x, pos.y, '#4ec1ff', many ? 4 : 7);
+      if (many) spawnFloatingText(tx, ty, `${res.positions.length} regados`, '#8ae0ff');
     } else if (res.action === 'refill') {
       AUDIO.playWater();
       spawnParticles(tx, ty, '#7cd8ff', 8);
@@ -2129,6 +2536,8 @@
       spawnParticles(tx, ty, '#5eb848', 6);
       if (res.drops.includes('mixed_seed')) {
         spawnFloatingText(tx, ty, '+1 Semente Mista!', '#fff078');
+      } else if (res.drops.includes('hay_silo')) {
+        spawnFloatingText(tx, ty, '+1 Feno (silo)', '#f0d77a');
       }
     } else if (res.action === 'chop_hit' || res.action === 'chop_down') {
       AUDIO.playChop();
@@ -2142,6 +2551,32 @@
       if (res.action === 'mine_break') {
         const extra = res.bonus.length > 0 ? ` + ${ITEMS[res.bonus[0]].name}` : '';
         spawnFloatingText(tx, ty, `+${res.stoneQty} Pedra${extra}`, '#d7e1eb');
+      }
+    } else if (res.action === 'build') {
+      AUDIO.playFishCatch();
+      const fp = res.footprint;
+      for (let k = 0; k < 10; k++) {
+        spawnParticles(fp.x0 + Math.random() * (fp.x1 - fp.x0), fp.y0 + Math.random() * (fp.y1 - fp.y0), k % 2 ? '#d9b98a' : '#b98b5a', 5);
+      }
+      spawnFloatingText(res.x, res.y, `🏠 ${res.name} construído!`, '#ffe9a8');
+      showToast(`${res.name} pronto! Compre animais no Armazém do Pedro (aba Animais).`);
+    } else if (res.action === 'fertilize') {
+      AUDIO.playPlant();
+      spawnParticles(tx, ty, res.fertilizer === 'speed' ? '#6cc4ff' : '#ffd25a', 7);
+      spawnFloatingText(tx, ty, res.fertilizer === 'speed' ? 'Adubo Rápido!' : 'Adubo de Qualidade!', '#f3e6a0');
+    } else if (res.action === 'milk' || res.action === 'shear') {
+      const ani = state.animalStates[res.animalId];
+      if (ani) AUDIO.playAnimalSound(ani.species);
+      AUDIO.playHarvest();
+      const ax = ani ? ani.x : tx, ay = ani ? ani.y : ty;
+      spawnParticles(ax, ay, res.action === 'milk' ? '#ffffff' : '#f4f0e4', 8);
+      spawnFloatingText(ax, ay, `+1 ${ITEMS[res.itemId].name}${res.quality > 0 ? ' ★' : ''}`, '#e9f6ff');
+    } else if (res.action === 'feed_animal') {
+      const ani = state.animalStates[res.animalId];
+      AUDIO.playEat();
+      if (ani) {
+        spawnParticles(ani.x, ani.y, '#e3c65a', 6);
+        spawnFloatingText(ani.x, ani.y, `${res.name} comeu feno 🌾`, '#f0d77a');
       }
     } else if (res.action === 'place' || res.action === 'pickup_placeable') {
       AUDIO.playTill();
@@ -2176,7 +2611,7 @@
         }
         return;
       }
-      triggerUseAction(hit.x, hit.y, false);
+      triggerUseAction(hit.x, hit.y, false, hit);
     } else {
       runtime.swingTimer = 0.22;
     }
@@ -2189,8 +2624,8 @@
       if (tryInteractAt(hit.x, hit.y, hit)) return;
       const slot = state.inventory[state.selectedSlot];
       const def = slot ? ITEMS[slot.id] : null;
-      if (def && (def.category === 'seed' || def.category === 'placeable' || def.energyRestore)) {
-        triggerUseAction(hit.x, hit.y, true);
+      if (def && (def.category === 'seed' || def.category === 'placeable' || def.category === 'fertilizer' || def.energyRestore)) {
+        triggerUseAction(hit.x, hit.y, true, hit);
         return;
       }
     }
@@ -2356,9 +2791,62 @@
     }
   }
 
+  // Animais do jogador: saem do abrigo de manhã (sol), voltam à tarde ou quando chove e passeiam na frente da porta
+  function updateOwnedAnimalShelter(ani, def, dt, outsideTime, geoById) {
+    const geo = geoById.get(ani.buildingId);
+    if (!geo) return true;
+    if (ani.inside) {
+      // Saem um de cada vez pela porta
+      if (outsideTime && Math.random() < dt * 0.7) {
+        const f = WORLD.DOOR_FACING[geo.facing] || WORLD.DOOR_FACING.S;
+        ani.inside = false;
+        ani.x = geo.door.x;
+        ani.y = geo.door.y;
+        ani.rotY = Math.atan2(-f.fx, f.fy) + (Math.random() - 0.5) * 0.8;
+        ani.moving = true;
+        ani.pauseTimer = 1.2 + Math.random();
+        ani.returnTimer = 0;
+      }
+      return true;
+    }
+    if (outsideTime) return false;
+    // Hora de recolher: anda até a porta e entra (se travar no caminho, entra mesmo assim)
+    const dx = geo.door.x - ani.x, dy = geo.door.y - ani.y;
+    const d = Math.hypot(dx, dy);
+    ani.returnTimer = (ani.returnTimer || 0) + dt;
+    if (d < 0.45 || ani.returnTimer > 25) {
+      ani.inside = true;
+      ani.moving = false;
+      return true;
+    }
+    const step = Math.min(d, (def.speed || 0.6) * 1.35 * dt);
+    const nx = ani.x + (dx / d) * step, ny = ani.y + (dy / d) * step;
+    ani.rotY = Math.atan2(-dx, dy);
+    ani.moving = true;
+    if (!STATE.isTileBlockedForMovement(state, Math.round(nx), Math.round(ny), { npc: true })) {
+      ani.x = nx;
+      ani.y = ny;
+    } else {
+      // Contorna pelo eixo livre
+      const sx = ani.x + Math.sign(dx) * step;
+      const sy = ani.y + Math.sign(dy) * step;
+      if (Math.abs(dx) > 0.05 && !STATE.isTileBlockedForMovement(state, Math.round(sx), Math.round(ani.y), { npc: true })) ani.x = sx;
+      else if (Math.abs(dy) > 0.05 && !STATE.isTileBlockedForMovement(state, Math.round(ani.x), Math.round(sy), { npc: true })) ani.y = sy;
+    }
+    ani.walkPhase = (ani.walkPhase || 0) + dt * 2.6;
+    return true;
+  }
+
   function updateAnimals(dt) {
+    const outsideTime = RANCH ? RANCH.isAnimalOutsideTime(state) : true;
+    const geoById = new Map();
+    if (WORLD.getPlacedBuildings) {
+      WORLD.syncPlacedBuildings(state);
+      for (const b of WORLD.getPlacedBuildings()) geoById.set(b.uid, b);
+    }
     for (const ani of Object.values(state.animalStates || {})) {
       const def = (ANIMALS && ANIMALS[ani.species]) || { speed: 0.6, canSwim: false };
+      if (ani.owned && updateOwnedAnimalShelter(ani, def, dt, outsideTime, geoById)) continue;
       ani.pauseTimer = (ani.pauseTimer || 0) - dt;
       if (ani.pauseTimer <= 0) {
         if (ani.moving) {
@@ -2675,8 +3163,8 @@
     ctx.fillRect((VX + 5) * TILE_SIZE + ox, (VY + 5) * TILE_SIZE + oy, 5 * TILE_SIZE, 3 * TILE_SIZE);
     // Sombra do Armazém (x: 28..33, y: 4..7)
     ctx.fillRect((VX + 28) * TILE_SIZE + ox, (VY + 5) * TILE_SIZE + oy, 6 * TILE_SIZE, 3 * TILE_SIZE);
-    // Sombras das construções rurais
-    for (const b of WORLD.FARM_BUILDINGS || []) {
+    // Sombras das construções rurais (inclusive as do jogador)
+    for (const b of (WORLD.getFarmBuildings ? WORLD.getFarmBuildings() : WORLD.FARM_BUILDINGS) || []) {
       const fp = b.footprint;
       ctx.fillRect(
         fp.x0 * TILE_SIZE + ox,
@@ -2751,6 +3239,53 @@
     ctx.fillText(text, x, y - 2);
   }
 
+  // Etiqueta do bicho: nome + o que ele precisa/tem pronto (🥛 leite, 🧶 lã, 💬 quer carinho, 🍼 filhote)
+  function animalTagText(ani, aimed) {
+    let icons = '';
+    if (ani.owned && RANCH) {
+      if (!RANCH.isAdult(ani)) icons += '🍼';
+      if (ani.produceReady === 'milk') icons += '🥛';
+      if (ani.produceReady === 'wool') icons += '🧶';
+      if (ani.pregnantDays > 0) icons += '💞';
+      if (!ani.pettedToday) icons += '💬';
+    }
+    const name = icons ? `${ani.name} ${icons}` : ani.name;
+    if (!aimed) return name;
+    const held = state.inventory[state.selectedSlot];
+    const hdef = held ? ITEMS[held.id] : null;
+    if (hdef && hdef.toolType === 'milk_pail') return `[E] 🪣 Ordenhar ${name}`;
+    if (hdef && hdef.toolType === 'shears') return `[E] ✂️ Tosquiar ${name}`;
+    if (hdef && hdef.id === 'hay') return `[E] 🌾 Dar feno a ${name}`;
+    return `[E] 💕 ${name}`;
+  }
+
+  function buildingTagSuffix(b) {
+    if (!RANCH) return '';
+    if (b.placed) {
+      const entry = RANCH.getBuildingEntry(state, b.uid);
+      const n = RANCH.getBuildingAnimals(state, b.uid).length;
+      const cap = RANCH.getBuildingCapacity(b.ranchType);
+      const nest = entry && entry.nest ? entry.nest.reduce((a, it) => a + it.qty, 0) : 0;
+      return ` (${n}/${cap})${nest ? ` 🪺${nest}` : ''}`;
+    }
+    if (b.id === 'silo_house') return ` 🌾${(state.ranch && state.ranch.hay) || 0}`;
+    return '';
+  }
+
+  // Kit de construção na mão: calcula onde a obra ficaria (verde = dá, vermelho = bloqueado)
+  function updateBuildPreview() {
+    runtime.buildPreview = null;
+    if (!RANCH || isUiBlocked()) return;
+    const slot = state.inventory[state.selectedSlot];
+    const def = slot ? ITEMS[slot.id] : null;
+    if (!def || def.placeType !== 'building') return;
+    const hit = is3DView() ? runtime.targetTile3D : getTargetTileForHighlight();
+    if (!hit) return;
+    const bDef = RANCH_BUILDINGS[def.buildingType];
+    const pl = RANCH.computePlacement(state, def.buildingType, hit.x, hit.y);
+    runtime.buildPreview = Object.assign(pl, { model: bDef.model, scale: bDef.scale });
+  }
+
   function render3DOverlay() {
     const viewW = runtime.viewW;
     const viewH = runtime.viewH;
@@ -2791,15 +3326,16 @@
       }
     }
     for (const [id, ani] of Object.entries(state.animalStates || {})) {
+      if (ani.inside) continue;
       const dist = Math.hypot(ani.x - state.player.x, ani.y - state.player.y);
       const aimed = runtime.targetTile3D && runtime.targetTile3D.animalId === id;
       if (aimed || dist < 4.2) {
         const def = (ANIMALS && ANIMALS[ani.species]) || { boxH: 0.7 };
-        const pt = renderer3d.projectToScreen(ani.x + 0.5, (def.boxH || 0.7) + 0.28, ani.y + 0.5);
+        const gs = RANCH ? RANCH.getGrowthScale(ani) : 1;
+        const pt = renderer3d.projectToScreen(ani.x + 0.5, (def.boxH || 0.7) * gs + 0.28, ani.y + 0.5);
         if (pt) {
           // [E] só aparece no bichinho que a mira está acertando (é o único que responde)
-          const tag = aimed ? `[E] 💕 ${ani.name}` : ani.name;
-          drawWorldTag(pt.x, pt.y, tag);
+          drawWorldTag(pt.x, pt.y, animalTagText(ani, aimed));
         }
       }
     }
@@ -2817,11 +3353,17 @@
       const pt = renderer3d.projectToScreen(VX + 31.0, 1.9, VY + 8.1);
       if (pt) drawWorldTag(pt.x, pt.y, '[E] Armazém do Pedro');
     }
-    const nearBuilding = getNearbyBuilding(1.8);
+    const nearBuilding = runtime.buildPreview ? null : getNearbyBuilding(1.8);
     if (nearBuilding) {
       const b = nearBuilding.building;
       const pt = renderer3d.projectToScreen(nearBuilding.x, Math.min(2.4, b.interactY || 1.6), nearBuilding.y);
-      if (pt) drawWorldTag(pt.x, pt.y, `[E] ${b.name}`);
+      if (pt) drawWorldTag(pt.x, pt.y, `[E] ${b.name}${buildingTagSuffix(b)}`);
+    }
+    // Prévia da construção: o que acontece no clique direito
+    const bp = runtime.buildPreview;
+    if (bp && bp.footprint) {
+      const pt = renderer3d.projectToScreen(bp.x, 1.2, bp.z);
+      if (pt) drawWorldTag(pt.x, pt.y, bp.ok ? `✔ [Botão direito] Construir ${bp.name} aqui` : `✖ ${bp.reason}`);
     }
 
     // Textos flutuantes projetados do mundo 3D
@@ -2883,6 +3425,7 @@
   function render() {
     if (renderer3d && runtime.cam.mode !== '2d') {
       runtime.targetTile3D = !isUiBlocked() ? getTargetTileForHighlight() : null;
+      updateBuildPreview();
       renderer3d.renderScene(state, runtime, runtime.cam);
       render3DOverlay();
       return;
@@ -2952,6 +3495,28 @@
         ctx.strokeStyle = 'rgba(255, 240, 120, 0.85)';
         ctx.lineWidth = 2.5;
         ctx.strokeRect(target.x * TILE_SIZE + 2, target.y * TILE_SIZE + 2, TILE_SIZE - 4, TILE_SIZE - 4);
+        // Kit de construção: pegada verde/vermelha + porta em amarelo
+        updateBuildPreview();
+        const bp = runtime.buildPreview;
+        if (bp && bp.footprint) {
+          for (const t of bp.tiles) {
+            ctx.fillStyle = t.ok ? 'rgba(90, 220, 110, 0.32)' : 'rgba(240, 80, 60, 0.38)';
+            ctx.fillRect(t.x * TILE_SIZE + 2, t.y * TILE_SIZE + 2, TILE_SIZE - 4, TILE_SIZE - 4);
+          }
+          ctx.fillStyle = bp.doorBlocked ? 'rgba(240, 80, 60, 0.45)' : 'rgba(255, 215, 80, 0.45)';
+          ctx.fillRect(bp.door.x * TILE_SIZE + 6, bp.door.y * TILE_SIZE + 6, TILE_SIZE - 12, TILE_SIZE - 12);
+          drawWorldTag((bp.x) * TILE_SIZE, (bp.footprint.y0) * TILE_SIZE - 8, bp.ok ? `✔ Construir ${bp.name} [botão direito]` : `✖ ${bp.reason}`);
+        }
+        // Regador de Cobre: mostra os canteiros que entram na área 3x3
+        const held = state.inventory[state.selectedSlot];
+        if (held && held.id === 'watering_can') {
+          ctx.strokeStyle = 'rgba(120, 210, 255, 0.7)';
+          ctx.lineWidth = 2;
+          for (const pos of STATE.getWateringArea(state, target.x, target.y)) {
+            if ((pos.x === target.x && pos.y === target.y) || !state.tilled[tileKey(pos.x, pos.y)]) continue;
+            ctx.strokeRect(pos.x * TILE_SIZE + 4, pos.y * TILE_SIZE + 4, TILE_SIZE - 8, TILE_SIZE - 8);
+          }
+        }
       }
     }
 
@@ -2975,7 +3540,7 @@
       }
     }
 
-    for (const b of WORLD.FARM_BUILDINGS || []) {
+    for (const b of (WORLD.getFarmBuildings ? WORLD.getFarmBuildings() : WORLD.FARM_BUILDINGS) || []) {
       const fp = b.footprint;
       if (fp.x1 < startX - 1 || fp.x0 > endX + 1 || fp.y1 < startY - 1 || fp.y0 > endY + 1) continue;
       drawQueue.push({
@@ -3071,11 +3636,13 @@
     }
 
     for (const ani of Object.values(state.animalStates || {})) {
+      if (ani.inside) continue;
       const def = (ANIMALS && ANIMALS[ani.species]) || { color2d: '#fff', accent2d: '#333' };
       const nearAni = Math.hypot(ani.x - state.player.x, ani.y - state.player.y) < 4.5;
       const isBird = ani.species === 'chicken' || ani.species === 'duck';
-      const rw = isBird ? 9 : ani.species === 'cow' ? 16 : 13;
-      const rh = isBird ? 8 : ani.species === 'cow' ? 12 : 10;
+      const gs = RANCH ? RANCH.getGrowthScale(ani) : 1;
+      const rw = (isBird ? 9 : ani.species === 'cow' ? 16 : 13) * gs;
+      const rh = (isBird ? 8 : ani.species === 'cow' ? 12 : 10) * gs;
       drawQueue.push({
         sortY: (ani.y + 0.85) * TILE_SIZE,
         draw: () => {
@@ -3098,7 +3665,7 @@
           ctx.arc(cx + (ani.dir === 'left' ? -rw * 0.5 : ani.dir === 'right' ? rw * 0.5 : 0), cy - rh * 0.35, isBird ? 3.5 : 4.5, 0, Math.PI * 2);
           ctx.fill();
           ctx.restore();
-          if (nearAni) drawWorldTag(cx, cy - rh - 10, `💕 ${ani.name}`);
+          if (nearAni) drawWorldTag(cx, cy - rh - 10, `💕 ${animalTagText(ani, false)}`);
         }
       });
     }

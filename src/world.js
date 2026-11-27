@@ -35,22 +35,6 @@
   // Construções rurais do pacote Farm Buildings (Quaternius) integradas ao vale
   const FARM_BUILDINGS = [
     {
-      id: 'big_barn',
-      model: 'BigBarn',
-      name: 'Celeiro Grande',
-      kind: 'barn',
-      x: 23.0,
-      z: 26.0,
-      scale: 0.70,
-      rotY: 0,
-      footprint: { x0: 20, y0: 23, x1: 25, y1: 28 },
-      wallTop: 2.6,
-      ridge: 5.4,
-      halfDepth: 2.8,
-      interactY: 2.3,
-      desc: 'Espaço amplo para vacas, porcos e ovelhas, além de reserva de feno.'
-    },
-    {
       id: 'silo_house',
       model: 'Silo_House',
       name: 'Silo & Paiol',
@@ -65,22 +49,6 @@
       halfDepth: 1.1,
       interactY: 2.2,
       desc: 'Armazena grãos, milho e forragem colhidos no vale.'
-    },
-    {
-      id: 'chicken_coop',
-      model: 'ChickenCoop',
-      name: 'Galinheiro',
-      kind: 'coop',
-      x: 40.5,
-      z: 25.5,
-      scale: 0.90,
-      rotY: 0,
-      footprint: { x0: 39, y0: 24, x1: 41, y1: 26 },
-      wallTop: 1.3,
-      ridge: 1.7,
-      halfDepth: 1.0,
-      interactY: 1.5,
-      desc: 'Abrigo aconchegante para galinhas e patos da fazenda.'
     },
     {
       id: 'pasture_well',
@@ -234,13 +202,147 @@
     return structureTileMap;
   }
 
+  // -------------------- CONSTRUÇÕES DO JOGADOR (Galinheiro, Estábulo, Celeiro Grande) --------------------
+  // Ficam em state.ranch.buildings; aqui vira um registro global no mesmo formato de FARM_BUILDINGS, para
+  // desenho, colisão, mira e 2D tratarem tudo igual. syncPlacedBuildings é barato (só refaz quando muda).
+  const RANCH_BUILDINGS = DATA.RANCH_BUILDINGS || {};
+  let placedBuildings = [];
+  let placedTileMap = new Map();
+  let placedVersion = 0;
+  let placedSyncArr = null;
+  let placedSyncRev = -1;
+
+  // Porta para o sul = 0; oeste = PI/2; norte = PI; leste = 3PI/2 (mesmo giro do appendFarmModelPart)
+  const DOOR_FACING = {
+    S: { rotY: 0, fx: 0, fy: 1 },
+    W: { rotY: Math.PI / 2, fx: -1, fy: 0 },
+    N: { rotY: Math.PI, fx: 0, fy: -1 },
+    E: { rotY: Math.PI * 1.5, fx: 1, fy: 0 }
+  };
+
+  // Retângulo de tiles a partir do tile mirado: a fileira da porta fica no tile mirado e a construção
+  // cresce para longe de quem está construindo (porta virada para o jogador)
+  function computeBuildingFootprint(type, tx, ty, facing) {
+    const def = RANCH_BUILDINGS[type];
+    const f = DOOR_FACING[facing];
+    if (!def || !f) return null;
+    const [W, D] = def.size;
+    const half = Math.floor((W - 1) / 2);
+    let x0, y0, x1, y1;
+    if (facing === 'S') { y1 = ty; y0 = ty - (D - 1); x0 = tx - half; x1 = x0 + W - 1; }
+    else if (facing === 'N') { y0 = ty; y1 = ty + D - 1; x0 = tx - half; x1 = x0 + W - 1; }
+    else if (facing === 'E') { x1 = tx; x0 = tx - (D - 1); y0 = ty - half; y1 = y0 + W - 1; }
+    else { x0 = tx; x1 = tx + D - 1; y0 = ty - half; y1 = y0 + W - 1; }
+    const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2; // centro em coordenadas do jogador
+    const depthHalf = (f.fx !== 0 ? (x1 - x0 + 1) : (y1 - y0 + 1)) / 2;
+    // Tile logo à frente da porta (por onde os animais entram e saem)
+    const doorX = Math.round(cx + f.fx * (depthHalf + 0.5));
+    const doorY = Math.round(cy + f.fy * (depthHalf + 0.5));
+    return {
+      footprint: { x0, y0, x1, y1 },
+      x: cx + 0.5,
+      z: cy + 0.5,
+      rotY: f.rotY,
+      facing,
+      door: { x: doorX, y: doorY }
+    };
+  }
+
+  function makePlacedBuilding(entry) {
+    const def = RANCH_BUILDINGS[entry.type];
+    if (!def) return null;
+    const geo = computeBuildingFootprint(entry.type, entry.tx, entry.ty, entry.facing);
+    if (!geo) return null;
+    return {
+      id: entry.uid,
+      uid: entry.uid,
+      placed: true,
+      ranchType: def.id,
+      model: def.model,
+      name: def.name,
+      kind: def.kind,
+      x: geo.x,
+      z: geo.z,
+      scale: def.scale,
+      rotY: geo.rotY,
+      facing: geo.facing,
+      footprint: geo.footprint,
+      door: geo.door,
+      wallTop: def.wallTop,
+      ridge: def.ridge,
+      halfDepth: def.halfDepth,
+      interactY: def.interactY,
+      desc: def.desc
+    };
+  }
+
+  function syncPlacedBuildings(state) {
+    const ranch = state && state.ranch;
+    const arr = ranch && Array.isArray(ranch.buildings) ? ranch.buildings : null;
+    const rev = ranch ? (ranch.rev || 0) : 0;
+    if (arr === placedSyncArr && rev === placedSyncRev) return false;
+    placedSyncArr = arr;
+    placedSyncRev = rev;
+    placedBuildings = [];
+    placedTileMap = new Map();
+    for (const entry of arr || []) {
+      const b = makePlacedBuilding(entry);
+      if (!b) continue;
+      placedBuildings.push(b);
+      const fp = b.footprint;
+      for (let y = fp.y0; y <= fp.y1; y++) {
+        for (let x = fp.x0; x <= fp.x1; x++) placedTileMap.set(tileKey(x, y), b);
+      }
+    }
+    placedVersion++;
+    return true;
+  }
+
+  function getPlacedBuildings() {
+    return placedBuildings;
+  }
+
+  function getPlacedVersion() {
+    return placedVersion;
+  }
+
+  // Construções fixas do vale + as do jogador
+  function getFarmBuildings() {
+    return placedBuildings.length ? FARM_BUILDINGS.concat(placedBuildings) : FARM_BUILDINGS;
+  }
+
   function getBuildingAtTile(tx, ty) {
-    const entry = getStructureTileMap().get(tileKey(tx, ty));
+    const k = tileKey(tx, ty);
+    const placed = placedTileMap.get(k);
+    if (placed) return placed;
+    const entry = getStructureTileMap().get(k);
     return entry && entry.kind === 'building' ? entry.building : null;
   }
 
   function isStructureTile(tx, ty) {
+    const k = tileKey(tx, ty);
+    return placedTileMap.has(k) || getStructureTileMap().has(k);
+  }
+
+  // Só as estruturas fixas do mapa (geração do mundo nunca depende do save)
+  function isStaticStructureTile(tx, ty) {
     return getStructureTileMap().has(tileKey(tx, ty));
+  }
+
+  // Clareiras do rancho: onde ficavam o Celeiro Grande e o Galinheiro antigos. Mundo novo nasce com
+  // elas limpas (sem árvore/pedra/mato) para o jogador construir os seus abrigos no pasto cercado.
+  const FARM_CLEARINGS = [
+    { id: 'pasture_clearing', name: 'Clareira do Pasto', x0: 20, y0: 23, x1: 25, y1: 28 },
+    { id: 'coop_clearing', name: 'Clareira do Galinheiro', x0: 39, y0: 24, x1: 41, y1: 26 }
+  ];
+
+  function isFarmClearing(tx, ty) {
+    return FARM_CLEARINGS.some((c) => tx >= c.x0 && tx <= c.x1 && ty >= c.y0 && ty <= c.y1);
+  }
+
+  // Tiles que a geração do mundo deixa vazios
+  function isGenerationReserved(tx, ty) {
+    return isStaticStructureTile(tx, ty) || isFarmClearing(tx, ty);
   }
 
   function isStructureWellTile(tx, ty) {
@@ -801,7 +903,7 @@
     for (let y = 1; y < MAP_HEIGHT - 1; y++) {
       for (let x = 1; x < MAP_WIDTH - 1; x++) {
         const t = tiles[y][x];
-        if (SOLID_TILES.has(t) || !isOpenGround(t) || isStructureTile(x, y)) continue;
+        if (SOLID_TILES.has(t) || !isOpenGround(t) || isGenerationReserved(x, y)) continue;
         const obj = isInLegacyValley(x, y)
           ? legacyObjectAt(tiles, x, y, rngLegacy)
           : wildObjectAt(tiles, x, y, rngWild);
@@ -820,7 +922,7 @@
       [12, 42, 'golden_flower']
     ];
     for (const [fx, fy, itemId] of starters) {
-      if (inBounds(fx, fy) && isOpenGround(tiles[fy][fx]) && !isStructureTile(fx, fy)) {
+      if (inBounds(fx, fy) && isOpenGround(tiles[fy][fx]) && !isGenerationReserved(fx, fy)) {
         objects[tileKey(fx, fy)] = { type: 'forage', itemId };
       }
     }
@@ -854,7 +956,7 @@
         if (!inBounds(x, y)) continue;
         const t = tiles[y][x];
         if (t !== TILES.GRASS && t !== TILES.GRASS_FLOWER) continue;
-        if (isFarmArea(x, y) || isStructureTile(x, y)) continue;
+        if (isFarmArea(x, y) || isGenerationReserved(x, y)) continue;
         spots.push([x, y]);
         pools[tileKey(x, y)] = z.pool;
         placed++;
@@ -946,8 +1048,17 @@
     isInsideHouse,
     FARM_BUILDINGS,
     FARM_FENCES,
+    DOOR_FACING,
     getBuildingAtTile,
     isStructureTile,
+    isStaticStructureTile,
+    FARM_CLEARINGS,
+    isFarmClearing,
+    computeBuildingFootprint,
+    syncPlacedBuildings,
+    getPlacedBuildings,
+    getPlacedVersion,
+    getFarmBuildings,
     isStructureWellTile,
     HOUSE,
     HOUSE_FURNITURE,

@@ -235,6 +235,7 @@ const scripts = [
   'src/data.js',
   'src/world.js',
   'src/state.js',
+  'src/ranch.js',
   'src/audio.js',
   'src/sprites.js',
   'src/assets3d.js',
@@ -709,6 +710,67 @@ assert.ok(bootDrawCalls > drawsBefore, 'Frames within the FPS limit must render'
     if (b.kind === 'open_barn' || b.kind === 'well' || b.kind === 'water_tower' || b.kind === 'windmill' || b.kind === 'coop') continue; // abertos/sobre pilares
     approachStaysOut(b.footprint, b.id);
   }
+}
+
+// Rancho: construção do jogador desenhada à parte, com hitbox cortada do modelo; prévia, filhote e itens na mão
+{
+  const S = sandbox.ValeDourado.STATE;
+  const RN = sandbox.ValeDourado.RANCH;
+  const W = sandbox.ValeDourado.WORLD;
+  assert.ok(RN, 'RANCH module should load in the browser');
+  const rs = S.createNewGameState();
+  rs.gold = 99999;
+  for (const [id, q] of [['wood', 400], ['stone', 200], ['fiber', 40], ['copper_ore', 10]]) S.addItem(rs, id, q);
+  let spot = null;
+  for (let y = 20; y < 60 && !spot; y++) {
+    for (let x = 10; x < 80 && !spot; x++) {
+      rs.player.x = x; rs.player.y = y + 2; rs.player.dir = 'up';
+      if (RN.computePlacement(rs, 'coop', x, y).ok) spot = { x, y };
+    }
+  }
+  assert.ok(spot, 'Room for a coop');
+  rs.player.x = spot.x; rs.player.y = spot.y + 2;
+  RN.craftBuildingKit(rs, 'coop');
+  rs.selectedSlot = rs.inventory.findIndex((sl) => sl && sl.id === 'kit_coop');
+  const built = S.useSelectedItemAt(rs, spot.x, spot.y);
+  assert.ok(built.ok, built.message);
+  const hen = RN.buyAnimal(rs, 'chicken', 'F').animal;
+  const chick = RN.createOwnedAnimal(rs, 'chicken', 'M', built.uid, { ageDays: 0 });
+  for (const a of [hen, chick]) { a.inside = false; a.x = spot.x + 1; a.y = spot.y + 2; }
+  rs.timeMinutes = 600;
+  S.addItem(rs, 'milk_pail', 1);
+  rs.selectedSlot = rs.inventory.findIndex((sl) => sl && sl.id === 'milk_pail');
+  const geo = RN.getBuildingGeometry(rs, built.uid);
+  const prevRuntime = testRuntime.buildPreview;
+  testRuntime.buildPreview = Object.assign(RN.computePlacement(rs, 'barn', spot.x + 6, spot.y), { model: 'SmallBarn', scale: 0.62 });
+  // O renderer do jogo usa o mesmo contexto falso: os atributos que ele deixou ligados não são deste renderer
+  enabledAttrs.clear();
+  r3.renderScene(rs, testRuntime, { mode: 'orbit', yaw: 0.2, pitch: -0.5, dist: 9 });
+  r3.renderScene(rs, testRuntime, { mode: 'first', yaw: 0, pitch: -0.3, dist: 9 });
+  testRuntime.buildPreview = prevRuntime;
+  const info = S.getColliderGeometryInfo();
+  assert.ok(info.placedTileCount > 0, 'Player-built coop gets colliders cut from its 3D model');
+  const fp = geo.footprint;
+  let modelShapes = 0;
+  for (let y = fp.y0; y <= fp.y1; y++) {
+    for (let x = fp.x0; x <= fp.x1; x++) {
+      const shapes = S.getTileColliders(rs, x, y);
+      assert.ok(shapes.length > 0, `Coop tile ${x},${y} must collide`);
+      if (shapes.some((sh) => sh.poly)) modelShapes++;
+    }
+  }
+  assert.ok(modelShapes > 0, 'Coop collision follows the model outline');
+  // Bate na construção vindo pela frente (não atravessa)
+  const R = S.PLAYER_RADIUS;
+  const stop = S.moveCircle(rs, geo.door.x, geo.door.y + 0.6, 0, -(fp.y1 - fp.y0 + 2), R);
+  assert.ok(stop.y > fp.y0 + 0.5, `Player cannot walk through the coop (stopped at ${stop.y.toFixed(2)})`);
+  // Desmontar: o registro muda e a hitbox antiga deixa de valer
+  RN.sellAnimal(rs, hen.id);
+  RN.sellAnimal(rs, chick.id);
+  assert.ok(RN.demolishBuilding(rs, built.uid).ok);
+  assert.strictEqual(S.getTileColliders(rs, Math.round(geo.x - 0.5), Math.round(geo.z - 0.5)).filter((sh) => sh.poly).length, 0, 'Stale coop colliders are ignored after demolishing');
+  r3.renderScene(rs, testRuntime, { mode: 'orbit', yaw: 0.2, pitch: -0.5, dist: 9 });
+  assert.strictEqual(S.getColliderGeometryInfo().placedTileCount, 0, 'Colliders rebuilt without the demolished coop');
 }
 
 console.log(`Browser + 1st-Person Pointer Lock + PBR V2Fun 3D/360 + GLB test OK: ${Object.keys(ITEMS).length} itens, ${A3D.ASSET_SPECS.length} ativos GLB e ${drawCalls} draw calls!`);
