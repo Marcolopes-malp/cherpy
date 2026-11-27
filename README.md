@@ -83,6 +83,10 @@ Na câmera de 3ª pessoa, o telhado some quando você entra (vista em corte).
 - **Comida** (Kenney Food Kit): colheitas maduras nos canteiros (abóbora, melancia, morangos, oxicocos, chirívias e raízes de inverno), itens na mão em 1ª pessoa (peixes, café, tortas, sopa, ensopado, pão de milho, peixe assado), a cozinha da casa (panela no fogão, frigideira, tábua com queijo, faqueiro, cesta de legumes, pão e café na mesa) e os caixotes do Armazém.
 - **Energia**: máximo de 250 (Fruta Estelar +50); enxada, machado, picareta e regador gastam 1, a vara de pesca gasta 2. Regar solo já molhado não gasta nada.
 
+### 🧱 Colisão no tamanho real (hitbox dinâmica)
+
+A colisão sai dos próprios modelos 3D: ao montar o mundo, o renderer corta cada modelo na altura do corpo do jogador e usa o contorno resultante. Tronco de árvore, pedra, parede, móvel, balcão, poço, poste e construção bloqueiam do tamanho que aparecem na tela; se um modelo mudar, a colisão muda junto. Folhagem é macia (dá para passar sob galhos e agulhas, bate só no tronco). O jogador desliza em volta dos obstáculos em vez de travar. Sem WebGL (modo 2D puro) valem medidas fixas equivalentes.
+
 ### Regenerar os modelos
 
 Os módulos `src/models_*.js` são gerados a partir de `Pacotes/` (Python 3, sem dependências):

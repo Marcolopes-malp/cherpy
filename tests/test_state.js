@@ -708,6 +708,105 @@ function runTests() {
   const loadedWithAnimals = STATE.deserializeState(JSON.stringify(oldNoAnimals));
   assert.strictEqual(Object.keys(loadedWithAnimals.animalStates).length, DATA.FARM_ANIMALS_SPAWNS.length);
 
+  // 18. Colisão no tamanho real dos objetos (árvores, pedras, cercas)
+  const cState = STATE.createNewGameState();
+  const R = STATE.PLAYER_RADIUS;
+  const isOpenTile = (x, y) => {
+    const t = cState.tiles[y] && cState.tiles[y][x];
+    return (t === DATA.TILES.GRASS || t === DATA.TILES.GRASS_FLOWER || t === DATA.TILES.DIRT) && !WORLD.isStructureTile(x, y);
+  };
+  // Área aberta 7x7 (sem água, paredes nem construções), limpa de objetos
+  let area = null;
+  for (let y = 4; y < DATA.MAP_HEIGHT - 10 && !area; y++) {
+    for (let x = 4; x < DATA.MAP_WIDTH - 10 && !area; x++) {
+      let ok = true;
+      for (let dy = 0; dy < 7 && ok; dy++) for (let dx = 0; dx < 7 && ok; dx++) ok = isOpenTile(x + dx, y + dy);
+      if (ok) area = { x, y };
+    }
+  }
+  assert.ok(area, 'Need an open 7x7 area to test collisions');
+  const clearArea = () => {
+    for (let dy = 0; dy < 7; dy++) for (let dx = 0; dx < 7; dx++) delete cState.objects[WORLD.tileKey(area.x + dx, area.y + dy)];
+  };
+  // Acha um tile da área cuja árvore seria da espécie pedida (variação vem da posição)
+  const spotFor = (species, fromX, fromY) => {
+    for (let y = fromY; y < area.y + 7; y++) {
+      for (let x = fromX; x < area.x + 7; x++) {
+        if (WORLD.getObjectVariant(x, y).treeSpecies === species) return { x, y };
+      }
+    }
+    return null;
+  };
+
+  // Ninguém atravessa um tronco: para encostado na casca, não na borda do tile
+  clearArea();
+  const oak = spotFor(0, area.x + 2, area.y + 2);
+  assert.ok(oak, 'Need an oak spot');
+  cState.objects[WORLD.tileKey(oak.x, oak.y)] = { type: 'tree', hp: 4 };
+  const oakR = STATE.getTileColliders(cState, oak.x, oak.y)[0].r;
+  assert.ok(oakR > 0.2 && oakR < 0.4, `Oak trunk collider should match the trunk (${oakR})`);
+  const hitOak = STATE.moveCircle(cState, oak.x - 1.6, oak.y, 3.2, 0, R);
+  assert.ok(Math.abs((oak.x - hitOak.x) - (oakR + R)) < 0.02, 'Player stops touching the oak trunk');
+  assert.ok(oak.x - hitOak.x < 0.5 + R - 0.05, 'Player gets closer to a trunk than the old full-tile box allowed');
+
+  // Desliza em volta do tronco em vez de travar quando vem de raspão
+  const slide = STATE.moveCircle(cState, oak.x - 1.6, oak.y + 0.15, 3.2, 0, R);
+  assert.ok(slide.x > oak.x + 0.5, 'Player slides around a trunk when brushing past it');
+
+  // Passa entre duas árvores na diagonal (antes cada árvore travava o tile inteiro)
+  clearArea();
+  let diag = null;
+  for (let y = area.y + 1; y < area.y + 5 && !diag; y++) {
+    for (let x = area.x + 1; x < area.x + 5 && !diag; x++) {
+      const a = WORLD.getObjectVariant(x, y).treeSpecies;
+      const b = WORLD.getObjectVariant(x + 1, y + 1).treeSpecies;
+      if (a !== 1 && b !== 1) diag = { x, y };
+    }
+  }
+  assert.ok(diag, 'Need two non-pine diagonal spots');
+  cState.objects[WORLD.tileKey(diag.x, diag.y)] = { type: 'tree', hp: 4 };
+  cState.objects[WORLD.tileKey(diag.x + 1, diag.y + 1)] = { type: 'tree', hp: 4 };
+  const through = STATE.moveCircle(cState, diag.x - 0.5, diag.y + 1.5, 2, -2, R);
+  assert.ok(Math.abs(through.x - (diag.x + 1.5)) < 0.05 && Math.abs(through.y - (diag.y - 0.5)) < 0.05, 'Player walks between two diagonal trees');
+
+  // Árvores lado a lado: passa se, e só se, o vão real entre os troncos couber o jogador
+  let sideChecks = 0;
+  for (let y = area.y + 2; y < area.y + 5; y++) {
+    for (let x = area.x + 1; x < area.x + 5; x++) {
+      clearArea();
+      cState.objects[WORLD.tileKey(x, y)] = { type: 'tree', hp: 4 };
+      cState.objects[WORLD.tileKey(x + 1, y)] = { type: 'tree', hp: 4 };
+      const gapWidth = 1 - STATE.getTileColliders(cState, x, y)[0].r - STATE.getTileColliders(cState, x + 1, y)[0].r;
+      const res = STATE.moveCircle(cState, x + 0.5, y - 1.5, 0, 3, R);
+      assert.strictEqual(res.y > y + 1.4, gapWidth > 2 * R, `Side-by-side trees at ${x},${y}: gap ${gapWidth.toFixed(2)} vs player ${2 * R}`);
+      sideChecks++;
+    }
+  }
+  assert.ok(sideChecks > 0);
+
+  // Pedra: colisão do tamanho da pedra, sem atravessar
+  clearArea();
+  const rockSpot = { x: area.x + 3, y: area.y + 3 };
+  cState.objects[WORLD.tileKey(rockSpot.x, rockSpot.y)] = { type: 'rock', hp: 3 };
+  const rockR = STATE.getTileColliders(cState, rockSpot.x, rockSpot.y)[0].r;
+  assert.ok(rockR >= 0.28 && rockR <= 0.42, `Rock collider should match the rock (${rockR})`);
+  const hitRock = STATE.moveCircle(cState, rockSpot.x, rockSpot.y + 1.6, 0, -3.2, R);
+  assert.ok(Math.abs((hitRock.y - rockSpot.y) - (rockR + R)) < 0.02, 'Player stops touching the rock');
+
+  // Cerca de madeira em linha continua bloqueando a passagem
+  clearArea();
+  for (let dx = 0; dx < 7; dx++) cState.objects[WORLD.tileKey(area.x + dx, area.y + 3)] = { type: 'wood_fence', hp: 1 };
+  const fenceStop = STATE.moveCircle(cState, area.x + 3.3, area.y + 1, 0, 4, R);
+  assert.ok(fenceStop.y < area.y + 3, 'A line of fences still blocks the player');
+  assert.ok(fenceStop.y > area.y + 3 - 0.5 - R + 0.1, 'Fence collider is the thin rail, not the whole tile');
+  clearArea();
+
+  // Paredes da casa continuam ocupando o tile inteiro
+  const wallTiles = [];
+  for (let y = 0; y < DATA.MAP_HEIGHT; y++) for (let x = 0; x < DATA.MAP_WIDTH; x++) if (cState.tiles[y][x] === DATA.TILES.HOUSE_WALL) wallTiles.push({ x, y });
+  assert.ok(wallTiles.length > 0);
+  assert.strictEqual(STATE.isCircleBlocked(cState, wallTiles[0].x, wallTiles[0].y, R), true, 'House walls block');
+
   console.log('Todos os testes de simulação de Vale Dourado passaram com sucesso!');
 }
 

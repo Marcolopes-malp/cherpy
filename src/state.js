@@ -274,6 +274,286 @@
     return false;
   }
 
+  // -------------------- COLISÃO NO TAMANHO REAL DOS OBJETOS --------------------
+  // Coordenadas do jogador: o centro do tile (tx, ty) fica em (tx, ty) (o modelo 3D é desenhado em tx + 0.5).
+  // Formas: círculos { x, y, r }, retângulos { x0, y0, x1, y1 } e polígonos convexos { poly: [x0, y0, x1, y1, ...] }.
+  //
+  // Hitbox dinâmica: com o 3D ligado, o renderer corta os próprios modelos na altura do corpo do jogador e
+  // registra o contorno de cada objeto (árvores, pedras...) e de cada tile sólido (paredes, móveis, armazém,
+  // construções). Se um modelo muda, a colisão muda junto. Sem 3D (testes, modo 2D puro) valem as medidas fixas.
+  const PLAYER_RADIUS = 0.24;
+  let objectColliderProfiles = null; // { tree_0: [x, z, ...] contorno no espaço do protótipo, ... }
+  let tileColliderMap = null;        // Map 'x,y' -> [{ poly }] já em coordenadas do jogador
+  const objectPolyCache = new WeakMap();
+
+  function registerColliderGeometry(geometry) {
+    if (!geometry) return;
+    if (geometry.objects) objectColliderProfiles = geometry.objects;
+    if (geometry.tiles) tileColliderMap = geometry.tiles;
+  }
+
+  function clearColliderGeometry() {
+    objectColliderProfiles = null;
+    tileColliderMap = null;
+  }
+
+  // Resumo das formas geradas: raio externo (ponto mais longe) e interno (borda mais perto) de cada contorno
+  function getColliderGeometryInfo() {
+    const extents = {};
+    for (const [id, prof] of Object.entries(objectColliderProfiles || {})) {
+      let maxR = 0, minR = Infinity;
+      const n = prof.length / 2;
+      for (let i = 0; i < n; i++) {
+        const ax = prof[i * 2], ay = prof[i * 2 + 1];
+        const bx = prof[((i + 1) % n) * 2], by = prof[((i + 1) % n) * 2 + 1];
+        maxR = Math.max(maxR, Math.hypot(ax, ay));
+        const ex = bx - ax, ey = by - ay;
+        const len = Math.hypot(ex, ey);
+        if (len > 1e-9) minR = Math.min(minR, Math.abs(ex * ay - ey * ax) / len);
+      }
+      extents[id] = { maxR: +maxR.toFixed(3), minR: +(minR === Infinity ? 0 : minR).toFixed(3), points: n };
+    }
+    return {
+      objectProfiles: Object.keys(objectColliderProfiles || {}),
+      extents,
+      tileCount: tileColliderMap ? tileColliderMap.size : 0
+    };
+  }
+
+  // Contorno do protótipo posicionado no tile, com a mesma escala/giro do lote de objetos do renderer
+  function placedProfile(profileId, obj, tx, ty, scale, rot) {
+    const prof = objectColliderProfiles && objectColliderProfiles[profileId];
+    if (!prof || prof.length < 2) return null;
+    const cached = objectPolyCache.get(obj);
+    if (cached && cached.tx === tx && cached.ty === ty && cached.id === profileId) return cached.shapes;
+    const c = Math.cos(rot), s = Math.sin(rot);
+    const poly = new Array(prof.length);
+    for (let i = 0; i < prof.length; i += 2) {
+      const lx = prof[i] * scale, lz = prof[i + 1] * scale;
+      poly[i] = lx * c - lz * s + tx;
+      poly[i + 1] = lx * s + lz * c + ty;
+    }
+    const shapes = [{ poly }];
+    objectPolyCache.set(obj, { tx, ty, id: profileId, shapes });
+    return shapes;
+  }
+  // Reserva sem 3D (o 3D mede nos modelos). Folhagem é macia: só tronco/raízes bloqueiam.
+  // 0 carvalho (tronco + raízes) • 1 pinheiro • 2 bétula
+  const TREE_COLLIDER_RADIUS = [0.30, 0.22, 0.19];
+  const ROCK_COLLIDER_RADIUS = [0.36, 0.36, 0.30];
+  const FENCE_POST_HALF = 0.11;
+  const FENCE_RAIL_HALF = 0.06;
+  const NO_SHAPES = [];
+
+  function fullTileShape(tx, ty) {
+    return [{ x0: tx - 0.5, y0: ty - 0.5, x1: tx + 0.5, y1: ty + 0.5 }];
+  }
+
+  function fenceShapes(state, tx, ty) {
+    const c = WORLD.getFenceConnections(state.tiles, state.objects, tx, ty);
+    const p = FENCE_POST_HALF, w = FENCE_RAIL_HALF;
+    const shapes = [{ x0: tx - p, y0: ty - p, x1: tx + p, y1: ty + p }];
+    if (c.n) shapes.push({ x0: tx - w, y0: ty - 0.5, x1: tx + w, y1: ty });
+    if (c.s) shapes.push({ x0: tx - w, y0: ty, x1: tx + w, y1: ty + 0.5 });
+    if (c.w) shapes.push({ x0: tx - 0.5, y0: ty - w, x1: tx, y1: ty + w });
+    if (c.e) shapes.push({ x0: tx, y0: ty - w, x1: tx + 0.5, y1: ty + w });
+    return shapes;
+  }
+
+  // Formas fixas de reserva (sem 3D) para tiles sólidos e construções
+  function fallbackSolidShapes(tile, tx, ty) {
+    if (tile === TILES.LAMP) return [{ x: tx, y: ty, r: 0.2 }];
+    if (SOLID_TILES.has(tile)) return fullTileShape(tx, ty);
+    if (WORLD.getBuildingAtTile(tx, ty)) return fullTileShape(tx, ty);
+    // Cercas do pasto (Quaternius): tábua fina ao longo do trecho, não o tile inteiro
+    const fence = (WORLD.FARM_FENCES || []).find((f) => tx >= f.footprint.x0 && tx <= f.footprint.x1 && ty >= f.footprint.y0 && ty <= f.footprint.y1);
+    if (!fence) return fullTileShape(tx, ty);
+    const fp = fence.footprint;
+    const half = 0.12;
+    if (fp.x1 > fp.x0) {
+      const cy = (fp.y0 + fp.y1) / 2;
+      return [{ x0: tx - 0.5, y0: cy - half, x1: tx + 0.5, y1: cy + half }];
+    }
+    const cx = (fp.x0 + fp.x1) / 2;
+    return [{ x0: cx - half, y0: ty - 0.5, x1: cx + half, y1: ty + 0.5 }];
+  }
+
+  function objectShapes(state, obj, tx, ty) {
+    if (!obj) return NO_SHAPES;
+    if (obj.type === 'tree') {
+      const v = WORLD.getObjectVariant(tx, ty);
+      return placedProfile(`tree_${v.treeSpecies}`, obj, tx, ty, v.treeScale, v.rot) ||
+        [{ x: tx, y: ty, r: TREE_COLLIDER_RADIUS[v.treeSpecies] * v.treeScale }];
+    }
+    if (obj.type === 'rock') {
+      const v = WORLD.getObjectVariant(tx, ty);
+      const sc = obj.rich ? 1.12 : 1.0;
+      return placedProfile(`rock_${v.rockShape}`, obj, tx, ty, sc, v.rot) ||
+        [{ x: tx, y: ty, r: ROCK_COLLIDER_RADIUS[v.rockShape] * sc }];
+    }
+    if (obj.type === 'wood_fence') return fenceShapes(state, tx, ty);
+    if (obj.type === 'sprinkler') {
+      return placedProfile('sprinkler', obj, tx, ty, 1, 0) || [{ x: tx, y: ty, r: 0.24 }];
+    }
+    if (obj.type === 'scarecrow') {
+      // Corpo de palha + braços abertos na altura do peito
+      return placedProfile('scarecrow', obj, tx, ty, 1, 0) ||
+        [{ x: tx, y: ty, r: 0.25 }, { x0: tx - 0.43, y0: ty - 0.05, x1: tx + 0.43, y1: ty + 0.05 }];
+    }
+    return NO_SHAPES;
+  }
+
+  function getTileColliders(state, tx, ty, opts = null) {
+    if (!inBounds(tx, ty)) return fullTileShape(tx, ty);
+    if (tx === 0 || ty === 0 || tx === MAP_WIDTH - 1 || ty === MAP_HEIGHT - 1) return fullTileShape(tx, ty);
+    const tile = state.tiles[ty][tx];
+    if (tile === TILES.WATER) return opts && opts.npc ? fullTileShape(tx, ty) : NO_SHAPES;
+    // Contorno real cortado dos modelos 3D (paredes, móveis, armazém, poço, postes, construções e
+    // o que avança para o tile vizinho, como o balcão do armazém)
+    const fromModel = tileColliderMap ? tileColliderMap.get(tileKey(tx, ty)) : null;
+
+    let shapes;
+    if (tile === TILES.FENCE) {
+      shapes = fenceShapes(state, tx, ty);
+      if (WORLD.fenceHasShrub(tx, ty)) shapes.push({ x: tx, y: ty, r: 0.34 });
+    } else if (SOLID_TILES.has(tile) || (isStructureTile && isStructureTile(tx, ty))) {
+      // Tile sólido: o modelo manda; sem nada na altura do corpo (miolo de celeiro fechado) bloqueia inteiro
+      return fromModel || fallbackSolidShapes(tile, tx, ty);
+    } else {
+      shapes = objectShapes(state, state.objects[tileKey(tx, ty)], tx, ty);
+    }
+    if (!fromModel) return shapes;
+    return shapes.length ? fromModel.concat(shapes) : fromModel;
+  }
+
+  // Quanto o círculo (cx, cy, r) entra na forma e para onde empurrar para sair (null se não encosta)
+  // Círculo contra polígono convexo (ou segmento/ponto, quando o corte do modelo é bem fino)
+  function polygonPenetration(poly, cx, cy, r) {
+    const n = poly.length / 2;
+    let bestD = Infinity, bx = 0, by = 0;
+    let inside = n >= 3;
+    let sign = 0;
+    for (let i = 0; i < n; i++) {
+      const ax = poly[i * 2], ay = poly[i * 2 + 1];
+      const j = (i + 1) % n;
+      const ex = poly[j * 2] - ax, ey = poly[j * 2 + 1] - ay;
+      const len2 = ex * ex + ey * ey;
+      let t = len2 > 1e-12 ? ((cx - ax) * ex + (cy - ay) * ey) / len2 : 0;
+      t = Math.max(0, Math.min(1, t));
+      const qx = ax + ex * t, qy = ay + ey * t;
+      const d = Math.hypot(cx - qx, cy - qy);
+      if (d < bestD) { bestD = d; bx = qx; by = qy; }
+      if (inside) {
+        const cross = ex * (cy - ay) - ey * (cx - ax);
+        if (Math.abs(cross) > 1e-12) {
+          const sg = cross > 0 ? 1 : -1;
+          if (sign === 0) sign = sg;
+          else if (sg !== sign) inside = false;
+        }
+      }
+      if (n <= 2) break; // segmento: só a primeira aresta
+    }
+    if (inside) {
+      // Centro dentro do contorno: sai pela borda mais próxima
+      const dx = bx - cx, dy = by - cy;
+      const d = Math.hypot(dx, dy);
+      if (d < 1e-9) return { depth: r, nx: 0, ny: 1 };
+      return { depth: d + r, nx: dx / d, ny: dy / d };
+    }
+    if (bestD >= r) return null;
+    if (bestD < 1e-9) return { depth: r, nx: 0, ny: 1 };
+    return { depth: r - bestD, nx: (cx - bx) / bestD, ny: (cy - by) / bestD };
+  }
+
+  function shapePenetration(shape, cx, cy, r) {
+    if (shape.poly) return polygonPenetration(shape.poly, cx, cy, r);
+    if (shape.r !== undefined) {
+      const dx = cx - shape.x, dy = cy - shape.y;
+      const d = Math.hypot(dx, dy);
+      const minD = r + shape.r;
+      if (d >= minD) return null;
+      if (d < 1e-6) return { depth: minD, nx: 0, ny: 1 };
+      return { depth: minD - d, nx: dx / d, ny: dy / d };
+    }
+    const qx = Math.max(shape.x0, Math.min(shape.x1, cx));
+    const qy = Math.max(shape.y0, Math.min(shape.y1, cy));
+    const dx = cx - qx, dy = cy - qy;
+    const d = Math.hypot(dx, dy);
+    if (d >= r) return null;
+    if (d > 1e-6) return { depth: r - d, nx: dx / d, ny: dy / d };
+    // Centro dentro do retângulo: sai pelo lado mais próximo
+    const left = cx - shape.x0, right = shape.x1 - cx, up = cy - shape.y0, down = shape.y1 - cy;
+    const m = Math.min(left, right, up, down);
+    if (m === left) return { depth: left + r, nx: -1, ny: 0 };
+    if (m === right) return { depth: right + r, nx: 1, ny: 0 };
+    if (m === up) return { depth: up + r, nx: 0, ny: -1 };
+    return { depth: down + r, nx: 0, ny: 1 };
+  }
+
+  // Maior penetração do círculo contra o mapa (e moradores, se opts.npcs); null se está livre
+  function deepestPenetration(state, cx, cy, r, opts = null) {
+    let best = null;
+    const reach = r + 0.95; // formas podem passar do próprio tile (saia do pinheiro, cama de 2 tiles...)
+    const x0 = Math.round(cx - reach), x1 = Math.round(cx + reach);
+    const y0 = Math.round(cy - reach), y1 = Math.round(cy + reach);
+    for (let ty = y0; ty <= y1; ty++) {
+      for (let tx = x0; tx <= x1; tx++) {
+        for (const shape of getTileColliders(state, tx, ty, opts)) {
+          const p = shapePenetration(shape, cx, cy, r);
+          if (p && (!best || p.depth > best.depth)) best = p;
+        }
+      }
+    }
+    if (opts && opts.npcs) {
+      for (const npc of Object.values(state.npcStates || {})) {
+        const p = shapePenetration({ x: npc.x, y: npc.y, r: 0.24 }, cx, cy, r);
+        if (p && (!best || p.depth > best.depth)) best = p;
+      }
+    }
+    return best;
+  }
+
+  function isCircleBlocked(state, cx, cy, r = PLAYER_RADIUS, opts = null) {
+    return !!deepestPenetration(state, cx, cy, r, opts);
+  }
+
+  // Move um círculo deslizando em volta de troncos, pedras e quinas (sem atravessar nada).
+  // Devolve a posição final { x, y }.
+  function moveCircle(state, x, y, dx, dy, r = PLAYER_RADIUS, opts = null) {
+    const dist = Math.hypot(dx, dy);
+    const steps = Math.max(1, Math.ceil(dist / 0.15));
+    let px = x, py = y;
+    for (let s = 0; s < steps; s++) {
+      let qx = px + dx / steps;
+      let qy = py + dy / steps;
+      for (let iter = 0; iter < 6; iter++) {
+        const p = deepestPenetration(state, qx, qy, r, opts);
+        if (!p) break;
+        qx += p.nx * (p.depth + 1e-4);
+        qy += p.ny * (p.depth + 1e-4);
+      }
+      const after = deepestPenetration(state, qx, qy, r, opts);
+      if (!after) {
+        px = qx;
+        py = qy;
+        continue;
+      }
+      // Já começou encostado (save antigo, objeto novo): aceita o passo que o tira de dentro
+      const before = deepestPenetration(state, px, py, r, opts);
+      if (before && after.depth < before.depth - 1e-6) {
+        px = qx;
+        py = qy;
+        continue;
+      }
+      // Canto apertado: tenta cada eixo separado e, se nada der, fica parado
+      const sx = px + dx / steps, sy = py + dy / steps;
+      if (!isCircleBlocked(state, sx, py, r, opts)) px = sx;
+      else if (!isCircleBlocked(state, px, sy, r, opts)) py = sy;
+      else break;
+    }
+    return { x: px, y: py };
+  }
+
   function isTileOccupiedByEntity(state, tx, ty) {
     const px = Math.round(state.player.x);
     const py = Math.round(state.player.y);
@@ -1244,6 +1524,13 @@
     removeItemById,
     swapSlots,
     isTileBlockedForMovement,
+    PLAYER_RADIUS,
+    registerColliderGeometry,
+    clearColliderGeometry,
+    getColliderGeometryInfo,
+    getTileColliders,
+    isCircleBlocked,
+    moveCircle,
     isTileOccupiedByEntity,
     canTillTile,
     hasScarecrowBonus,

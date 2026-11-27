@@ -1522,6 +1522,165 @@
   }
 
   // Balcão da loja e caixa de entregas: a mesma geometria serve para o desenho e para a mira
+  function appendLampPost(mb, cx, baseY, cz) {
+    mb.setMat(MAT.ROUGH_STONE);
+    mb.addCone(cx, baseY, cz, 0.24, 0.18, 0.20, 8, [0.52, 0.51, 0.49]);
+    mb.setMat(MAT.CAST_IRON);
+    mb.addBox(cx, baseY + 0.68, cz, 0.10, 1.08, 0.10, [0.22, 0.24, 0.28]);
+    mb.addBox(cx + 0.10, baseY + 1.24, cz, 0.26, 0.06, 0.06, [0.22, 0.24, 0.28]);
+    mb.setMat(MAT.GLAZED_GLASS);
+    mb.addBox(cx + 0.18, baseY + 1.08, cz, 0.22, 0.26, 0.22, [1.0, 0.90, 0.52]);
+    mb.setMat(MAT.CAST_IRON);
+    mb.addCone(cx + 0.18, baseY + 1.21, cz, 0.20, 0.02, 0.16, 4, [0.20, 0.22, 0.26]);
+  }
+
+  // -------------------- HITBOX DINÂMICA: corte dos modelos na altura do corpo --------------------
+  // A colisão sai da própria geometria: cada triângulo é recortado na faixa de altura do corpo do jogador,
+  // os pedaços que se tocam viram um grupo e cada grupo vira um contorno convexo (no plano do chão).
+  const COLLIDER_STRIDE = 13;
+  const BODY_BAND = [0.02, 0.85]; // do pé ao ombro do jogador, acima do chão (a copa das árvores fica acima)
+  // Folhagem é macia (folhas, agulhas, arbustos, musgo): o jogador atravessa, bate só no tronco/madeira/pedra
+  function isSoftFoliageTri(verts, i) {
+    return verts[i + 12] > 1.2 && verts[i + 25] > 1.2 && verts[i + 38] > 1.2;
+  }
+
+  function clipPolyAxis(poly, axis, value, keepGreater) {
+    const out = [];
+    const n = poly.length;
+    for (let i = 0; i < n; i++) {
+      const a = poly[i], b = poly[(i + 1) % n];
+      const da = keepGreater ? a[axis] - value : value - a[axis];
+      const db = keepGreater ? b[axis] - value : value - b[axis];
+      if (da >= 0) out.push(a);
+      if ((da >= 0) !== (db >= 0)) {
+        const t = da / (da - db);
+        out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]);
+      }
+    }
+    return out;
+  }
+
+  // Contorno convexo (cadeia monótona) de pontos [x, z, x, z, ...] -> anti-horário, sem colineares
+  function convexHullXZ(flat) {
+    const pts = [];
+    for (let i = 0; i < flat.length; i += 2) pts.push([Math.round(flat[i] * 1000) / 1000, Math.round(flat[i + 1] * 1000) / 1000]);
+    pts.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const uniq = pts.filter((p, i) => i === 0 || p[0] !== pts[i - 1][0] || p[1] !== pts[i - 1][1]);
+    if (uniq.length <= 2) return uniq.flat();
+    const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+    const lower = [], upper = [];
+    for (const p of uniq) {
+      while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 1e-9) lower.pop();
+      lower.push(p);
+    }
+    for (let i = uniq.length - 1; i >= 0; i--) {
+      const p = uniq[i];
+      while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 1e-9) upper.pop();
+      upper.push(p);
+    }
+    lower.pop();
+    upper.pop();
+    return lower.concat(upper).flat();
+  }
+
+  // Recorta um triângulo na caixa (faixa de altura + retângulo opcional no chão) e devolve o pedaço em XZ
+  function clipTriangleToBox(a, b, c, y0, y1, rect) {
+    let poly = [a, b, c];
+    poly = clipPolyAxis(poly, 1, y0, true); if (poly.length < 1) return null;
+    poly = clipPolyAxis(poly, 1, y1, false); if (poly.length < 1) return null;
+    if (rect) {
+      poly = clipPolyAxis(poly, 0, rect[0], true); if (poly.length < 1) return null;
+      poly = clipPolyAxis(poly, 0, rect[2], false); if (poly.length < 1) return null;
+      poly = clipPolyAxis(poly, 2, rect[1], true); if (poly.length < 1) return null;
+      poly = clipPolyAxis(poly, 2, rect[3], false); if (poly.length < 1) return null;
+    }
+    const flat = [];
+    for (const p of poly) flat.push(p[0], p[2]);
+    return flat;
+  }
+
+  // Contorno de um protótipo (árvore, pedra...) na faixa de altura, no espaço do próprio modelo (sem folhagem)
+  function colliderProfileFromVerts(verts, y0, y1) {
+    const pts = [];
+    for (let i = 0; i + COLLIDER_STRIDE * 3 <= verts.length; i += COLLIDER_STRIDE * 3) {
+      if (isSoftFoliageTri(verts, i)) continue;
+      const a = [verts[i], verts[i + 1], verts[i + 2]];
+      const b = [verts[i + 13], verts[i + 14], verts[i + 15]];
+      const c = [verts[i + 26], verts[i + 27], verts[i + 28]];
+      if (Math.max(a[1], b[1], c[1]) < y0 || Math.min(a[1], b[1], c[1]) > y1) continue;
+      const piece = clipTriangleToBox(a, b, c, y0, y1, null);
+      if (piece) for (const v of piece) pts.push(v);
+    }
+    return convexHullXZ(pts);
+  }
+
+  // Recorta uma malha (já deslocada por ox/oy/oz) por tile do mapa. bandFn(tx, tz) -> [y0, y1] ou null.
+  // Os pedaços vão para pieces (Map 'x,y' -> [[x, z, ...], ...]) em coordenadas do jogador (centro do tile = inteiro).
+  function sliceVertsIntoTiles(verts, ox, oy, oz, bandFn, pieces) {
+    for (let i = 0; i + COLLIDER_STRIDE * 3 <= verts.length; i += COLLIDER_STRIDE * 3) {
+      if (isSoftFoliageTri(verts, i)) continue;
+      const a = [verts[i] + ox, verts[i + 1] + oy, verts[i + 2] + oz];
+      const b = [verts[i + 13] + ox, verts[i + 14] + oy, verts[i + 15] + oz];
+      const c = [verts[i + 26] + ox, verts[i + 27] + oy, verts[i + 28] + oz];
+      const minY = Math.min(a[1], b[1], c[1]), maxY = Math.max(a[1], b[1], c[1]);
+      const tx0 = Math.floor(Math.min(a[0], b[0], c[0])), tx1 = Math.floor(Math.max(a[0], b[0], c[0]) - 1e-6);
+      const tz0 = Math.floor(Math.min(a[2], b[2], c[2])), tz1 = Math.floor(Math.max(a[2], b[2], c[2]) - 1e-6);
+      for (let tz = tz0; tz <= Math.max(tz0, tz1); tz++) {
+        for (let tx = tx0; tx <= Math.max(tx0, tx1); tx++) {
+          const band = bandFn(tx, tz);
+          if (!band || maxY < band[0] || minY > band[1]) continue;
+          const piece = clipTriangleToBox(a, b, c, band[0], band[1], [tx, tz, tx + 1, tz + 1]);
+          if (!piece) continue;
+          for (let k = 0; k < piece.length; k++) piece[k] -= 0.5;
+          const key = `${tx},${tz}`;
+          let list = pieces.get(key);
+          if (!list) pieces.set(key, (list = []));
+          list.push(piece);
+        }
+      }
+    }
+  }
+
+  // Junta pedaços que se tocam (mesmo móvel/parede) e devolve um contorno convexo por grupo
+  function clusterPiecesToHulls(list) {
+    const n = list.length;
+    const boxes = list.map((p) => {
+      let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
+      for (let i = 0; i < p.length; i += 2) {
+        x0 = Math.min(x0, p[i]); x1 = Math.max(x1, p[i]);
+        z0 = Math.min(z0, p[i + 1]); z1 = Math.max(z1, p[i + 1]);
+      }
+      return [x0, z0, x1, z1];
+    });
+    const parent = list.map((_, i) => i);
+    const find = (i) => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+    const order = boxes.map((_, i) => i).sort((i, j) => boxes[i][0] - boxes[j][0]);
+    const TOL = 0.03;
+    for (let oi = 0; oi < n; oi++) {
+      const i = order[oi];
+      for (let oj = oi + 1; oj < n; oj++) {
+        const j = order[oj];
+        if (boxes[j][0] > boxes[i][2] + TOL) break;
+        if (boxes[j][1] > boxes[i][3] + TOL || boxes[i][1] > boxes[j][3] + TOL) continue;
+        const ri = find(i), rj = find(j);
+        if (ri !== rj) parent[ri] = rj;
+      }
+    }
+    const groups = new Map();
+    for (let i = 0; i < n; i++) {
+      const r = find(i);
+      let g = groups.get(r);
+      if (!g) groups.set(r, (g = []));
+      for (const v of list[i]) g.push(v);
+    }
+    const hulls = [];
+    for (const g of groups.values()) {
+      const h = convexHullXZ(g);
+      if (h.length >= 2) hulls.push(h);
+    }
+    return hulls;
+  }
+
   function appendShopCounter(mb, cx, cz) {
     mb.setMat(MAT.VARNISHED_WOOD);
     const woodUv = slotUv(ATLAS_SLOTS.WOOD);
@@ -2433,6 +2592,18 @@
       pickProtos.shipping_bin = mbBinPick;
       pickProtos.well = buildIsolatedAssetBuilder('well');
 
+      // Hitbox dinâmica dos objetos do mapa: contorno de cada protótipo na altura do corpo do jogador
+      // (abaixo da copa das árvores; pega tronco, raízes, saia do pinheiro, pedra, braços do espantalho...)
+      if (STATE && STATE.registerColliderGeometry) {
+        const objectProfiles = {};
+        for (const id of ['tree_0', 'tree_1', 'tree_2', 'rock_0', 'rock_1', 'rock_2', 'sprinkler', 'scarecrow']) {
+          if (!protoBuilders[id]) continue;
+          const hull = colliderProfileFromVerts(protoBuilders[id].verts, BODY_BAND[0], BODY_BAND[1]);
+          if (hull.length >= 2) objectProfiles[id] = hull;
+        }
+        STATE.registerColliderGeometry({ objects: objectProfiles });
+      }
+
       // Aresta do contorno de seleção: cubo unitário esticado para cada uma das 12 arestas
       const mbEdge = new MeshBuilder();
       mbEdge.addBox(0, 0, 0, 1, 1, 1, [0.10, 0.09, 0.07]);
@@ -2949,6 +3120,73 @@
       }
     }
 
+    // Hitbox dinâmica dos tiles: paredes, móveis, armazém, balcão, caixa de entregas, poço, postes e
+    // construções da fazenda viram o contorno real dos modelos na altura do corpo (inclusive o que avança
+    // para o tile vizinho, como o balcão do armazém). Tile sólido sem nada nessa altura continua bloqueado inteiro.
+    function rebuildTileColliders(tiles, season, sources) {
+      if (!STATE || !STATE.registerColliderGeometry) return;
+      const pieces = new Map();
+      const groundCache = new Map();
+      const ground = (tx, tz) => {
+        const k = tz * MAP_WIDTH + tx;
+        let g = groundCache.get(k);
+        if (g === undefined) {
+          g = getTileWeightsAndHeight(tx + 0.5, tz + 0.5, tiles).h;
+          groundCache.set(k, g);
+        }
+        return g;
+      };
+      const inMap = (tx, tz) => tx >= 0 && tz >= 0 && tx < MAP_WIDTH && tz < MAP_HEIGHT;
+      // Casa e armazém têm piso próprio (assoalho elevado): a faixa do corpo começa acima dele
+      const raisedBand = [HOUSE_FLOOR_Y + 0.08, HOUSE_FLOOR_Y + BODY_BAND[1]];
+      const raisedBandFn = (tx, tz) => (inMap(tx, tz) ? raisedBand : null);
+      const groundBandFn = (tx, tz) => {
+        if (!inMap(tx, tz)) return null;
+        const g = ground(tx, tz);
+        return [g + 0.05, g + BODY_BAND[1]];
+      };
+
+      for (const src of sources) {
+        sliceVertsIntoTiles(src.verts, src.ox || 0, 0, src.oz || 0, src.raised ? raisedBandFn : groundBandFn, pieces);
+      }
+
+      // Peças avulsas do mapa, montadas exatamente como no terreno
+      const props = new MeshBuilder();
+      const wellProto = buildIsolatedAssetBuilder('well');
+      for (let y = 0; y < MAP_HEIGHT; y++) {
+        for (let x = 0; x < MAP_WIDTH; x++) {
+          const t = tiles[y][x];
+          const cx = x + 0.5, cz = y + 0.5;
+          if (t === TILES.SHOP_COUNTER) appendShopCounter(props, cx, cz);
+          else if (t === TILES.SHIPPING_BIN) appendShippingBin(props, cx, cz);
+          else if (t === TILES.WELL) props.appendBuilder(wellProto, cx, 0, cz);
+          else if (t === TILES.LAMP) appendLampPost(props, cx, getTileWeightsAndHeight(cx, cz, tiles).h, cz);
+        }
+      }
+      sliceVertsIntoTiles(props.verts, 0, 0, 0, groundBandFn, pieces);
+
+      // Construções e cercas do pasto (Quaternius), na mesma posição em que são desenhadas
+      if (FARM_MODELS && FARM_MODELS.models) {
+        const farm = new MeshBuilder();
+        for (const b of WORLD.FARM_BUILDINGS || []) {
+          const baseY = Math.max(-0.02, getTileWeightsAndHeight(b.x, b.z, tiles).h) - 0.03;
+          appendFarmModelPart(farm, b.model, 'body', b.x, baseY, b.z, b.scale, b.rotY || 0, season);
+        }
+        for (const f of WORLD.FARM_FENCES || []) {
+          const baseY = Math.max(-0.02, getTileWeightsAndHeight(f.x, f.z, tiles).h) - 0.02;
+          appendFarmModelPart(farm, f.model, 'body', f.x, baseY, f.z, f.scale, f.rotY || 0, season);
+        }
+        sliceVertsIntoTiles(farm.verts, 0, 0, 0, groundBandFn, pieces);
+      }
+
+      const tileMap = new Map();
+      for (const [key, list] of pieces) {
+        const hulls = clusterPiecesToHulls(list);
+        if (hulls.length) tileMap.set(key, hulls.map((poly) => ({ poly })));
+      }
+      STATE.registerColliderGeometry({ tiles: tileMap });
+    }
+
     function buildWorldGeometry(tiles, season) {
       for (const c of worldChunks) {
         disposeMesh(c.staticMesh);
@@ -3118,12 +3356,14 @@
 
       // 2. Arquitetura Medieval Aconchegante (Casa da Fazenda com interior & Guilda/Armazém do Pedro)
       // Construídas no layout clássico e deslocadas para o centro do mundo aberto
+      const colliderSources = []; // malhas sólidas que viram hitbox (corte na altura do corpo)
       {
         const shopMb = new MeshBuilder(MAT.ROUGH_WOOD);
         const shopFol = new MeshBuilder(MAT.WAXY_FOLIAGE);
         buildMerchantGuildShop(shopMb, shopFol, season);
         const ci = chunkIndexOf(31.0 + VX, 6.0 + VY);
         mbs[ci].appendBuilder(shopMb, VX, 0, VY);
+        colliderSources.push({ verts: shopMb.verts, ox: VX, oz: VY, raised: true });
         fols[ci].appendBuilder(shopFol, VX, 0, VY);
 
         const hp = {
@@ -3135,6 +3375,7 @@
         buildEnterableFarmhouse(hp, season);
         const hci = chunkIndexOf(6.0 + VX, 4.0 + VY);
         mbs[hci].appendBuilder(hp.base, VX, 0, VY);
+        colliderSources.push({ verts: hp.base.verts, ox: VX, oz: VY, raised: true });
         fols[hci].appendBuilder(hp.fol, VX, 0, VY);
         const upperMb = new MeshBuilder();
         upperMb.appendBuilder(hp.upper, VX, 0, VY);
@@ -3177,6 +3418,8 @@
           appendFarmModelPart(mbs[chunkIndexOf(f.x, f.z)], f.model, 'body', f.x, baseY, f.z, f.scale, f.rotY || 0, season);
         }
       }
+
+      rebuildTileColliders(tiles, season, colliderSources);
 
       // Pontos de luz quente: alpendre da casa, lustre de dentro, porta do armazém (a lareira entra só acesa)
       worldLights = [
@@ -3353,15 +3596,7 @@
           } else if (t === TILES.WELL) {
             mb.appendBuilder(buildIsolatedAssetBuilder('well'), cx, 0, cz);
           } else if (t === TILES.LAMP) {
-            mb.setMat(MAT.ROUGH_STONE);
-            mb.addCone(cx, surfH, cz, 0.24, 0.18, 0.20, 8, [0.52, 0.51, 0.49]);
-            mb.setMat(MAT.CAST_IRON);
-            mb.addBox(cx, surfH + 0.68, cz, 0.10, 1.08, 0.10, [0.22, 0.24, 0.28]);
-            mb.addBox(cx + 0.10, surfH + 1.24, cz, 0.26, 0.06, 0.06, [0.22, 0.24, 0.28]);
-            mb.setMat(MAT.GLAZED_GLASS);
-            mb.addBox(cx + 0.18, surfH + 1.08, cz, 0.22, 0.26, 0.22, [1.0, 0.90, 0.52]);
-            mb.setMat(MAT.CAST_IRON);
-            mb.addCone(cx + 0.18, surfH + 1.21, cz, 0.20, 0.02, 0.16, 4, [0.20, 0.22, 0.26]);
+            appendLampPost(mb, cx, surfH, cz);
           }
         }
       }
@@ -3447,15 +3682,14 @@
       const wx = ox + 0.5;
       const wz = oy + 0.5;
       const surfH = getTileWeightsAndHeight(wx, wz, state.tiles).h;
-      const vHash = ((ox * 31) + (oy * 17)) >>> 0;
-      const rot = (vHash % 8) * 0.785;
+      const variant = WORLD.getObjectVariant(ox, oy);
+      const rot = variant.rot;
 
       if (obj.type === 'tree') {
-        const sc = 0.92 + (vHash % 5) * 0.06;
-        return [[protoBuilders[`tree_${vHash % 3}`], wx, surfH, wz, sc, rot]];
+        return [[protoBuilders[`tree_${variant.treeSpecies}`], wx, surfH, wz, variant.treeScale, rot]];
       }
       if (obj.type === 'rock') {
-        const parts = [[protoBuilders[`rock_${vHash % 3}`], wx, surfH, wz, obj.rich ? 1.12 : 1.0, rot]];
+        const parts = [[protoBuilders[`rock_${variant.rockShape}`], wx, surfH, wz, obj.rich ? 1.12 : 1.0, rot]];
         if (obj.rich) parts.push([protoBuilders.rock_vein, wx, surfH, wz, 1.0, 0]);
         return parts;
       }
@@ -3487,7 +3721,7 @@
       }
       for (const [fx, fy] of fenceTilesByChunk[ci] || []) {
         const c = WORLD.getFenceConnections(tiles, state.objects, fx, fy);
-        const shrub = (((fx * 73856093) ^ (fy * 19349663)) >>> 0) % 100 < 42;
+        const shrub = WORLD.fenceHasShrub(fx, fy);
         items.push([fx, fy, c, shrub]);
         sig += `${c.n ? 1 : 0}${c.s ? 1 : 0}${c.w ? 1 : 0}${c.e ? 1 : 0}`;
       }
@@ -3509,8 +3743,7 @@
           const ox = cx + dx, oy = cz + dz;
           const obj = state.objects[`${ox},${oy}`];
           if (!obj || obj.type !== 'tree') continue;
-          const vHash = ((ox * 31) + (oy * 17)) >>> 0;
-          const sc = 0.92 + (vHash % 5) * 0.06;  // mesma escala usada no lote de objetos
+          const sc = WORLD.getObjectVariant(ox, oy).treeScale;  // mesma escala usada no lote de objetos
           const radius = 1.18 * sc;              // raio da copa (inclui as ondulações dos tufos)
           const d = Math.hypot(eye[0] - (ox + 0.5), eye[2] - (oy + 0.5));
           // começa a dissolver quando a câmera encosta na copa; some de vez já dentro dela

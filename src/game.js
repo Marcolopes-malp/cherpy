@@ -2260,15 +2260,10 @@
     const waterDrag = swimming ? 0.58 : 1.0;
     const totalBoost = foodBoost * sprintBoost * waterDrag;
     const speed = 4.6 * totalBoost;
-    const nextX = state.player.x + wx * speed * dt;
-    const nextY = state.player.y + wy * speed * dt;
-
-    if (!collidesAt(nextX, state.player.y)) {
-      state.player.x = nextX;
-    }
-    if (!collidesAt(state.player.x, nextY)) {
-      state.player.y = nextY;
-    }
+    // Colisão no tamanho real (tronco, saia do pinheiro, pedra, poste...): desliza em volta em vez de travar
+    const moved = STATE.moveCircle(state, state.player.x, state.player.y, wx * speed * dt, wy * speed * dt, STATE.PLAYER_RADIUS, { npcs: true });
+    state.player.x = moved.x;
+    state.player.y = moved.y;
 
     runtime.walkPhase += dt * 21 * totalBoost;
     // Entrou ou saiu da água: respingo + som
@@ -2336,25 +2331,6 @@
         size: 0.045 + Math.random() * 0.03
       });
     }
-  }
-
-  function collidesAt(cx, cy) {
-    const r = 0.28;
-    const corners = [
-      [cx - r, cy - r * 0.5],
-      [cx + r, cy - r * 0.5],
-      [cx - r, cy + r],
-      [cx + r, cy + r]
-    ];
-    for (const [px, py] of corners) {
-      const tx = Math.round(px);
-      const ty = Math.round(py);
-      if (STATE.isTileBlockedForMovement(state, tx, ty)) return true;
-      for (const npcPos of Object.values(state.npcStates)) {
-        if (Math.hypot(px - npcPos.x, py - npcPos.y) < 0.48) return true;
-      }
-    }
-    return false;
   }
 
   function updateNpcs(dt) {

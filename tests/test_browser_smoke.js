@@ -609,4 +609,106 @@ simNow += 6;
 sandbox._rafCb(simNow);
 assert.ok(bootDrawCalls > drawsBefore, 'Frames within the FPS limit must render');
 
+// Hitbox dinâmica: o renderer cortou os modelos na altura do corpo e registrou as formas de colisão
+{
+  const S = sandbox.ValeDourado.STATE;
+  const W = sandbox.ValeDourado.WORLD;
+  const T = sandbox.ValeDourado.DATA.TILES;
+  const info = S.getColliderGeometryInfo();
+  for (const id of ['tree_0', 'tree_1', 'tree_2', 'rock_0', 'rock_1', 'rock_2', 'sprinkler', 'scarecrow']) {
+    assert.ok(info.extents[id], `Collider profile ${id} should come from the 3D model`);
+  }
+  // Tronco do carvalho ~0.3, pinheiro/bétula só o tronco (folhagem é macia), pedra ~0.3-0.45
+  assert.ok(info.extents.tree_0.maxR > 0.25 && info.extents.tree_0.maxR < 0.4, `Oak trunk profile ${info.extents.tree_0.maxR}`);
+  assert.ok(info.extents.tree_1.maxR < 0.3, `Pine profile must be the trunk, not the needles (${info.extents.tree_1.maxR})`);
+  assert.ok(info.extents.tree_2.maxR < 0.25, `Birch trunk profile ${info.extents.tree_2.maxR}`);
+  assert.ok(info.extents.rock_0.maxR > 0.25 && info.extents.rock_0.maxR < 0.5, `Rock profile ${info.extents.rock_0.maxR}`);
+  assert.ok(info.tileCount > 100, 'Walls, furniture, shop and farm buildings should have model-based colliders');
+
+  const hs = S.createNewGameState();
+  const R = S.PLAYER_RADIUS;
+  const bbox = (shapes) => {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const sh of shapes) {
+      const pts = sh.poly || (sh.r !== undefined ? [sh.x - sh.r, sh.y - sh.r, sh.x + sh.r, sh.y + sh.r] : [sh.x0, sh.y0, sh.x1, sh.y1]);
+      for (let i = 0; i < pts.length; i += 2) {
+        x0 = Math.min(x0, pts[i]); x1 = Math.max(x1, pts[i]);
+        y0 = Math.min(y0, pts[i + 1]); y1 = Math.max(y1, pts[i + 1]);
+      }
+    }
+    return { x0, y0, x1, y1, w: x1 - x0, h: y1 - y0 };
+  };
+  const findTiles = (t) => {
+    const out = [];
+    for (let y = 0; y < hs.tiles.length; y++) for (let x = 0; x < hs.tiles[0].length; x++) if (hs.tiles[y][x] === t) out.push({ x, y });
+    return out;
+  };
+
+  // Parede da casa vira faixa fina (não o tile inteiro). Medido nos trechos retos sem móvel encostado
+  // (móvel encostado na parede vira um bloco só com ela, o que está certo: ninguém passa entre os dois).
+  const walls = findTiles(T.HOUSE_WALL);
+  const furniture = sandbox.ValeDourado.DATA.FURNITURE_TILES;
+  const tileAt = (x, y) => (hs.tiles[y] ? hs.tiles[y][x] : undefined);
+  const isWallish = (t) => t === T.HOUSE_WALL || t === T.DOOR;
+  let straightRuns = 0;
+  for (const w of walls) {
+    const ns = isWallish(tileAt(w.x, w.y - 1)) && isWallish(tileAt(w.x, w.y + 1));
+    const we = isWallish(tileAt(w.x - 1, w.y)) && isWallish(tileAt(w.x + 1, w.y));
+    if (ns === we) continue; // canto ou ponta
+    const near = [[0, -1], [0, 1], [-1, 0], [1, 0]].some(([dx, dy]) => furniture.has(tileAt(w.x + dx, w.y + dy)));
+    if (near) continue;
+    for (const sh of S.getTileColliders(hs, w.x, w.y)) {
+      const b = bbox([sh]);
+      const across = ns ? b.w : b.h;
+      assert.ok(across < 0.62, `Wall ${w.x},${w.y} should be a thin wall, got ${across.toFixed(2)} thick`);
+    }
+    straightRuns++;
+  }
+  assert.ok(straightRuns >= 6, `Expected several straight wall runs, got ${straightRuns}`);
+
+  // Móveis do tamanho do móvel: fogão menor que o tile
+  const stove = findTiles(T.STOVE)[0];
+  const stoveBox = bbox(S.getTileColliders(hs, stove.x, stove.y));
+  assert.ok(stoveBox.w < 0.95 || stoveBox.h < 0.95, 'Stove collider should be the stove, not the whole tile');
+
+  // Porta continua passável (vão real da porta > corpo do jogador)
+  const door = findTiles(T.DOOR)[0];
+  const inside = S.moveCircle(hs, door.x, door.y + 1.2, 0, -2.4, R);
+  assert.ok(inside.y < door.y - 0.9, 'Player walks through the farmhouse door');
+  // E encosta na parede de dentro bem mais perto que antes (tile inteiro = 0.5 + raio)
+  const minWallY = Math.min(...walls.map((w) => w.y));
+  const wallN = walls.find((w) => w.y === minWallY && tileAt(w.x, w.y + 1) === T.HOUSE_FLOOR && tileAt(w.x, w.y + 2) === T.HOUSE_FLOOR);
+  assert.ok(wallN, 'Need a free stretch of the north wall');
+  const towardWall = S.moveCircle(hs, wallN.x, wallN.y + 2, 0, -2, R);
+  assert.ok(towardWall.y - wallN.y < 0.5 + R - 0.1, `Player gets close to the inner wall (${(towardWall.y - wallN.y).toFixed(2)})`);
+
+  // Balcão do armazém avança para a calçada: a colisão acompanha o modelo
+  const counter = findTiles(T.SHOP_COUNTER)[0];
+  const front = S.getTileColliders(hs, counter.x, counter.y + 1);
+  assert.ok(front.length > 0 && bbox(front).y0 < counter.y + 0.6, 'Shop counter overhang blocks the sidewalk tile in front of it');
+
+  // Ninguém entra no armazém nem nas construções fechadas vindo de fora, por nenhum lado
+  const shopTiles = [...findTiles(T.SHOP_ROOF), ...findTiles(T.SHOP_WALL), ...findTiles(T.SHOP_COUNTER)];
+  const sb = {
+    x0: Math.min(...shopTiles.map((p) => p.x)), x1: Math.max(...shopTiles.map((p) => p.x)),
+    y0: Math.min(...shopTiles.map((p) => p.y)), y1: Math.max(...shopTiles.map((p) => p.y))
+  };
+  const approachStaysOut = (box, label) => {
+    const cx = (box.x0 + box.x1) / 2, cy = (box.y0 + box.y1) / 2;
+    const starts = [[box.x0 - 1.6, cy], [box.x1 + 1.6, cy], [cx, box.y0 - 1.6], [cx, box.y1 + 1.8]];
+    for (const [sx, sy] of starts) {
+      if (S.isCircleBlocked(hs, sx, sy, R)) continue; // lado encostado em outra coisa
+      const end = S.moveCircle(hs, sx, sy, cx - sx, cy - sy, R);
+      // "Entrou" = passou mais de um tile para dentro (porta embutida na parede é só um vão raso)
+      const inside = end.x > box.x0 + 0.5 && end.x < box.x1 - 0.5 && end.y > box.y0 + 0.5 && end.y < box.y1 - 0.5;
+      assert.ok(!inside, `${label}: walking in from (${sx},${sy}) must stay outside, ended at ${end.x.toFixed(2)},${end.y.toFixed(2)}`);
+    }
+  };
+  approachStaysOut(sb, 'Shop');
+  for (const b of W.FARM_BUILDINGS) {
+    if (b.kind === 'open_barn' || b.kind === 'well' || b.kind === 'water_tower' || b.kind === 'windmill' || b.kind === 'coop') continue; // abertos/sobre pilares
+    approachStaysOut(b.footprint, b.id);
+  }
+}
+
 console.log(`Browser + 1st-Person Pointer Lock + PBR V2Fun 3D/360 + GLB test OK: ${Object.keys(ITEMS).length} itens, ${A3D.ASSET_SPECS.length} ativos GLB e ${drawCalls} draw calls!`);

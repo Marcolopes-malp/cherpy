@@ -891,6 +891,24 @@
     return !!(obj && obj.type === 'wood_fence');
   }
 
+  // Variação visual determinística dos objetos do mapa (espécie/escala/giro). Fonte única para o
+  // renderer 3D e para as colisões, que precisam do tamanho real de cada árvore e pedra.
+  function getObjectVariant(x, y) {
+    const hash = ((x * 31) + (y * 17)) >>> 0;
+    return {
+      hash,
+      rot: (hash % 8) * 0.785,
+      treeSpecies: hash % 3,            // 0 carvalho, 1 pinheiro, 2 bétula
+      treeScale: 0.92 + (hash % 5) * 0.06,
+      rockShape: hash % 3
+    };
+  }
+
+  // Cercas da borda: ~42% ganham um arbusto junto ao poste
+  function fenceHasShrub(x, y) {
+    return (((x * 73856093) ^ (y * 19349663)) >>> 0) % 100 < 42;
+  }
+
   function getFenceConnections(tiles, objects, x, y) {
     return {
       n: isFenceAt(tiles, objects, x, y - 1),
@@ -913,6 +931,8 @@
     isAdjacentToWater,
     isFenceAt,
     getFenceConnections,
+    getObjectVariant,
+    fenceHasShrub,
     getRiver,
     getWaterSdf,
     cliffDepthAt,
