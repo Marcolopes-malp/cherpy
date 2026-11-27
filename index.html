@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Vale Dourado — Jogo de Fazenda</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="game-shell">
+    <canvas id="gl-canvas" aria-hidden="true"></canvas>
+    <canvas id="game-canvas" aria-label="Mapa do jogo Vale Dourado"></canvas>
+
+    <!-- HUD Top Right: Dia, Estação, Hora, Clima e Ouro -->
+    <aside id="hud-top-right" class="wood-panel" aria-label="Informações do dia e ouro">
+      <div class="hud-season-row">
+        <span id="hud-weather-icon" title="Clima">☀️</span>
+        <div class="hud-date-block">
+          <div id="hud-season-day">Primavera, Dia 1</div>
+          <div id="hud-weekday">Seg • 06:00</div>
+        </div>
+      </div>
+      <div class="hud-gold-row">
+        <span class="coin-badge">O</span>
+        <span id="hud-gold">150g</span>
+      </div>
+      <div class="hud-quick-actions">
+        <button id="btn-bag" class="mini-btn" title="Mochila (I)">🎒</button>
+        <button id="btn-craft" class="mini-btn" title="Fabricação (C)">🔨</button>
+        <button id="btn-map-info" class="mini-btn" title="Diário e Relações (Tab)">📖</button>
+        <button id="btn-audio" class="mini-btn" title="Som Ligado/Desligado (M)">🔊</button>
+        <button id="btn-help" class="mini-btn" title="Controles e Ajuda (H)">❓</button>
+      </div>
+    </aside>
+
+    <!-- HUD Top Left: Localização atual + Quest/Dica rápida -->
+    <aside id="hud-top-left" class="wood-panel compact">
+      <div id="hud-location">Fazenda Sol Nascente</div>
+      <div id="hud-tip">Arraste ou use Q/R para girar 360° • V troca câmera • Clique/Espaço age</div>
+    </aside>
+
+    <!-- Barra de Câmera 360° -->
+    <div id="hud-camera-bar" class="wood-panel">
+      <button id="btn-cam-mode" class="cam-pill-btn" title="Alternar câmera 3D / 360° / 2D (V)">🎥 Órbita 360°</button>
+      <span id="hud-compass" class="compass-pill" title="Direção da Câmera 360°">N • 0°</span>
+      <button id="btn-cam-look" class="mini-btn" title="Olhar Livre 360° com Mouse (L)">🎯</button>
+      <button id="btn-cam-reset" class="mini-btn" title="Centralizar Câmera">🧭</button>
+      <button id="btn-studio" class="mini-btn" title="Estúdio 3D 360° & Método V2Fun (G)">🎲</button>
+    </div>
+
+    <!-- Barra de Energia (Direita inferior) -->
+    <aside id="hud-energy-wrap" class="wood-panel" aria-label="Energia">
+      <div class="energy-label">⚡</div>
+      <div class="energy-bar-track">
+        <div id="hud-energy-fill" class="energy-bar-fill"></div>
+      </div>
+      <div id="hud-energy-text">100/100</div>
+    </aside>
+
+    <!-- Barra de Inventário / Ferramentas (Hotbar inferior) -->
+    <nav id="hotbar" class="wood-panel" aria-label="Barra de ferramentas e inventário"></nav>
+
+    <!-- Tooltip do item selecionado -->
+    <div id="selected-item-banner" class="wood-panel hidden"></div>
+
+    <!-- Controles Touch opcionais (visíveis em telas pequenas) -->
+    <div id="touch-controls" aria-hidden="true">
+      <div class="touch-dpad">
+        <button data-dir="up" class="touch-btn">▲</button>
+        <div class="touch-dpad-mid">
+          <button data-dir="left" class="touch-btn">◀</button>
+          <button data-dir="down" class="touch-btn">▼</button>
+          <button data-dir="right" class="touch-btn">▶</button>
+        </div>
+      </div>
+      <div class="touch-actions">
+        <button id="touch-use" class="touch-btn action">Usar</button>
+        <button id="touch-interact" class="touch-btn interact">Interagir</button>
+      </div>
+    </div>
+
+    <!-- Caixa de Diálogo -->
+    <section id="dialogue-box" class="parchment-panel hidden" role="dialog" aria-modal="false">
+      <div id="dialogue-portrait"></div>
+      <div class="dialogue-body">
+        <div class="dialogue-header">
+          <span id="dialogue-speaker">Personagem</span>
+          <span id="dialogue-hearts" class="hearts"></span>
+        </div>
+        <p id="dialogue-text"></p>
+        <div id="dialogue-actions" class="dialogue-actions"></div>
+      </div>
+    </section>
+
+    <!-- Minigame de Pesca -->
+    <section id="fishing-modal" class="wood-panel hidden" aria-label="Minigame de pesca">
+      <div class="fishing-title">🎣 Puxe o Peixe!</div>
+      <div class="fishing-hint">Segure <b>Espaço</b> ou <b>Clique</b> para subir a barra verde</div>
+      <div class="fishing-arena">
+        <div class="fishing-water-col">
+          <div id="fishing-bar" class="fishing-bar"></div>
+          <div id="fishing-fish" class="fishing-fish">🐟</div>
+        </div>
+        <div class="fishing-progress-col">
+          <div id="fishing-progress-fill" class="fishing-progress-fill"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Modal Geral (Loja, Fabricação, Diário, Resumo do Dia, Ajuda) -->
+    <div id="modal-overlay" class="hidden" role="dialog" aria-modal="true">
+      <div id="modal-card" class="parchment-panel">
+        <header class="modal-header">
+          <h2 id="modal-title">Título</h2>
+          <button id="modal-close" class="close-btn" aria-label="Fechar">✕</button>
+        </header>
+        <div id="modal-content" class="modal-content"></div>
+        <footer id="modal-footer" class="modal-footer hidden"></footer>
+      </div>
+    </div>
+
+    <!-- Notificações / Toasts -->
+    <div id="toast-container" aria-live="polite"></div>
+  </div>
+
+  <script src="src/data.js"></script>
+  <script src="src/world.js"></script>
+  <script src="src/state.js"></script>
+  <script src="src/audio.js"></script>
+  <script src="src/sprites.js"></script>
+  <script src="src/assets3d.js"></script>
+  <script src="src/renderer3d.js"></script>
+  <script src="src/game.js"></script>
+</body>
+</html>

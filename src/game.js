@@ -1,0 +1,2658 @@
+(function (root) {
+  'use strict';
+
+  const { DATA, WORLD, STATE, AUDIO, SPRITES } = root.ValeDourado;
+  const {
+    TILE_SIZE,
+    RENDER_SCALE,
+    MAP_WIDTH,
+    MAP_HEIGHT,
+    DAYS_PER_SEASON,
+    HOTBAR_SIZE,
+    INVENTORY_SIZE,
+    TILES,
+    ITEMS,
+    CROPS,
+    CRAFTING_RECIPES,
+    SHOP_UPGRADES,
+    NPCS,
+    getShopSeedIdsForSeason
+  } = DATA;
+
+  const { tileKey, inBounds, getLocationName } = WORLD;
+
+  const canvas = document.getElementById('game-canvas');
+  const ctx = canvas.getContext('2d');
+  const glCanvas = document.getElementById('gl-canvas');
+  const renderer3d = (glCanvas && root.ValeDourado.RENDERER3D)
+    ? root.ValeDourado.RENDERER3D.createRenderer3D(glCanvas)
+    : null;
+
+  // Elementos da interface
+  const elLocation = document.getElementById('hud-location');
+  const elWeatherIcon = document.getElementById('hud-weather-icon');
+  const elSeasonDay = document.getElementById('hud-season-day');
+  const elWeekday = document.getElementById('hud-weekday');
+  const elGold = document.getElementById('hud-gold');
+  const elEnergyFill = document.getElementById('hud-energy-fill');
+  const elEnergyText = document.getElementById('hud-energy-text');
+  const elHotbar = document.getElementById('hotbar');
+  const elItemBanner = document.getElementById('selected-item-banner');
+  const elToastContainer = document.getElementById('toast-container');
+
+  const elDialogueBox = document.getElementById('dialogue-box');
+  const elDialoguePortrait = document.getElementById('dialogue-portrait');
+  const elDialogueSpeaker = document.getElementById('dialogue-speaker');
+  const elDialogueHearts = document.getElementById('dialogue-hearts');
+  const elDialogueText = document.getElementById('dialogue-text');
+  const elDialogueActions = document.getElementById('dialogue-actions');
+
+  const elFishingModal = document.getElementById('fishing-modal');
+  const elFishingBar = document.getElementById('fishing-bar');
+  const elFishingFish = document.getElementById('fishing-fish');
+  const elFishingProgress = document.getElementById('fishing-progress-fill');
+
+  const elModalOverlay = document.getElementById('modal-overlay');
+  const elModalTitle = document.getElementById('modal-title');
+  const elModalContent = document.getElementById('modal-content');
+  const elModalFooter = document.getElementById('modal-footer');
+  const btnModalClose = document.getElementById('modal-close');
+
+  const btnBag = document.getElementById('btn-bag');
+  const btnCraft = document.getElementById('btn-craft');
+  const btnMapInfo = document.getElementById('btn-map-info');
+  const btnAudio = document.getElementById('btn-audio');
+  const btnHelp = document.getElementById('btn-help');
+  const btnCamMode = document.getElementById('btn-cam-mode');
+  const elCompass = document.getElementById('hud-compass');
+  const btnCamLook = document.getElementById('btn-cam-look');
+  const btnCamReset = document.getElementById('btn-cam-reset');
+  const btnStudio = document.getElementById('btn-studio');
+
+  let state = loadOrInitState();
+
+  const runtime = {
+    animTick: 0,
+    timeAccumulator: 0,
+    stepDustTimer: 0,
+    dpr: 1,
+    viewW: 960,
+    viewH: 600,
+    keys: new Set(),
+    touchDir: { x: 0, y: 0 },
+    mouse: { screenX: 0, screenY: 0, active: false, tileX: 7, tileY: 8 },
+    camera: { x: 0, y: 0 },
+    cam: {
+      mode: renderer3d ? 'orbit' : '2d',
+      yaw: -0.28,
+      pitch: -0.46,
+      dist: 10.6,
+      smoothX: state.player.x,
+      smoothZ: state.player.y,
+      smoothYaw: -0.28,
+      smoothPitch: -0.46,
+      smoothDist: 10.6,
+      dragging: false,
+      dragMoved: false,
+      downX: 0,
+      downY: 0,
+      lastX: 0,
+      lastY: 0
+    },
+    targetTile3D: null,
+    walkPhase: 0,
+    swingTimer: 0,
+    swingTool: null,
+    particles: [],
+    particles3D: [],
+    floatingTexts: [],
+    ambientFlakes: [],
+    activeModal: null, // null | 'bag' | 'shop' | 'craft' | 'journal' | 'shipping' | 'sleep' | 'summary' | 'help'
+    shopTab: 'buy',
+    bagSelectedIdx: null,
+    activeNpcId: null,
+    fishing: null, // { phase: 'waiting'|'catching', waitMs, fishId, tileX, tileY, barY, barVel, barHeight, fishY, fishTarget, fishTimer, progress, holding }
+    passingOut: false,
+    npcTimers: { pedro: 2, marina: 3, luna: 1.5 }
+  };
+
+  function loadOrInitState() {
+    try {
+      const saved = localStorage.getItem(STATE.SAVE_KEY);
+      const parsed = STATE.deserializeState(saved);
+      if (parsed) return parsed;
+    } catch (_) {}
+    return STATE.createNewGameState();
+  }
+
+  function saveGame(silent = true) {
+    try {
+      localStorage.setItem(STATE.SAVE_KEY, STATE.serializeState(state));
+      if (!silent) showToast('Progresso salvo no navegador!');
+    } catch (_) {
+      if (!silent) showToast('Não foi possível salvar no armazenamento local.');
+    }
+  }
+
+  function showToast(msg) {
+    const div = document.createElement('div');
+    div.className = 'toast';
+    div.textContent = msg;
+    elToastContainer.appendChild(div);
+    setTimeout(() => {
+      div.remove();
+    }, 2600);
+  }
+
+  function hexColorToVec3(hex) {
+    if (!hex || hex[0] !== '#') return [1, 0.95, 0.75];
+    const h = hex.length === 4
+      ? `#${hex[1]}${hex[1]}${hex[2]}${hex[2]}${hex[3]}${hex[3]}`
+      : hex;
+    return [
+      parseInt(h.slice(1, 3), 16) / 255,
+      parseInt(h.slice(3, 5), 16) / 255,
+      parseInt(h.slice(5, 7), 16) / 255
+    ];
+  }
+
+  function spawnParticles(tx, ty, color, count = 7, spread = 36) {
+    const cx = tx * TILE_SIZE + TILE_SIZE / 2;
+    const cy = ty * TILE_SIZE + TILE_SIZE / 2;
+    const c3 = hexColorToVec3(color);
+    for (let i = 0; i < count; i++) {
+      const angle = Math.random() * Math.PI * 2;
+      const speed = 24 + Math.random() * spread;
+      runtime.particles.push({
+        x: cx + (Math.random() - 0.5) * 14,
+        y: cy + (Math.random() - 0.5) * 14,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed - 40,
+        life: 0.42 + Math.random() * 0.25,
+        maxLife: 0.67,
+        color,
+        size: 3 + Math.random() * 2.5
+      });
+      runtime.particles3D.push({
+        x: tx + 0.5 + (Math.random() - 0.5) * 0.3,
+        y: 0.25,
+        z: ty + 0.5 + (Math.random() - 0.5) * 0.3,
+        vx: Math.cos(angle) * 1.4,
+        vy: 1.5 + Math.random() * 1.5,
+        vz: Math.sin(angle) * 1.4,
+        life: 0.45 + Math.random() * 0.25,
+        maxLife: 0.7,
+        color: c3,
+        size: 0.05 + Math.random() * 0.03
+      });
+    }
+  }
+
+  function spawnFloatingText(tx, ty, text, color = '#fff6cf') {
+    runtime.floatingTexts.push({
+      tx,
+      ty,
+      rise3d: 0,
+      x: tx * TILE_SIZE + TILE_SIZE / 2,
+      y: ty * TILE_SIZE + 8,
+      text,
+      color,
+      life: 1.2
+    });
+  }
+
+  function resizeCanvas() {
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const cssW = Math.max(320, Math.floor(window.innerWidth));
+    const cssH = Math.max(240, Math.floor(window.innerHeight));
+    canvas.width = Math.floor(cssW * dpr);
+    canvas.height = Math.floor(cssH * dpr);
+    canvas.style.width = `${cssW}px`;
+    canvas.style.height = `${cssH}px`;
+    if (glCanvas) {
+      glCanvas.width = Math.floor(cssW * dpr);
+      glCanvas.height = Math.floor(cssH * dpr);
+      glCanvas.style.width = `${cssW}px`;
+      glCanvas.style.height = `${cssH}px`;
+    }
+    runtime.dpr = dpr;
+    runtime.viewW = cssW;
+    runtime.viewH = cssH;
+    ctx.imageSmoothingEnabled = true;
+  }
+
+  function isUiBlocked() {
+    return Boolean(runtime.activeModal || runtime.activeNpcId || runtime.fishing || runtime.passingOut);
+  }
+
+  // -------------------- HUD & UI RENDERING --------------------
+
+  function renderHud() {
+    const season = STATE.getSeasonName(state);
+    const weekday = STATE.getWeekdayName(state);
+    const timeStr = STATE.formatTime(state.timeMinutes);
+    const px = Math.round(state.player.x);
+    const py = Math.round(state.player.y);
+
+    elLocation.textContent = getLocationName(px, py);
+    elSeasonDay.textContent = `${season}, Dia ${state.dayOfSeason}`;
+    elWeekday.textContent = `${weekday} • ${timeStr}`;
+    elGold.textContent = `${state.gold}g`;
+
+    if (state.weather === 'rainy') {
+      elWeatherIcon.textContent = '🌧️';
+      elWeatherIcon.title = 'Dia Chuvoso (cultivos regados!)';
+    } else if (season === 'Inverno') {
+      elWeatherIcon.textContent = '❄️';
+      elWeatherIcon.title = 'Frio de Inverno';
+    } else {
+      elWeatherIcon.textContent = '☀️';
+      elWeatherIcon.title = 'Dia Ensolarado';
+    }
+
+    const ratio = Math.max(0, Math.min(1, state.energy / state.maxEnergy));
+    elEnergyFill.style.height = `${Math.round(ratio * 100)}%`;
+    elEnergyFill.style.background = ratio < 0.25
+      ? 'linear-gradient(180deg, #f26c4f 0%, #c93829 100%)'
+      : ratio < 0.55
+        ? 'linear-gradient(180deg, #f5d242 0%, #c9921c 100%)'
+        : 'linear-gradient(180deg, #98ee4c 0%, #44a82a 100%)';
+    elEnergyText.textContent = `${Math.round(state.energy)}/${state.maxEnergy}`;
+
+    btnAudio.textContent = AUDIO.muted ? '🔇' : '🔊';
+    updateCameraHud();
+  }
+
+  function updateCameraHud() {
+    if (btnCamMode) {
+      const labels = {
+        orbit: '🎥 Órbita 360°',
+        first: '👁️ 1ª Pessoa 360°',
+        '2d': '🗺️ Mapa 2D'
+      };
+      btnCamMode.textContent = labels[runtime.cam.mode] || '🎥 Órbita 360°';
+    }
+    if (elCompass) {
+      if (runtime.cam.mode === '2d') {
+        elCompass.textContent = 'N • 2D';
+      } else {
+        const deg = Math.round((((runtime.cam.yaw * 180) / Math.PI) % 360 + 360) % 360);
+        const dirs = ['N', 'NE', 'L', 'SE', 'S', 'SO', 'O', 'NO'];
+        const label = dirs[Math.round(deg / 45) % 8];
+        elCompass.textContent = `${label} • ${deg}°`;
+      }
+    }
+    if (glCanvas) {
+      glCanvas.style.display = runtime.cam.mode === '2d' ? 'none' : 'block';
+    }
+  }
+
+  function cycleCameraMode() {
+    if (!renderer3d) {
+      showToast('WebGL 3D não disponível neste navegador.');
+      return;
+    }
+    const order = ['orbit', 'first', '2d'];
+    const idx = order.indexOf(runtime.cam.mode);
+    runtime.cam.mode = order[(idx + 1) % order.length];
+    if (runtime.cam.mode === 'first') {
+      runtime.cam.pitch = 0.0;
+      runtime.cam.smoothPitch = 0.0;
+    } else if (runtime.cam.mode === 'orbit') {
+      runtime.cam.pitch = -0.46;
+      runtime.cam.smoothPitch = -0.46;
+    } else if (document.pointerLockElement === canvas && document.exitPointerLock) {
+      document.exitPointerLock();
+    }
+    updateCameraHud();
+    const names = { orbit: '3D Órbita 360°', first: '1ª Pessoa 360°', '2d': 'Visão 2D Clássica' };
+    showToast(`Câmera: ${names[runtime.cam.mode]}`);
+  }
+
+  function resetCamera360() {
+    runtime.cam.yaw = -0.28;
+    runtime.cam.pitch = runtime.cam.mode === 'first' ? 0 : -0.46;
+    runtime.cam.dist = 10.6;
+    updateCameraHud();
+  }
+
+  function togglePointerLook() {
+    if (!renderer3d || runtime.cam.mode === '2d') {
+      showToast('Ative o modo 3D (V) para usar o olhar livre 360°!');
+      return;
+    }
+    if (document.pointerLockElement === canvas && document.exitPointerLock) {
+      document.exitPointerLock();
+    } else if (canvas.requestPointerLock) {
+      canvas.requestPointerLock();
+      showToast('Olhar livre 360° ativado! Mova o mouse (Esc para soltar).');
+    }
+  }
+
+  function renderHotbar() {
+    elHotbar.innerHTML = '';
+    for (let i = 0; i < HOTBAR_SIZE; i++) {
+      const slot = state.inventory[i];
+      const div = document.createElement('button');
+      div.type = 'button';
+      div.className = `hotbar-slot${state.selectedSlot === i ? ' active' : ''}`;
+      const keyLabel = i < 9 ? String(i + 1) : i === 9 ? '0' : i === 10 ? '-' : '=';
+
+      const keySpan = document.createElement('span');
+      keySpan.className = 'slot-key';
+      keySpan.textContent = keyLabel;
+      div.appendChild(keySpan);
+
+      if (slot) {
+        const iconWrap = document.createElement('div');
+        SPRITES.renderItemToElement(slot.id, iconWrap, 34);
+        div.appendChild(iconWrap);
+
+        if (slot.quality > 0) {
+          const q = document.createElement('span');
+          q.className = 'slot-quality';
+          q.textContent = '★';
+          div.appendChild(q);
+        }
+
+        if (slot.id === 'watering_can') {
+          const maxW = slot.maxWater || 20;
+          const curW = typeof slot.water === 'number' ? slot.water : maxW;
+          const track = document.createElement('div');
+          track.className = 'slot-water-bar';
+          const fill = document.createElement('div');
+          fill.className = 'slot-water-fill';
+          fill.style.width = `${Math.round((curW / maxW) * 100)}%`;
+          track.appendChild(fill);
+          div.appendChild(track);
+        } else if (slot.qty > 1) {
+          const qtySpan = document.createElement('span');
+          qtySpan.className = 'slot-qty';
+          qtySpan.textContent = String(slot.qty);
+          div.appendChild(qtySpan);
+        }
+      }
+
+      div.addEventListener('click', () => {
+        AUDIO.playClick();
+        selectSlot(i);
+      });
+
+      elHotbar.appendChild(div);
+    }
+
+    const activeSlot = state.inventory[state.selectedSlot];
+    if (activeSlot && ITEMS[activeSlot.id]) {
+      const def = ITEMS[activeSlot.id];
+      let extra = '';
+      if (activeSlot.id === 'watering_can') {
+        extra = ` (${activeSlot.water ?? 20}/${activeSlot.maxWater ?? 20} água)`;
+      } else if (def.sellPrice && def.category !== 'tool') {
+        const val = Math.round(def.sellPrice * (activeSlot.quality > 0 ? 1.5 : 1));
+        extra = ` • Vende por ${val}g`;
+      }
+      elItemBanner.textContent = `${def.name}${activeSlot.quality > 0 ? ' ★' : ''}${extra}`;
+      elItemBanner.classList.remove('hidden');
+    } else {
+      elItemBanner.classList.add('hidden');
+    }
+  }
+
+  function selectSlot(idx) {
+    if (idx < 0 || idx >= HOTBAR_SIZE) return;
+    state.selectedSlot = idx;
+    renderHotbar();
+  }
+
+  // -------------------- MODAIS --------------------
+
+  function releasePointerLock() {
+    if (typeof document !== 'undefined' && document.pointerLockElement === canvas && document.exitPointerLock) {
+      document.exitPointerLock();
+    }
+  }
+
+  function openModal(type, title) {
+    releasePointerLock();
+    runtime.activeModal = type;
+    elModalTitle.textContent = title;
+    elModalContent.innerHTML = '';
+    elModalFooter.innerHTML = '';
+    elModalFooter.classList.add('hidden');
+    elModalOverlay.classList.remove('hidden');
+  }
+
+  function closeModal() {
+    runtime.activeModal = null;
+    runtime.bagSelectedIdx = null;
+    runtime.studioState = null;
+    elModalOverlay.classList.add('hidden');
+  }
+
+  function openBagModal() {
+    openModal('bag', 'Mochila e Inventário');
+    const info = document.createElement('p');
+    info.style.margin = '0';
+    info.style.fontSize = '13px';
+    info.textContent = 'Clique em dois espaços para trocar itens entre a mochila e a barra inferior (1–12).';
+    elModalContent.appendChild(info);
+
+    const grid = document.createElement('div');
+    grid.style.display = 'grid';
+    grid.style.gridTemplateColumns = 'repeat(6, 56px)';
+    grid.style.gap = '8px';
+    grid.style.justifyContent = 'center';
+
+    for (let i = 0; i < INVENTORY_SIZE; i++) {
+      const slot = state.inventory[i];
+      const cell = document.createElement('button');
+      cell.type = 'button';
+      cell.className = `hotbar-slot${runtime.bagSelectedIdx === i ? ' active' : ''}`;
+      cell.style.width = '56px';
+      cell.style.height = '56px';
+      if (i < HOTBAR_SIZE) {
+        const num = document.createElement('span');
+        num.className = 'slot-key';
+        num.textContent = String(i + 1);
+        cell.appendChild(num);
+      }
+      if (slot) {
+        const iconWrap = document.createElement('div');
+        SPRITES.renderItemToElement(slot.id, iconWrap, 36);
+        cell.appendChild(iconWrap);
+        if (slot.qty > 1) {
+          const qtySpan = document.createElement('span');
+          qtySpan.className = 'slot-qty';
+          qtySpan.textContent = String(slot.qty);
+          cell.appendChild(qtySpan);
+        }
+        cell.title = `${ITEMS[slot.id].name} — ${ITEMS[slot.id].description}`;
+      }
+      cell.addEventListener('click', () => {
+        AUDIO.playClick();
+        if (runtime.bagSelectedIdx === null) {
+          runtime.bagSelectedIdx = i;
+          openBagModal();
+        } else {
+          STATE.swapSlots(state, runtime.bagSelectedIdx, i);
+          runtime.bagSelectedIdx = null;
+          renderHotbar();
+          openBagModal();
+        }
+      });
+      grid.appendChild(cell);
+    }
+
+    elModalContent.appendChild(grid);
+
+    if (runtime.bagSelectedIdx !== null && state.inventory[runtime.bagSelectedIdx]) {
+      const selSlot = state.inventory[runtime.bagSelectedIdx];
+      const def = ITEMS[selSlot.id];
+      const desc = document.createElement('div');
+      desc.className = 'shop-row';
+      desc.innerHTML = `<div><div class="shop-name">${def.name}</div><div class="shop-desc">${def.description}</div></div>`;
+      if (def.energyRestore) {
+        const eatBtn = document.createElement('button');
+        eatBtn.className = 'game-btn green';
+        eatBtn.textContent = `Comer (+${def.energyRestore} ⚡)`;
+        eatBtn.addEventListener('click', () => {
+          const prev = state.selectedSlot;
+          state.selectedSlot = runtime.bagSelectedIdx;
+          const res = STATE.eatSelectedItem(state);
+          state.selectedSlot = prev;
+          if (res.ok) {
+            AUDIO.playEat();
+            if (res.speedBoostMs) state.player.speedBoostUntil = performance.now() + res.speedBoostMs;
+            showToast(`Energia +${res.energyGain}!`);
+            runtime.bagSelectedIdx = null;
+            renderHotbar();
+            renderHud();
+            openBagModal();
+          } else if (res.message) {
+            showToast(res.message);
+          }
+        });
+        desc.appendChild(eatBtn);
+      }
+      elModalContent.appendChild(desc);
+    }
+  }
+
+  function openShopModal(tab = runtime.shopTab || 'buy') {
+    runtime.shopTab = tab;
+    const season = STATE.getSeasonName(state);
+    openModal('shop', `Armazém do Pedro — ${season}`);
+
+    const tabs = document.createElement('div');
+    tabs.className = 'shop-tabs';
+    [
+      ['buy', 'Comprar'],
+      ['upgrades', 'Melhorias'],
+      ['sell', 'Vender']
+    ].forEach(([id, label]) => {
+      const b = document.createElement('button');
+      b.className = `game-btn${tab === id ? '' : ' secondary'}`;
+      b.textContent = label;
+      b.addEventListener('click', () => {
+        AUDIO.playClick();
+        openShopModal(id);
+      });
+      tabs.appendChild(b);
+    });
+    elModalContent.appendChild(tabs);
+
+    const list = document.createElement('div');
+    list.className = 'shop-list';
+
+    if (tab === 'buy') {
+      const seedIds = getShopSeedIdsForSeason(season);
+      const shopItems = [...seedIds, 'sprinkler', 'coffee'];
+      for (const itemId of shopItems) {
+        const def = ITEMS[itemId];
+        const row = document.createElement('div');
+        row.className = 'shop-row';
+
+        const info = document.createElement('div');
+        info.className = 'shop-row-info';
+        const iconBox = document.createElement('div');
+        iconBox.className = 'shop-icon-box';
+        SPRITES.renderItemToElement(itemId, iconBox, 30);
+        info.appendChild(iconBox);
+
+        const textWrap = document.createElement('div');
+        textWrap.innerHTML = `<div class="shop-name">${def.name}</div><div class="shop-desc">${def.description}</div>`;
+        info.appendChild(textWrap);
+        row.appendChild(info);
+
+        const btnGroup = document.createElement('div');
+        btnGroup.style.display = 'flex';
+        btnGroup.style.gap = '4px';
+
+        const btn1 = document.createElement('button');
+        btn1.className = 'game-btn green';
+        btn1.textContent = `${def.buyPrice}g`;
+        btn1.disabled = state.gold < def.buyPrice;
+        btn1.addEventListener('click', () => {
+          const res = STATE.buyItem(state, itemId, 1);
+          if (res.ok) {
+            AUDIO.playCoin();
+            renderHud();
+            renderHotbar();
+            openShopModal('buy');
+          } else {
+            showToast(res.message);
+          }
+        });
+        btnGroup.appendChild(btn1);
+
+        if (def.category === 'seed') {
+          const btn5 = document.createElement('button');
+          btn5.className = 'game-btn';
+          btn5.textContent = '5x';
+          btn5.disabled = state.gold < def.buyPrice * 5;
+          btn5.title = `Comprar 5 por ${def.buyPrice * 5}g`;
+          btn5.addEventListener('click', () => {
+            const res = STATE.buyItem(state, itemId, 5);
+            if (res.ok) {
+              AUDIO.playCoin();
+              renderHud();
+              renderHotbar();
+              openShopModal('buy');
+            } else {
+              showToast(res.message);
+            }
+          });
+          btnGroup.appendChild(btn5);
+        }
+
+        row.appendChild(btnGroup);
+        list.appendChild(row);
+      }
+    } else if (tab === 'upgrades') {
+      for (const upg of SHOP_UPGRADES) {
+        const check = STATE.canPurchaseUpgrade(state, upg.id);
+        const row = document.createElement('div');
+        row.className = 'shop-row';
+
+        const reqParts = [`${upg.costGold}g`];
+        for (const r of upg.costItems) {
+          reqParts.push(`${r.qty}x ${ITEMS[r.id].name} (você tem ${STATE.getItemCount(state, r.id)})`);
+        }
+
+        const textWrap = document.createElement('div');
+        textWrap.innerHTML = `<div class="shop-name">${upg.name}</div><div class="shop-desc">${upg.description}<br><b>Custo:</b> ${reqParts.join(' + ')}</div>`;
+        row.appendChild(textWrap);
+
+        const btn = document.createElement('button');
+        btn.className = 'game-btn green';
+        if (check.reason === 'already_owned' || check.reason === 'max_reached') {
+          btn.textContent = 'Adquirido';
+          btn.disabled = true;
+        } else {
+          btn.textContent = 'Melhorar';
+          btn.disabled = !check.ok;
+          btn.addEventListener('click', () => {
+            const res = STATE.purchaseUpgrade(state, upg.id);
+            if (res.ok) {
+              AUDIO.playFishCatch();
+              showToast(`${upg.name} adquirido!`);
+              renderHud();
+              renderHotbar();
+              openShopModal('upgrades');
+            }
+          });
+        }
+        row.appendChild(btn);
+        list.appendChild(row);
+      }
+    } else if (tab === 'sell') {
+      let hasSellable = false;
+      for (let i = 0; i < state.inventory.length; i++) {
+        const slot = state.inventory[i];
+        if (!slot) continue;
+        const def = ITEMS[slot.id];
+        if (!def || !def.sellPrice || def.category === 'tool') continue;
+        hasSellable = true;
+
+        const unitPrice = Math.round(def.sellPrice * (slot.quality > 0 ? 1.5 : 1));
+        const row = document.createElement('div');
+        row.className = 'shop-row';
+
+        const info = document.createElement('div');
+        info.className = 'shop-row-info';
+        const iconBox = document.createElement('div');
+        iconBox.className = 'shop-icon-box';
+        SPRITES.renderItemToElement(slot.id, iconBox, 30);
+        info.appendChild(iconBox);
+        const textWrap = document.createElement('div');
+        textWrap.innerHTML = `<div class="shop-name">${def.name}${slot.quality > 0 ? ' ★' : ''} (x${slot.qty})</div><div class="shop-desc">${unitPrice}g cada</div>`;
+        info.appendChild(textWrap);
+        row.appendChild(info);
+
+        const btnAll = document.createElement('button');
+        btnAll.className = 'game-btn';
+        btnAll.textContent = `Vender (${unitPrice * slot.qty}g)`;
+        btnAll.addEventListener('click', () => {
+          const res = STATE.sellSlotDirect(state, i, slot.qty);
+          if (res.ok) {
+            AUDIO.playCoin();
+            renderHud();
+            renderHotbar();
+            openShopModal('sell');
+          }
+        });
+        row.appendChild(btnAll);
+        list.appendChild(row);
+      }
+      if (!hasSellable) {
+        const empty = document.createElement('p');
+        empty.textContent = 'Você não tem colheitas, peixes ou recursos vendáveis no inventário.';
+        elModalContent.appendChild(empty);
+      }
+    }
+
+    elModalContent.appendChild(list);
+  }
+
+  function openCraftModal() {
+    openModal('craft', 'Mesa de Fabricação');
+    const list = document.createElement('div');
+    list.className = 'shop-list';
+
+    for (const recipe of CRAFTING_RECIPES) {
+      const outDef = ITEMS[recipe.outputId];
+      const canCraft = recipe.ingredients.every((ing) => STATE.getItemCount(state, ing.id) >= ing.qty);
+
+      const row = document.createElement('div');
+      row.className = 'shop-row';
+
+      const info = document.createElement('div');
+      info.className = 'shop-row-info';
+      const iconBox = document.createElement('div');
+      iconBox.className = 'shop-icon-box';
+      SPRITES.renderItemToElement(recipe.outputId, iconBox, 30);
+      info.appendChild(iconBox);
+
+      const ingStr = recipe.ingredients
+        .map((ing) => `${ITEMS[ing.id].name}: ${STATE.getItemCount(state, ing.id)}/${ing.qty}`)
+        .join(' • ');
+      const textWrap = document.createElement('div');
+      textWrap.innerHTML = `<div class="shop-name">${outDef.name} (x${recipe.outputQty})</div><div class="shop-desc">${outDef.description}<br><b>Materiais:</b> ${ingStr}</div>`;
+      info.appendChild(textWrap);
+      row.appendChild(info);
+
+      const btn = document.createElement('button');
+      btn.className = 'game-btn green';
+      btn.textContent = 'Fabricar';
+      btn.disabled = !canCraft;
+      btn.addEventListener('click', () => {
+        const res = STATE.craftRecipe(state, recipe.id);
+        if (res.ok) {
+          AUDIO.playHarvest();
+          showToast(`Fabricado: ${res.qty}x ${outDef.name}!`);
+          renderHotbar();
+          openCraftModal();
+        } else {
+          showToast(res.message);
+        }
+      });
+      row.appendChild(btn);
+      list.appendChild(row);
+    }
+
+    elModalContent.appendChild(list);
+  }
+
+  function openShippingModal() {
+    openModal('shipping', 'Caixa de Entregas (Venda Noturna)');
+    const intro = document.createElement('p');
+    intro.style.margin = '0';
+    intro.style.fontSize = '13px';
+    intro.textContent = 'Itens colocados aqui são vendidos automaticamente ao dormir e rendem ouro na manhã seguinte.';
+    elModalContent.appendChild(intro);
+
+    if (state.shippingBin.length > 0) {
+      let total = 0;
+      const box = document.createElement('div');
+      box.className = 'help-card';
+      const lines = state.shippingBin.map((e) => {
+        const sub = e.qty * e.unitPrice;
+        total += sub;
+        return `${e.qty}x ${ITEMS[e.id].name}${e.quality > 0 ? ' ★' : ''} (${sub}g)`;
+      });
+      box.innerHTML = `<h3>Na caixa hoje (${total}g previstos):</h3>${lines.join(' • ')}`;
+      elModalContent.appendChild(box);
+    }
+
+    const list = document.createElement('div');
+    list.className = 'shop-list';
+    for (let i = 0; i < state.inventory.length; i++) {
+      const slot = state.inventory[i];
+      if (!slot) continue;
+      const def = ITEMS[slot.id];
+      if (!def || !def.sellPrice || def.category === 'tool') continue;
+      const unitPrice = Math.round(def.sellPrice * (slot.quality > 0 ? 1.5 : 1));
+
+      const row = document.createElement('div');
+      row.className = 'shop-row';
+      const info = document.createElement('div');
+      info.className = 'shop-row-info';
+      const iconBox = document.createElement('div');
+      iconBox.className = 'shop-icon-box';
+      SPRITES.renderItemToElement(slot.id, iconBox, 28);
+      info.appendChild(iconBox);
+      const textWrap = document.createElement('div');
+      textWrap.innerHTML = `<div class="shop-name">${def.name}${slot.quality > 0 ? ' ★' : ''} (x${slot.qty})</div><div class="shop-desc">${unitPrice * slot.qty}g ao amanhecer</div>`;
+      info.appendChild(textWrap);
+      row.appendChild(info);
+
+      const btn = document.createElement('button');
+      btn.className = 'game-btn';
+      btn.textContent = 'Enviar';
+      btn.addEventListener('click', () => {
+        const res = STATE.shipSlot(state, i);
+        if (res.ok) {
+          AUDIO.playCoin();
+          renderHotbar();
+          openShippingModal();
+        }
+      });
+      row.appendChild(btn);
+      list.appendChild(row);
+    }
+    elModalContent.appendChild(list);
+  }
+
+  function openJournalModal() {
+    openModal('journal', 'Diário do Fazendeiro');
+    const season = STATE.getSeasonName(state);
+
+    const statsCard = document.createElement('div');
+    statsCard.className = 'help-card';
+    statsCard.innerHTML = `
+      <h3>Resumo da Fazenda</h3>
+      <b>Ano ${state.year} — ${season}, Dia ${state.dayOfSeason} de ${DAYS_PER_SEASON}</b><br>
+      Dias jogados: <b>${state.stats.daysPlayed}</b> • Colheitas: <b>${state.stats.cropsHarvested}</b> • Peixes pescados: <b>${state.stats.fishCaught}</b><br>
+      Ouro acumulado na vida: <b>${state.totalGoldEarned}g</b>
+    `;
+    elModalContent.appendChild(statsCard);
+
+    const npcTitle = document.createElement('h3');
+    npcTitle.style.margin = '4px 0 0';
+    npcTitle.textContent = 'Moradores do Vale';
+    elModalContent.appendChild(npcTitle);
+
+    const npcList = document.createElement('div');
+    npcList.className = 'shop-list';
+    for (const npc of Object.values(NPCS)) {
+      const rel = state.relationships[npc.id] || { points: 0 };
+      const hearts = Math.floor(rel.points / 100);
+      const heartStr = '❤️'.repeat(hearts) + '🤍'.repeat(5 - hearts);
+      const loved = npc.lovedGifts.map((id) => ITEMS[id].name).join(', ');
+
+      const row = document.createElement('div');
+      row.className = 'shop-row';
+      row.innerHTML = `<div><div class="shop-name">${npc.name} — ${npc.role}</div><div class="shop-desc">${heartStr}<br>Adora: ${loved}</div></div>`;
+      npcList.appendChild(row);
+    }
+    elModalContent.appendChild(npcList);
+
+    elModalFooter.classList.remove('hidden');
+    const saveBtn = document.createElement('button');
+    saveBtn.className = 'game-btn green';
+    saveBtn.textContent = '💾 Salvar Agora';
+    saveBtn.addEventListener('click', () => {
+      saveGame(false);
+    });
+
+    const resetBtn = document.createElement('button');
+    resetBtn.className = 'game-btn danger';
+    resetBtn.textContent = 'Reiniciar Fazenda';
+    resetBtn.addEventListener('click', () => {
+      if (resetBtn.dataset.confirm !== '1') {
+        resetBtn.dataset.confirm = '1';
+        resetBtn.textContent = 'Confirmar Novo Jogo?';
+        return;
+      }
+      state = STATE.createNewGameState();
+      saveGame(true);
+      closeModal();
+      renderHud();
+      renderHotbar();
+      showToast('Nova jornada iniciada em Vale Dourado!');
+    });
+
+    elModalFooter.appendChild(saveBtn);
+    elModalFooter.appendChild(resetBtn);
+  }
+
+  function openStudioModal(initialId = 'farmer') {
+    const ASSETS3D = root.ValeDourado.ASSETS3D;
+    const R3D = root.ValeDourado.RENDERER3D;
+    if (!ASSETS3D || !R3D) return;
+
+    openModal('studio', '🎲 Estúdio 3D 360° — Metodologia V2Fun');
+    const specs = ASSETS3D.ASSET_SPECS;
+    let currentSpec = specs.find((s) => s.id === initialId) || specs[0];
+    const editableBlocks = { ...currentSpec.blocks };
+
+    const topRow = document.createElement('div');
+    topRow.style.display = 'flex';
+    topRow.style.gap = '8px';
+    topRow.style.alignItems = 'center';
+
+    const assetSel = document.createElement('select');
+    assetSel.className = 'studio-select';
+    for (const sp of specs) {
+      const opt = document.createElement('option');
+      opt.value = sp.id;
+      opt.textContent = `[${sp.category}] ${sp.name}`;
+      if (sp.id === currentSpec.id) opt.selected = true;
+      assetSel.appendChild(opt);
+    }
+    assetSel.addEventListener('change', () => openStudioModal(assetSel.value));
+    topRow.appendChild(assetSel);
+    elModalContent.appendChild(topRow);
+
+    const layout = document.createElement('div');
+    layout.className = 'studio-layout';
+
+    // Coluna esquerda: Mesa Giratória 360° Isolada + Iteração Controlada de 1 Variável
+    const vpBox = document.createElement('div');
+    vpBox.className = 'studio-viewport-box';
+    const stCanvas = document.createElement('canvas');
+    stCanvas.width = 480;
+    stCanvas.height = 400;
+    stCanvas.className = 'studio-canvas';
+    vpBox.appendChild(stCanvas);
+
+    const ctrls = document.createElement('div');
+    ctrls.className = 'studio-controls';
+    ctrls.innerHTML = `
+      <div><b>Inspeção 360° Isolada</b> (arraste para girar • scroll zoom)</div>
+      <label>Teste Controlado PBR (1 variável por vez):
+        <select id="studio-mat-override" class="studio-select" style="margin-top:3px;">
+          <option value="default">PBR Original do Ativo</option>
+          <option value="matte">Cerâmica / Plástico Fosco (Rough 0.86)</option>
+          <option value="steel">Aço Escovado Metálico (Metal 0.88)</option>
+          <option value="copper">Cobre Polido (Metal 0.90 / Rough 0.22)</option>
+        </select>
+      </label>
+      <label style="display:flex;align-items:center;gap:6px;">
+        Luz Solar 360°: <input id="studio-sun-slider" type="range" min="0" max="628" value="85" style="flex:1;" />
+      </label>
+    `;
+    vpBox.appendChild(ctrls);
+    layout.appendChild(vpBox);
+
+    // Coluna direita: Fórmula de 5 Blocos V2Fun
+    const specCol = document.createElement('div');
+    specCol.className = 'studio-spec-list';
+    const blockLabels = [
+      ['subject', '1. Objeto Único Isolado (Primary Subject)'],
+      ['geometry', '2. Geometria Definidora & Silhueta / A-Pose'],
+      ['proportions', '3. Vocabulário de Proporções & Escala'],
+      ['materials', '4. Materiais PBR & Acabamento de Superfície'],
+      ['style', '5. Direção de Estilo & Exclusões']
+    ];
+    for (const [key, title] of blockLabels) {
+      const row = document.createElement('div');
+      row.className = 'studio-block-row';
+      const lbl = document.createElement('label');
+      lbl.textContent = title;
+      const inp = document.createElement('input');
+      inp.type = 'text';
+      inp.value = editableBlocks[key];
+      inp.addEventListener('input', () => { editableBlocks[key] = inp.value; });
+      row.appendChild(lbl);
+      row.appendChild(inp);
+      specCol.appendChild(row);
+    }
+    layout.appendChild(specCol);
+    elModalContent.appendChild(layout);
+
+    const turntable = R3D.createStudioTurntableRenderer ? R3D.createStudioTurntableRenderer(stCanvas) : null;
+    runtime.studioState = {
+      turntable,
+      assetId: currentSpec.id,
+      yaw: 0.45,
+      pitch: -0.32,
+      dist: 2.8,
+      autoSpin: true,
+      sunAzimuth: 0.85,
+      matOverride: null
+    };
+
+    // Eventos de rotação 360° na mesa giratória
+    let dragging = false, lx = 0, ly = 0;
+    stCanvas.addEventListener('mousedown', (e) => {
+      dragging = true; lx = e.clientX; ly = e.clientY;
+      if (runtime.studioState) runtime.studioState.autoSpin = false;
+    });
+    window.addEventListener('mousemove', (e) => {
+      if (!dragging || !runtime.studioState) return;
+      runtime.studioState.yaw += (e.clientX - lx) * 0.012;
+      runtime.studioState.pitch = Math.max(-1.1, Math.min(0.4, runtime.studioState.pitch - (e.clientY - ly) * 0.01));
+      lx = e.clientX; ly = e.clientY;
+    });
+    window.addEventListener('mouseup', () => { dragging = false; });
+    stCanvas.addEventListener('wheel', (e) => {
+      if (!runtime.studioState) return;
+      e.preventDefault();
+      runtime.studioState.dist = Math.max(1.5, Math.min(5.5, runtime.studioState.dist + (e.deltaY > 0 ? 0.25 : -0.25)));
+    }, { passive: false });
+
+    const matSel = ctrls.querySelector('#studio-mat-override');
+    const sunSl = ctrls.querySelector('#studio-sun-slider');
+    if (matSel) {
+      matSel.addEventListener('change', () => {
+        if (!runtime.studioState) return;
+        const map = {
+          default: null,
+          matte: { roughness: 0.86, metallic: 0.0 },
+          steel: { roughness: 0.26, metallic: 0.88 },
+          copper: { roughness: 0.22, metallic: 0.90 }
+        };
+        runtime.studioState.matOverride = map[matSel.value] || null;
+      });
+    }
+    if (sunSl) {
+      sunSl.addEventListener('input', () => {
+        if (runtime.studioState) runtime.studioState.sunAzimuth = Number(sunSl.value) / 100;
+      });
+    }
+
+    elModalFooter.classList.remove('hidden');
+    const copyBtn = document.createElement('button');
+    copyBtn.className = 'game-btn secondary';
+    copyBtn.textContent = '📋 Copiar Prompt 5 Blocos';
+    copyBtn.addEventListener('click', () => {
+      const txt = ASSETS3D.composeV2FunPrompt({ blocks: editableBlocks });
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(txt).then(() => showToast('Prompt estruturado V2Fun copiado!'));
+      } else {
+        showToast(txt);
+      }
+    });
+
+    const glbBtn = document.createElement('button');
+    glbBtn.className = 'game-btn green';
+    glbBtn.textContent = '⬇️ Exportar Modelo .GLB';
+    glbBtn.addEventListener('click', () => {
+      const verts = R3D.getIsolatedAssetVerts(currentSpec.id);
+      const glbBuf = ASSETS3D.exportMeshToGLB(
+        verts,
+        currentSpec.id,
+        runtime.studioState ? runtime.studioState.matOverride : null
+      );
+      if (!glbBuf) return;
+      const blob = new Blob([glbBuf], { type: 'model/gltf-binary' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${currentSpec.id}.glb`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+      AUDIO.playHarvest();
+      showToast(`Arquivo ${currentSpec.id}.glb exportado com materiais PBR!`);
+    });
+
+    elModalFooter.appendChild(copyBtn);
+    elModalFooter.appendChild(glbBtn);
+  }
+
+  function openHelpModal() {
+    openModal('help', 'Guia Rápido de Vale Dourado');
+    elModalContent.innerHTML = `
+      <div class="help-grid">
+        <div class="help-card">
+          <h3>Controles 3D & 360°</h3>
+          <kbd>W A S D</kbd> ou <kbd>Setas</kbd>: Mover (relativo à câmera)<br>
+          <kbd>Arrastar Mouse</kbd> ou <kbd>Q</kbd>/<kbd>R</kbd>: Girar câmera <b>360°</b><br>
+          <kbd>V</kbd>: Alternar <b>Órbita 360°</b> / <b>1ª Pessoa 360°</b> / <b>2D</b><br>
+          <kbd>L</kbd> ou 🎯: Travar mouse para olhar livre 360°<br>
+          <kbd>G</kbd> ou 🎲: <b>Estúdio 3D 360° (Método V2Fun & Exportar GLB)</b><br>
+          <kbd>Scroll</kbd>: Zoom 3D • <kbd>Espaço</kbd> / <kbd>Clique</kbd>: Agir • <kbd>E</kbd>: Interagir<br>
+          <kbd>1</kbd>–<kbd>9</kbd>, <kbd>0</kbd>: Slot • <kbd>I</kbd>: Mochila • <kbd>C</kbd>: Fabricar • <kbd>Tab</kbd>: Diário
+        </div>
+        <div class="help-card">
+          <h3>Como Começar</h3>
+          1. Use a <b>Enxada (1)</b> na terra marrom da fazenda.<br>
+          2. Selecione as <b>Sementes (7)</b> e plante na terra arada.<br>
+          3. Regue todos os dias com o <b>Regador (2)</b> (encha no poço ou lagoa).<br>
+          4. Colha quando brilhar e coloque na <b>Caixa de Entregas</b> ao lado da casa!<br>
+          5. Entre na <b>porta da casa</b> para dormir e avançar o dia.
+        </div>
+        <div class="help-card">
+          <h3>Dicas do Vale</h3>
+          • Atravesse a ponte a leste para visitar o <b>Armazém do Pedro</b>.<br>
+          • Pesque no rio com a <b>Vara de Pesca (6)</b> para ganhar ouro extra.<br>
+          • Cada estação dura <b>10 dias</b> — fique atento às sementes da estação!<br>
+          • <b>Aspersores</b> regam automaticamente os 4 lados toda manhã.
+        </div>
+      </div>
+    `;
+  }
+
+  function openSleepPrompt() {
+    openModal('sleep', 'Casa da Fazenda');
+    const binCount = state.shippingBin.reduce((acc, e) => acc + e.qty, 0);
+    const p = document.createElement('p');
+    p.style.margin = '0';
+    p.innerHTML = `Deseja encerrar o dia e dormir até as <b>06:00</b> de amanhã?<br><br>Seu progresso será salvo automaticamente.${binCount > 0 ? `<br>Itens na Caixa de Entregas para vender esta noite: <b>${binCount}</b>.` : ''}`;
+    elModalContent.appendChild(p);
+
+    elModalFooter.classList.remove('hidden');
+    const cancelBtn = document.createElement('button');
+    cancelBtn.className = 'game-btn secondary';
+    cancelBtn.textContent = 'Continuar Acordado';
+    cancelBtn.addEventListener('click', closeModal);
+
+    const sleepBtn = document.createElement('button');
+    sleepBtn.className = 'game-btn green';
+    sleepBtn.textContent = 'Dormir e Avançar Dia';
+    sleepBtn.addEventListener('click', () => {
+      performNewDay(false);
+    });
+
+    elModalFooter.appendChild(cancelBtn);
+    elModalFooter.appendChild(sleepBtn);
+  }
+
+  function performNewDay(passedOut) {
+    const summary = STATE.advanceToNextDay(state, { passedOut });
+    saveGame(true);
+    AUDIO.playMorning();
+    renderHud();
+    renderHotbar();
+    openDaySummaryModal(summary);
+  }
+
+  function openDaySummaryModal(summary) {
+    openModal('summary', `Amanheceu! ${summary.season}, Dia ${summary.dayOfSeason}`);
+    const notices = [];
+    if (summary.passedOut) {
+      notices.push('Você ficou acordado até tarde demais e desmaiou! Acordou com energia reduzida.');
+    }
+    if (summary.seasonChanged) {
+      notices.push(`Nova estação chegou: Bem-vindo ao ${summary.season}!`);
+    }
+    if (summary.weather === 'rainy') {
+      notices.push('🌧️ Hoje está chovendo! Todas as suas plantações já foram regadas.');
+    }
+    if (summary.cropsWithered > 0) {
+      notices.push(`${summary.cropsWithered} planta(s) da estação anterior secaram.`);
+    }
+
+    if (notices.length > 0) {
+      const card = document.createElement('div');
+      card.className = 'help-card';
+      card.innerHTML = notices.join('<br>');
+      elModalContent.appendChild(card);
+    }
+
+    if (summary.itemsSold.length > 0) {
+      const table = document.createElement('table');
+      table.className = 'summary-table';
+      table.innerHTML = '<thead><tr><th>Item Vendido</th><th>Qtd</th><th>Ouro</th></tr></thead>';
+      const tbody = document.createElement('tbody');
+      for (const row of summary.itemsSold) {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `<td>${ITEMS[row.id].name}${row.quality > 0 ? ' ★' : ''}</td><td>${row.qty}</td><td>+${row.gold}g</td>`;
+        tbody.appendChild(tr);
+      }
+      const totalTr = document.createElement('tr');
+      totalTr.innerHTML = `<td colspan="2"><b>Total Recebido</b></td><td><b>+${summary.shippingTotal}g</b></td>`;
+      tbody.appendChild(totalTr);
+      table.appendChild(tbody);
+      elModalContent.appendChild(table);
+    } else {
+      const p = document.createElement('p');
+      p.textContent = 'Nenhum item foi enviado na Caixa de Entregas ontem. Bom trabalho hoje!';
+      elModalContent.appendChild(p);
+    }
+
+    elModalFooter.classList.remove('hidden');
+    const okBtn = document.createElement('button');
+    okBtn.className = 'game-btn green';
+    okBtn.textContent = 'Começar o Dia!';
+    okBtn.addEventListener('click', closeModal);
+    elModalFooter.appendChild(okBtn);
+  }
+
+  // -------------------- DIÁLOGO COM NPC --------------------
+
+  function openNpcDialogue(npcId) {
+    const res = STATE.talkToNpc(state, npcId);
+    if (!res) return;
+    releasePointerLock();
+    runtime.activeNpcId = npcId;
+    const { npc, line, hearts } = res;
+
+    SPRITES.renderNpcPortrait(npc, elDialoguePortrait);
+    elDialogueSpeaker.textContent = `${npc.name} (${npc.role})`;
+    elDialogueHearts.textContent = '❤️'.repeat(hearts) + '🤍'.repeat(5 - hearts);
+    elDialogueText.textContent = line;
+    elDialogueActions.innerHTML = '';
+
+    if (npc.id === 'pedro') {
+      const shopBtn = document.createElement('button');
+      shopBtn.className = 'game-btn green';
+      shopBtn.textContent = 'Abrir Loja';
+      shopBtn.addEventListener('click', () => {
+        closeDialogue();
+        openShopModal('buy');
+      });
+      elDialogueActions.appendChild(shopBtn);
+    }
+
+    const activeSlot = state.inventory[state.selectedSlot];
+    if (activeSlot && ITEMS[activeSlot.id] && ITEMS[activeSlot.id].category !== 'tool') {
+      const giftBtn = document.createElement('button');
+      giftBtn.className = 'game-btn';
+      giftBtn.textContent = `Presentear ${ITEMS[activeSlot.id].name}`;
+      giftBtn.addEventListener('click', () => {
+        const gRes = STATE.giveGiftToNpc(state, npcId, state.selectedSlot);
+        if (!gRes.ok) {
+          showToast(gRes.message);
+          return;
+        }
+        AUDIO.playHarvest();
+        renderHotbar();
+        elDialogueHearts.textContent = '❤️'.repeat(gRes.hearts) + '🤍'.repeat(5 - gRes.hearts);
+        if (gRes.reaction === 'love') {
+          elDialogueText.textContent = 'Nossa! Isso é exatamente o que eu mais adoro! Muito obrigado!';
+        } else if (gRes.reaction === 'like') {
+          elDialogueText.textContent = 'Que gentileza sua, eu gosto muito disso!';
+        } else {
+          elDialogueText.textContent = 'Obrigado pelo presente!';
+        }
+        giftBtn.remove();
+      });
+      elDialogueActions.appendChild(giftBtn);
+    }
+
+    const closeBtn = document.createElement('button');
+    closeBtn.className = 'game-btn secondary';
+    closeBtn.textContent = 'Até logo';
+    closeBtn.addEventListener('click', closeDialogue);
+    elDialogueActions.appendChild(closeBtn);
+
+    elDialogueBox.classList.remove('hidden');
+  }
+
+  function closeDialogue() {
+    runtime.activeNpcId = null;
+    elDialogueBox.classList.add('hidden');
+  }
+
+  // -------------------- MINIGAME DE PESCA --------------------
+
+  function startFishing(fishId, tx, ty) {
+    AUDIO.playFishCast();
+    runtime.fishing = {
+      phase: 'waiting',
+      waitMs: 1000 + Math.random() * 1200,
+      fishId,
+      tileX: tx,
+      tileY: ty,
+      barY: 0.65,
+      barVel: 0,
+      barHeight: 0.28,
+      fishY: 0.5,
+      fishTarget: 0.35,
+      fishTimer: 0.5,
+      progress: 0.32,
+      holding: false
+    };
+    showToast('Aguardando fisgada...');
+  }
+
+  function updateFishing(dt) {
+    const f = runtime.fishing;
+    if (!f) return;
+
+    if (f.phase === 'waiting') {
+      f.waitMs -= dt * 1000;
+      if (f.waitMs <= 0) {
+        f.phase = 'catching';
+        AUDIO.playFishBite();
+        spawnFloatingText(Math.round(state.player.x), Math.round(state.player.y) - 1, 'Fisgou!', '#ffe047');
+        elFishingModal.classList.remove('hidden');
+      }
+      return;
+    }
+
+    // Física da barra verde (0 = topo, 1 = fundo)
+    const accel = f.holding ? -2.4 : 2.1;
+    f.barVel += accel * dt;
+    f.barVel *= 0.94;
+    f.barY += f.barVel * dt;
+
+    const maxBarY = 1 - f.barHeight;
+    if (f.barY < 0) {
+      f.barY = 0;
+      f.barVel = Math.max(0, f.barVel * -0.3);
+    } else if (f.barY > maxBarY) {
+      f.barY = maxBarY;
+      f.barVel = Math.min(0, f.barVel * -0.45);
+    }
+
+    // Movimento do peixe
+    const diff = ITEMS[f.fishId].difficulty || 0.35;
+    f.fishTimer -= dt;
+    if (f.fishTimer <= 0) {
+      f.fishTimer = 0.45 + (1 - diff) * 0.8;
+      f.fishTarget = 0.08 + Math.random() * 0.84;
+    }
+    const fishSpeed = 0.5 + diff * 1.1;
+    f.fishY += (f.fishTarget - f.fishY) * Math.min(1, dt * fishSpeed * 2.5);
+
+    const inside = f.fishY >= f.barY - 0.03 && f.fishY <= f.barY + f.barHeight + 0.03;
+    f.progress += (inside ? 0.34 : -0.22) * dt;
+
+    // Atualiza DOM do minigame
+    elFishingBar.style.top = `${Math.round(f.barY * 100)}%`;
+    elFishingBar.style.height = `${Math.round(f.barHeight * 100)}%`;
+    elFishingFish.style.top = `${Math.round(f.fishY * 100)}%`;
+    elFishingProgress.style.height = `${Math.max(0, Math.min(100, Math.round(f.progress * 100)))}%`;
+
+    if (f.progress >= 1) {
+      const caughtId = f.fishId;
+      endFishing();
+      if (STATE.addItem(state, caughtId, 1, 0)) {
+        state.stats.fishCaught += 1;
+        AUDIO.playFishCatch();
+        spawnFloatingText(Math.round(state.player.x), Math.round(state.player.y) - 1, `+1 ${ITEMS[caughtId].name}!`, '#7bf263');
+        showToast(`Você pescou: ${ITEMS[caughtId].name}!`);
+        renderHotbar();
+      } else {
+        showToast('Mochila cheia! O peixe escapou.');
+      }
+    } else if (f.progress <= 0) {
+      endFishing();
+      showToast('O peixe escapou da linha!');
+    }
+  }
+
+  function endFishing() {
+    runtime.fishing = null;
+    elFishingModal.classList.add('hidden');
+  }
+
+  // -------------------- AÇÕES E INTERAÇÕES --------------------
+
+  function getFacingTile() {
+    const px = Math.round(state.player.x);
+    const py = Math.round(state.player.y);
+    const deltas = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] };
+    const [dx, dy] = deltas[state.player.dir] || [0, 1];
+    return { x: px + dx, y: py + dy };
+  }
+
+  function faceTowards(tx, ty) {
+    const dx = tx - Math.round(state.player.x);
+    const dy = ty - Math.round(state.player.y);
+    if (Math.abs(dx) > Math.abs(dy)) {
+      state.player.dir = dx > 0 ? 'right' : 'left';
+    } else if (dy !== 0) {
+      state.player.dir = dy > 0 ? 'down' : 'up';
+    }
+  }
+
+  function isWithinReach(tx, ty, maxDist = 1.9) {
+    const dx = tx - state.player.x;
+    const dy = ty - state.player.y;
+    return Math.hypot(dx, dy) <= maxDist;
+  }
+
+  function findNpcNearTile(tx, ty) {
+    for (const [id, npcPos] of Object.entries(state.npcStates)) {
+      if (Math.hypot(npcPos.x - tx, npcPos.y - ty) <= 0.85) {
+        return id;
+      }
+    }
+    return null;
+  }
+
+  function tryInteractAt(tx, ty) {
+    if (!inBounds(tx, ty)) return false;
+
+    // 1. NPC próximo
+    const npcId = findNpcNearTile(tx, ty);
+    if (npcId && isWithinReach(state.npcStates[npcId].x, state.npcStates[npcId].y, 2.2)) {
+      faceTowards(tx, ty);
+      openNpcDialogue(npcId);
+      return true;
+    }
+
+    const tile = state.tiles[ty][tx];
+
+    // 2. Porta da casa -> Dormir
+    if (tile === TILES.DOOR && isWithinReach(tx, ty, 2.0)) {
+      openSleepPrompt();
+      return true;
+    }
+
+    // 3. Balcão da loja -> Armazém
+    if (tile === TILES.SHOP_COUNTER && isWithinReach(tx, ty, 2.1)) {
+      openShopModal('buy');
+      return true;
+    }
+
+    // 4. Caixa de Entregas
+    if (tile === TILES.SHIPPING_BIN && isWithinReach(tx, ty, 2.0)) {
+      const slot = state.inventory[state.selectedSlot];
+      const def = slot ? ITEMS[slot.id] : null;
+      if (def && def.sellPrice && def.category !== 'tool') {
+        const res = STATE.shipSlot(state, state.selectedSlot);
+        if (res.ok) {
+          AUDIO.playCoin();
+          spawnFloatingText(tx, ty, `+${res.total}g (noite)`, '#ffd85c');
+          showToast(`Enviado ${res.qty}x ${ITEMS[res.itemId].name} para venda noturna!`);
+          renderHotbar();
+          return true;
+        }
+      }
+      openShippingModal();
+      return true;
+    }
+
+    // 5. Coleta selvagem
+    const obj = state.objects[tileKey(tx, ty)];
+    if (obj && obj.type === 'forage' && isWithinReach(tx, ty, 2.0)) {
+      const res = STATE.collectForageAt(state, tx, ty);
+      if (res && res.ok) {
+        AUDIO.playHarvest();
+        spawnParticles(tx, ty, '#ffe47a', 6);
+        spawnFloatingText(tx, ty, `+1 ${ITEMS[res.itemId].name}`, '#d9ff8f');
+        renderHotbar();
+        return true;
+      }
+    }
+
+    // 6. Colheita madura
+    const plot = state.tilled[tileKey(tx, ty)];
+    if (plot && plot.crop && plot.crop.ready && isWithinReach(tx, ty, 2.0)) {
+      const res = STATE.harvestCropAt(state, tx, ty);
+      if (res && res.ok) {
+        AUDIO.playHarvest();
+        spawnParticles(tx, ty, CROPS[res.itemId].color, 8);
+        spawnFloatingText(tx, ty, `+${res.qty} ${ITEMS[res.itemId].name}${res.quality > 0 ? ' ★' : ''}`, '#b4ff7a');
+        renderHotbar();
+        return true;
+      } else if (res && res.reason === 'inventory_full') {
+        showToast('Mochila cheia!');
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  function triggerUseAction(tx, ty, allowEatFallback = true) {
+    if (isUiBlocked()) return;
+    if (!inBounds(tx, ty)) return;
+
+    faceTowards(tx, ty);
+    const slot = state.inventory[state.selectedSlot];
+    const def = slot ? ITEMS[slot.id] : null;
+
+    if (def && def.category === 'tool') {
+      runtime.swingTimer = 0.18;
+      runtime.swingTool = def.toolType;
+    }
+
+    const res = STATE.useSelectedItemAt(state, tx, ty);
+    if (!res.ok) {
+      if (allowEatFallback && def && def.energyRestore && def.category !== 'tool') {
+        const eatRes = STATE.eatSelectedItem(state);
+        if (eatRes.ok) {
+          AUDIO.playEat();
+          if (eatRes.speedBoostMs) state.player.speedBoostUntil = performance.now() + eatRes.speedBoostMs;
+          spawnFloatingText(Math.round(state.player.x), Math.round(state.player.y) - 1, `+${eatRes.energyGain} ⚡`, '#98ee4c');
+          renderHud();
+          renderHotbar();
+          return;
+        } else if (eatRes.message) {
+          showToast(eatRes.message);
+          return;
+        }
+      }
+      if (res.message) showToast(res.message);
+      return;
+    }
+
+    if (res.action === 'till') {
+      AUDIO.playTill();
+      for (const pos of res.positions) spawnParticles(pos.x, pos.y, '#8c572b', 5);
+    } else if (res.action === 'water') {
+      AUDIO.playWater();
+      spawnParticles(tx, ty, '#4ec1ff', 7);
+    } else if (res.action === 'refill') {
+      AUDIO.playWater();
+      spawnParticles(tx, ty, '#7cd8ff', 8);
+      spawnFloatingText(tx, ty, 'Regador cheio!', '#8ae0ff');
+    } else if (res.action === 'plant') {
+      AUDIO.playPlant();
+      spawnParticles(tx, ty, '#e8d08e', 4);
+    } else if (res.action === 'cut_weed') {
+      AUDIO.playTill();
+      spawnParticles(tx, ty, '#5eb848', 6);
+      if (res.drops.includes('mixed_seed')) {
+        spawnFloatingText(tx, ty, '+1 Semente Mista!', '#fff078');
+      }
+    } else if (res.action === 'chop_hit' || res.action === 'chop_down') {
+      AUDIO.playChop();
+      spawnParticles(tx, ty, res.action === 'chop_down' ? '#5cb043' : '#9c6231', 7);
+      if (res.action === 'chop_down') {
+        spawnFloatingText(tx, ty, `+${res.qty} Madeira`, '#f0c584');
+      }
+    } else if (res.action === 'mine_hit' || res.action === 'mine_break') {
+      AUDIO.playMine();
+      spawnParticles(tx, ty, '#aeb7c2', 6);
+      if (res.action === 'mine_break') {
+        const extra = res.bonus.length > 0 ? ` + ${ITEMS[res.bonus[0]].name}` : '';
+        spawnFloatingText(tx, ty, `+${res.stoneQty} Pedra${extra}`, '#d7e1eb');
+      }
+    } else if (res.action === 'place' || res.action === 'pickup_placeable') {
+      AUDIO.playTill();
+    } else if (res.action === 'eat') {
+      AUDIO.playEat();
+      if (res.speedBoostMs) state.player.speedBoostUntil = performance.now() + res.speedBoostMs;
+      spawnFloatingText(Math.round(state.player.x), Math.round(state.player.y) - 1, `+${res.energyGain} ⚡`, '#98ee4c');
+    } else if (res.action === 'start_fishing') {
+      startFishing(res.fishId, tx, ty);
+    } else if (res.itemId) {
+      // Colheita via foice
+      AUDIO.playHarvest();
+      spawnParticles(tx, ty, '#9ff26b', 7);
+      spawnFloatingText(tx, ty, `+${res.qty} ${ITEMS[res.itemId].name}`, '#b4ff7a');
+    }
+
+    renderHud();
+    renderHotbar();
+  }
+
+  function triggerInteractKey() {
+    if (isUiBlocked()) return;
+    const facing = getFacingTile();
+    if (tryInteractAt(facing.x, facing.y)) return;
+    // Também verifica se há algo ao redor (ex: NPC ou porta logo ao lado)
+    const px = Math.round(state.player.x);
+    const py = Math.round(state.player.y);
+    for (const [dx, dy] of [[0, 0], [0, -1], [0, 1], [-1, 0], [1, 0]]) {
+      if (tryInteractAt(px + dx, py + dy)) return;
+    }
+  }
+
+  // -------------------- ATUALIZAÇÃO PRINCIPAL --------------------
+
+  function movePlayer(dt) {
+    let mx = runtime.touchDir.x;
+    let my = runtime.touchDir.y;
+
+    if (runtime.keys.has('KeyW') || runtime.keys.has('ArrowUp')) my -= 1;
+    if (runtime.keys.has('KeyS') || runtime.keys.has('ArrowDown')) my += 1;
+    if (runtime.keys.has('KeyA') || runtime.keys.has('ArrowLeft')) mx -= 1;
+    if (runtime.keys.has('KeyD') || runtime.keys.has('ArrowRight')) mx += 1;
+
+    if (mx === 0 && my === 0) {
+      runtime.walkPhase = 0;
+      return;
+    }
+
+    const len = Math.hypot(mx, my);
+    mx /= len;
+    my /= len;
+
+    // Em 3D (Órbita ou 1ª Pessoa), move na direção em que a câmera 360° está olhando
+    let wx = mx;
+    let wy = my;
+    if (runtime.cam.mode !== '2d') {
+      const yaw = runtime.cam.yaw;
+      const fwdX = Math.sin(yaw);
+      const fwdY = -Math.cos(yaw);
+      const rightX = Math.cos(yaw);
+      const rightY = Math.sin(yaw);
+      wx = rightX * mx + fwdX * (-my);
+      wy = rightY * mx + fwdY * (-my);
+    }
+
+    if (Math.abs(wx) > Math.abs(wy)) {
+      state.player.dir = wx > 0 ? 'right' : 'left';
+    } else {
+      state.player.dir = wy > 0 ? 'down' : 'up';
+    }
+
+    const boost = performance.now() < (state.player.speedBoostUntil || 0) ? 1.35 : 1.0;
+    const speed = 4.5 * boost; // tiles por segundo
+    const nextX = state.player.x + wx * speed * dt;
+    const nextY = state.player.y + wy * speed * dt;
+
+    if (!collidesAt(nextX, state.player.y)) {
+      state.player.x = nextX;
+    }
+    if (!collidesAt(state.player.x, nextY)) {
+      state.player.y = nextY;
+    }
+
+    runtime.walkPhase += dt * 22 * boost;
+    runtime.stepDustTimer -= dt;
+    if (runtime.stepDustTimer <= 0) {
+      runtime.stepDustTimer = 0.2 / boost;
+      const underX = Math.round(state.player.x);
+      const underY = Math.round(state.player.y);
+      if (inBounds(underX, underY)) {
+        const tUnder = state.tiles[underY][underX];
+        const col = tUnder === TILES.DIRT || tUnder === TILES.PATH
+          ? 'rgba(195, 165, 122, 0.42)'
+          : 'rgba(130, 185, 95, 0.35)';
+        runtime.particles.push({
+          x: (state.player.x + 0.5) * TILE_SIZE + (Math.random() - 0.5) * 10,
+          y: (state.player.y + 0.88) * TILE_SIZE,
+          vx: -wx * 14 + (Math.random() - 0.5) * 8,
+          vy: -10 - Math.random() * 8,
+          life: 0.32,
+          maxLife: 0.32,
+          color: col,
+          size: 2.5 + Math.random() * 1.5
+        });
+      }
+    }
+  }
+
+  function collidesAt(cx, cy) {
+    const r = 0.28;
+    const corners = [
+      [cx - r, cy - r * 0.5],
+      [cx + r, cy - r * 0.5],
+      [cx - r, cy + r],
+      [cx + r, cy + r]
+    ];
+    for (const [px, py] of corners) {
+      const tx = Math.round(px);
+      const ty = Math.round(py);
+      if (STATE.isTileBlockedForMovement(state, tx, ty)) return true;
+      for (const npcPos of Object.values(state.npcStates)) {
+        if (Math.hypot(px - npcPos.x, py - npcPos.y) < 0.48) return true;
+      }
+    }
+    return false;
+  }
+
+  function updateNpcs(dt) {
+    for (const [id, npc] of Object.entries(NPCS)) {
+      runtime.npcTimers[id] -= dt;
+      if (runtime.npcTimers[id] <= 0) {
+        runtime.npcTimers[id] = 2.5 + Math.random() * 3.5;
+        const pos = state.npcStates[id];
+        if (!pos) continue;
+        const dirs = [
+          ['up', 0, -1], ['down', 0, 1], ['left', -1, 0], ['right', 1, 0], ['down', 0, 0]
+        ];
+        const [dir, dx, dy] = dirs[Math.floor(Math.random() * dirs.length)];
+        pos.dir = dir;
+        const nx = pos.x + dx;
+        const ny = pos.y + dy;
+        const distHome = Math.hypot(nx - npc.homeX, ny - npc.homeY);
+        if (distHome <= 2.2 && !STATE.isTileBlockedForMovement(state, nx, ny) && !STATE.isTileOccupiedByEntity(state, nx, ny)) {
+          pos.x = nx;
+          pos.y = ny;
+        }
+      }
+    }
+  }
+
+  function updateAmbientEffects(dt) {
+    // Fumaça da chaminé da casa (2D e 3D)
+    if (Math.random() < dt * 2.2) {
+      runtime.particles.push({
+        x: 8.35 * TILE_SIZE,
+        y: 4.15 * TILE_SIZE,
+        vx: 10 + Math.random() * 10,
+        vy: -30 - Math.random() * 14,
+        life: 1.6,
+        maxLife: 1.6,
+        color: 'rgba(240, 240, 240, 0.58)',
+        size: 6
+      });
+      runtime.particles3D.push({
+        x: 8.65 + (Math.random() - 0.5) * 0.14,
+        y: 3.72,
+        z: 4.65 + (Math.random() - 0.5) * 0.14,
+        vx: 0.24 + Math.random() * 0.18,
+        vy: 0.78 + Math.random() * 0.32,
+        vz: (Math.random() - 0.5) * 0.18,
+        life: 1.9,
+        maxLife: 1.9,
+        color: [0.95, 0.94, 0.92],
+        size: 0.12
+      });
+    }
+
+    // Partículas atmosféricas 3D ao redor do jogador (pétalas, pólen dourado, folhas de outono, neve ou vagalumes)
+    if (runtime.cam.mode !== '2d' && state.weather !== 'rainy' && runtime.particles3D.length < 110 && Math.random() < dt * 8.5) {
+      const season = STATE.getSeasonName(state);
+      const isNight = state.timeMinutes >= 1120;
+      const rx = state.player.x + (Math.random() - 0.5) * 19;
+      const rz = state.player.y + (Math.random() - 0.5) * 19;
+
+      if (isNight && season !== 'Inverno') {
+        runtime.particles3D.push({
+          x: rx,
+          y: 0.35 + Math.random() * 1.3,
+          z: rz,
+          vx: (Math.random() - 0.5) * 0.45,
+          vy: (Math.random() - 0.5) * 0.25,
+          vz: (Math.random() - 0.5) * 0.45,
+          life: 2.4,
+          maxLife: 2.4,
+          color: [0.84, 1.0, 0.42],
+          size: 0.055,
+          flutter: 1.2
+        });
+      } else if (season === 'Verão') {
+        runtime.particles3D.push({
+          x: rx,
+          y: 0.55 + Math.random() * 2.4,
+          z: rz,
+          vx: 0.18 + (Math.random() - 0.5) * 0.25,
+          vy: 0.08 + (Math.random() - 0.5) * 0.18,
+          vz: (Math.random() - 0.5) * 0.25,
+          life: 2.8,
+          maxLife: 2.8,
+          color: [1.0, 0.92, 0.62],
+          size: 0.04,
+          flutter: 0.8
+        });
+      } else {
+        const pCol = season === 'Primavera'
+          ? (Math.random() < 0.65 ? [1.0, 0.76, 0.88] : [1.0, 0.95, 0.75])
+          : season === 'Outono'
+            ? (Math.random() < 0.5 ? [0.94, 0.48, 0.18] : [0.95, 0.74, 0.22])
+            : [0.96, 0.98, 1.0];
+        runtime.particles3D.push({
+          x: rx,
+          y: 3.3 + Math.random() * 2.4,
+          z: rz,
+          vx: 0.42 + (Math.random() - 0.5) * 0.38,
+          vy: -0.58 - Math.random() * 0.32,
+          vz: (Math.random() - 0.5) * 0.38,
+          life: 3.6,
+          maxLife: 3.6,
+          color: pCol,
+          size: season === 'Inverno' ? 0.045 : 0.055,
+          flutter: 1.0
+        });
+      }
+    }
+
+    for (let i = runtime.particles.length - 1; i >= 0; i--) {
+      const p = runtime.particles[i];
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.life -= dt;
+      if (p.life <= 0) runtime.particles.splice(i, 1);
+    }
+
+    for (let i = runtime.particles3D.length - 1; i >= 0; i--) {
+      const p = runtime.particles3D[i];
+      const sway = p.flutter ? Math.sin(runtime.animTick * 0.065 + i * 1.7) * 0.28 * p.flutter : 0;
+      p.x += (p.vx + sway) * dt;
+      p.y += p.vy * dt;
+      p.z += (p.vz + sway * 0.6) * dt;
+      p.life -= dt;
+      if (p.life <= 0) runtime.particles3D.splice(i, 1);
+    }
+
+    for (let i = runtime.floatingTexts.length - 1; i >= 0; i--) {
+      const ft = runtime.floatingTexts[i];
+      ft.y -= 36 * dt;
+      ft.rise3d += 0.85 * dt;
+      ft.life -= dt;
+      if (ft.life <= 0) runtime.floatingTexts.splice(i, 1);
+    }
+  }
+
+  function updateCameraSmoothing(dt) {
+    const cam = runtime.cam;
+    const distJump = Math.hypot(state.player.x - cam.smoothX, state.player.y - cam.smoothZ);
+    if (distJump > 6.0 || cam.mode === 'first') {
+      cam.smoothX = state.player.x;
+      cam.smoothZ = state.player.y;
+    } else {
+      const kp = 1 - Math.exp(-dt * 10.5);
+      cam.smoothX += (state.player.x - cam.smoothX) * kp;
+      cam.smoothZ += (state.player.y - cam.smoothZ) * kp;
+    }
+    const kr = 1 - Math.exp(-dt * 14.0);
+    cam.smoothYaw += (cam.yaw - cam.smoothYaw) * kr;
+    cam.smoothPitch += (cam.pitch - cam.smoothPitch) * kr;
+    cam.smoothDist += (cam.dist - cam.smoothDist) * kr;
+  }
+
+  function update(dt) {
+    runtime.animTick += dt * 60;
+    if (runtime.swingTimer > 0) {
+      runtime.swingTimer = Math.max(0, runtime.swingTimer - dt);
+    }
+
+    updateAmbientEffects(dt);
+    updateCameraSmoothing(dt);
+
+    if (runtime.fishing) {
+      updateFishing(dt);
+      return;
+    }
+
+    if (isUiBlocked()) return;
+
+    // Rotação contínua 360° da câmera via Q / R
+    if (runtime.cam.mode !== '2d') {
+      let rotated = false;
+      if (runtime.keys.has('KeyQ')) {
+        runtime.cam.yaw -= 2.2 * dt;
+        rotated = true;
+      }
+      if (runtime.keys.has('KeyR')) {
+        runtime.cam.yaw += 2.2 * dt;
+        rotated = true;
+      }
+      if (rotated) updateCameraHud();
+      if (runtime.cam.mode === 'first') {
+        const lx = Math.sin(runtime.cam.yaw);
+        const ly = -Math.cos(runtime.cam.yaw);
+        if (Math.abs(lx) > Math.abs(ly)) state.player.dir = lx > 0 ? 'right' : 'left';
+        else state.player.dir = ly > 0 ? 'down' : 'up';
+      }
+    }
+
+    movePlayer(dt);
+    updateNpcs(dt);
+
+    // Relógio do jogo: 10 min a cada 4.2 segundos
+    runtime.timeAccumulator += dt;
+    if (runtime.timeAccumulator >= 4.2) {
+      runtime.timeAccumulator -= 4.2;
+      state.timeMinutes += 10;
+      renderHud();
+
+      // Aviso às 00:00 e desmaio às 02:00 (1560 min)
+      if (state.timeMinutes === 1440) {
+        showToast('Está ficando bem tarde... Melhor ir dormir!');
+      } else if (state.timeMinutes >= 1560) {
+        runtime.passingOut = true;
+        showToast('02:00 — Você caiu no sono de cansaço!');
+        setTimeout(() => {
+          runtime.passingOut = false;
+          performNewDay(true);
+        }, 900);
+      }
+    }
+  }
+
+  // -------------------- RENDERIZAÇÃO NO CANVAS --------------------
+
+  function getSunState() {
+    const mins = state.timeMinutes;
+    const frac = Math.max(0, Math.min(1, (mins - 360) / (1170 - 360)));
+    const dx = -0.85 + frac * 1.7;
+    const dy = 0.24 + Math.abs(frac - 0.5) * 0.24;
+    const isDay = mins >= 360 && mins <= 1185;
+    const shadowAlpha = state.weather === 'rainy' ? 0.11 : (isDay ? 0.26 : 0.06);
+    return { dx, dy, shadowAlpha };
+  }
+
+  function renderBuildingShadows(sun) {
+    if (sun.shadowAlpha <= 0.03) return;
+    ctx.fillStyle = `rgba(16, 20, 38, ${(sun.shadowAlpha * 0.85).toFixed(3)})`;
+    const ox = sun.dx * 20;
+    const oy = sun.dy * 18;
+    // Sombra da Casa (x: 5..9, y: 4..7)
+    ctx.fillRect(5 * TILE_SIZE + ox, 5 * TILE_SIZE + oy, 5 * TILE_SIZE, 3 * TILE_SIZE);
+    // Sombra do Armazém (x: 28..33, y: 4..7)
+    ctx.fillRect(28 * TILE_SIZE + ox, 5 * TILE_SIZE + oy, 6 * TILE_SIZE, 3 * TILE_SIZE);
+  }
+
+  function renderCloudShadows(virtW, virtH) {
+    if (state.weather === 'rainy' || state.timeMinutes > 1160) return;
+    const t = runtime.animTick * 0.22;
+    const worldW = MAP_WIDTH * TILE_SIZE + 500;
+    const worldH = MAP_HEIGHT * TILE_SIZE + 300;
+    ctx.save();
+    for (let i = 0; i < 6; i++) {
+      const cx = ((i * 390 + t * (1.2 + (i % 3) * 0.3)) % worldW) - 250;
+      const cy = ((i * 250 + t * 0.35) % worldH) - 100;
+      if (cx + 220 < runtime.camera.x || cx - 220 > runtime.camera.x + virtW) continue;
+      if (cy + 140 < runtime.camera.y || cy - 140 > runtime.camera.y + virtH) continue;
+      const grad = ctx.createRadialGradient(cx, cy, 20, cx, cy, 190);
+      grad.addColorStop(0, 'rgba(18, 28, 48, 0.13)');
+      grad.addColorStop(1, 'rgba(18, 28, 48, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, 195, 110, 0.15, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function renderButterflies(season) {
+    if (state.weather === 'rainy' || season === 'Inverno' || state.timeMinutes > 1110) return;
+    const t = runtime.animTick * 0.04;
+    const colors = ['#ffe45c', '#ff9ec7', '#8ce3ff'];
+    for (let i = 0; i < 7; i++) {
+      const bx = (8 + (i * 5.3) % 27) * TILE_SIZE + Math.sin(t + i * 2.1) * 34;
+      const by = (7 + (i * 3.7) % 14) * TILE_SIZE + Math.cos(t * 1.3 + i) * 24;
+      const wing = 2.5 + Math.abs(Math.sin(runtime.animTick * 0.32 + i)) * 3.5;
+      ctx.fillStyle = colors[i % colors.length];
+      ctx.beginPath();
+      ctx.ellipse(bx - wing * 0.5, by, wing * 0.65, 2.8, -0.3, 0, Math.PI * 2);
+      ctx.ellipse(bx + wing * 0.5, by, wing * 0.65, 2.8, 0.3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  function drawWorldTag(x, y, text) {
+    ctx.font = 'bold 11px "Trebuchet MS", sans-serif';
+    ctx.textAlign = 'center';
+    const w = ctx.measureText(text).width + 12;
+    ctx.fillStyle = 'rgba(34, 18, 8, 0.78)';
+    ctx.beginPath();
+    const rx = x - w / 2;
+    const ry = y - 14;
+    const rw = w;
+    const rh = 17;
+    const rad = 5;
+    ctx.moveTo(rx + rad, ry);
+    ctx.lineTo(rx + rw - rad, ry);
+    ctx.quadraticCurveTo(rx + rw, ry, rx + rw, ry + rad);
+    ctx.lineTo(rx + rw, ry + rh - rad);
+    ctx.quadraticCurveTo(rx + rw, ry + rh, rx + rw - rad, ry + rh);
+    ctx.lineTo(rx + rad, ry + rh);
+    ctx.quadraticCurveTo(rx, ry + rh, rx, ry + rh - rad);
+    ctx.lineTo(rx, ry + rad);
+    ctx.quadraticCurveTo(rx, ry, rx + rad, ry);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#fff3cf';
+    ctx.fillText(text, x, y - 2);
+  }
+
+  function render3DOverlay() {
+    const viewW = runtime.viewW;
+    const viewH = runtime.viewH;
+    ctx.setTransform(runtime.dpr, 0, 0, runtime.dpr, 0, 0);
+    ctx.clearRect(0, 0, viewW, viewH);
+
+    // Bloom atmosférico suave do sol + vinheta cinematográfica sutil Cozy Fantasy
+    if (state.weather !== 'rainy' && state.timeMinutes <= 1185) {
+      const frac = Math.max(0, Math.min(1, (state.timeMinutes - 360) / (1170 - 360)));
+      const sunAngle = frac * Math.PI;
+      const sx = MAP_WIDTH / 2 - Math.cos(sunAngle) * 0.86 * 84;
+      const sy = Math.max(7, Math.sin(sunAngle) * 0.92 * 84);
+      const sz = MAP_HEIGHT / 2 + 0.44 * 84;
+      const sunScreen = renderer3d.projectToScreen(sx, sy, sz);
+      if (sunScreen && sunScreen.x > -180 && sunScreen.x < viewW + 180 && sunScreen.y > -180 && sunScreen.y < viewH + 180) {
+        const rad = Math.min(viewW, viewH) * 0.42;
+        const gSun = ctx.createRadialGradient(sunScreen.x, sunScreen.y, 8, sunScreen.x, sunScreen.y, rad);
+        gSun.addColorStop(0, 'rgba(255, 236, 178, 0.22)');
+        gSun.addColorStop(0.45, 'rgba(255, 214, 140, 0.08)');
+        gSun.addColorStop(1, 'rgba(255, 214, 140, 0)');
+        ctx.fillStyle = gSun;
+        ctx.fillRect(0, 0, viewW, viewH);
+      }
+    }
+    const vigR = Math.hypot(viewW, viewH) * 0.56;
+    const vig = ctx.createRadialGradient(viewW / 2, viewH / 2, vigR * 0.58, viewW / 2, viewH / 2, vigR);
+    vig.addColorStop(0, 'rgba(20, 14, 8, 0)');
+    vig.addColorStop(1, 'rgba(22, 14, 10, 0.18)');
+    ctx.fillStyle = vig;
+    ctx.fillRect(0, 0, viewW, viewH);
+
+    // Nomes de NPCs próximos projetados do 3D para a tela
+    for (const [id, pos] of Object.entries(state.npcStates)) {
+      if (Math.hypot(pos.x - state.player.x, pos.y - state.player.y) < 7.5) {
+        const pt = renderer3d.projectToScreen(pos.x + 0.5, 1.32, pos.y + 0.5);
+        if (pt) drawWorldTag(pt.x, pt.y, NPCS[id].name);
+      }
+    }
+
+    // Dicas contextuais [E] projetadas sobre pontos principais
+    if (Math.hypot(state.player.x - 7, state.player.y - 7.5) < 3.4) {
+      const pt = renderer3d.projectToScreen(7.5, 1.9, 7.8);
+      if (pt) drawWorldTag(pt.x, pt.y, '[E] Dormir (Casa)');
+    }
+    if (Math.hypot(state.player.x - 10, state.player.y - 7) < 3.2) {
+      const pt = renderer3d.projectToScreen(10.5, 1.18, 7.5);
+      if (pt) drawWorldTag(pt.x, pt.y, '[E] Caixa de Entregas');
+    }
+    if (Math.hypot(state.player.x - 30.5, state.player.y - 7.5) < 3.8) {
+      const pt = renderer3d.projectToScreen(31.0, 1.9, 8.1);
+      if (pt) drawWorldTag(pt.x, pt.y, '[E] Armazém do Pedro');
+    }
+
+    // Textos flutuantes projetados do mundo 3D
+    ctx.font = 'bold 15px "Trebuchet MS", sans-serif';
+    ctx.textAlign = 'center';
+    for (const ft of runtime.floatingTexts) {
+      const pt = renderer3d.projectToScreen((ft.tx ?? 7) + 0.5, 1.05 + (ft.rise3d || 0), (ft.ty ?? 8) + 0.5);
+      if (!pt) continue;
+      ctx.globalAlpha = Math.min(1, ft.life * 1.4);
+      ctx.lineWidth = 3.5;
+      ctx.strokeStyle = '#241206';
+      ctx.strokeText(ft.text, pt.x, pt.y);
+      ctx.fillStyle = ft.color;
+      ctx.fillText(ft.text, pt.x, pt.y);
+    }
+    ctx.globalAlpha = 1;
+
+    // Mira central no modo 1ª Pessoa 360°
+    if (runtime.cam.mode === 'first' && !isUiBlocked()) {
+      const cx = viewW / 2;
+      const cy = viewH / 2;
+      ctx.strokeStyle = 'rgba(255, 248, 210, 0.85)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(cx - 8, cy); ctx.lineTo(cx - 3, cy);
+      ctx.moveTo(cx + 3, cy); ctx.lineTo(cx + 8, cy);
+      ctx.moveTo(cx, cy - 8); ctx.lineTo(cx, cy - 3);
+      ctx.moveTo(cx, cy + 3); ctx.lineTo(cx, cy + 8);
+      ctx.stroke();
+    }
+
+    // Chuva leve na tela em dias chuvosos
+    if (state.weather === 'rainy') {
+      ctx.strokeStyle = 'rgba(180, 226, 255, 0.42)';
+      ctx.lineWidth = 1.6;
+      const t = runtime.animTick * 6;
+      for (let i = 0; i < 48; i++) {
+        const rx = ((i * 157 + t * 1.4) % (viewW + 40)) - 20;
+        const ry = ((i * 89 + t * 3.2) % (viewH + 40)) - 20;
+        ctx.beginPath();
+        ctx.moveTo(rx, ry);
+        ctx.lineTo(rx - 8, ry + 20);
+        ctx.stroke();
+      }
+    }
+  }
+
+  function render() {
+    if (renderer3d && runtime.cam.mode !== '2d') {
+      runtime.targetTile3D = !isUiBlocked() ? getTargetTileForHighlight() : null;
+      renderer3d.renderScene(state, runtime, runtime.cam);
+      render3DOverlay();
+      return;
+    }
+
+    const viewW = runtime.viewW;
+    const viewH = runtime.viewH;
+    const worldPxW = MAP_WIDTH * TILE_SIZE;
+    const worldPxH = MAP_HEIGHT * TILE_SIZE;
+    const virtW = viewW / RENDER_SCALE;
+    const virtH = viewH / RENDER_SCALE;
+
+    const targetCamX = (state.player.x + 0.5) * TILE_SIZE - virtW / 2;
+    const targetCamY = (state.player.y + 0.5) * TILE_SIZE - virtH / 2;
+
+    if (virtW >= worldPxW) {
+      runtime.camera.x = -(virtW - worldPxW) / 2;
+    } else {
+      runtime.camera.x = Math.max(0, Math.min(worldPxW - virtW, targetCamX));
+    }
+
+    if (virtH >= worldPxH) {
+      runtime.camera.y = -(virtH - worldPxH) / 2;
+    } else {
+      runtime.camera.y = Math.max(0, Math.min(worldPxH - virtH, targetCamY));
+    }
+
+    ctx.setTransform(runtime.dpr, 0, 0, runtime.dpr, 0, 0);
+    ctx.imageSmoothingEnabled = true;
+    ctx.fillStyle = '#1b1611';
+    ctx.fillRect(0, 0, viewW, viewH);
+
+    ctx.save();
+    ctx.scale(RENDER_SCALE, RENDER_SCALE);
+    ctx.translate(-Math.round(runtime.camera.x), -Math.round(runtime.camera.y));
+
+    const season = STATE.getSeasonName(state);
+    const sun = getSunState();
+    const startX = Math.max(0, Math.floor(runtime.camera.x / TILE_SIZE) - 1);
+    const endX = Math.min(MAP_WIDTH - 1, Math.ceil((runtime.camera.x + virtW) / TILE_SIZE) + 1);
+    const startY = Math.max(0, Math.floor(runtime.camera.y / TILE_SIZE) - 1);
+    const endY = Math.min(MAP_HEIGHT - 1, Math.ceil((runtime.camera.y + virtH) / TILE_SIZE) + 1);
+
+    // 1. Mapa base com margens orgânicas + Terra arada
+    for (let y = startY; y <= endY; y++) {
+      for (let x = startX; x <= endX; x++) {
+        const neighbors = {
+          top: y > 0 ? state.tiles[y - 1][x] : undefined,
+          bottom: y < MAP_HEIGHT - 1 ? state.tiles[y + 1][x] : undefined,
+          left: x > 0 ? state.tiles[y][x - 1] : undefined,
+          right: x < MAP_WIDTH - 1 ? state.tiles[y][x + 1] : undefined
+        };
+        SPRITES.drawTile(ctx, state.tiles[y][x], x, y, season, runtime.animTick, neighbors);
+        const plot = state.tilled[tileKey(x, y)];
+        if (plot) {
+          SPRITES.drawTilledAndCrop(ctx, x, y, plot, runtime.animTick);
+        }
+      }
+    }
+
+    renderBuildingShadows(sun);
+
+    // 2. Mira de seleção no chão
+    if (!isUiBlocked()) {
+      const target = getTargetTileForHighlight();
+      if (target && inBounds(target.x, target.y)) {
+        ctx.strokeStyle = 'rgba(255, 240, 120, 0.85)';
+        ctx.lineWidth = 2.5;
+        ctx.strokeRect(target.x * TILE_SIZE + 2, target.y * TILE_SIZE + 2, TILE_SIZE - 4, TILE_SIZE - 4);
+      }
+    }
+
+    // 3. Entidades ordenadas por Y (objetos + NPCs + jogador)
+    const drawQueue = [];
+    for (let y = Math.max(0, startY - 1); y <= Math.min(MAP_HEIGHT - 1, endY + 1); y++) {
+      for (let x = startX; x <= endX; x++) {
+        const obj = state.objects[tileKey(x, y)];
+        if (obj) {
+          drawQueue.push({
+            sortY: (y + 1) * TILE_SIZE,
+            draw: () => SPRITES.drawWorldObject(ctx, x, y, obj, season, sun, runtime.animTick)
+          });
+        }
+      }
+    }
+
+    for (const [id, pos] of Object.entries(state.npcStates)) {
+      const npc = NPCS[id];
+      const nearNpc = Math.hypot(pos.x - state.player.x, pos.y - state.player.y) < 7;
+      drawQueue.push({
+        sortY: (pos.y + 0.88) * TILE_SIZE,
+        draw: () => {
+          const cx = (pos.x + 0.5) * TILE_SIZE;
+          const cy = (pos.y + 0.88) * TILE_SIZE;
+          SPRITES.drawCharacter(ctx, cx, cy, {
+            dir: pos.dir,
+            shirtColor: npc.shirtColor,
+            hairColor: npc.hairColor,
+            skinColor: npc.skinColor,
+            sun
+          });
+          if (nearNpc) drawWorldTag(cx, cy - 56, npc.name);
+        }
+      });
+    }
+
+    drawQueue.push({
+      sortY: (state.player.y + 0.88) * TILE_SIZE,
+      draw: () => {
+        const cx = (state.player.x + 0.5) * TILE_SIZE;
+        const cy = (state.player.y + 0.88) * TILE_SIZE;
+        SPRITES.drawCharacter(ctx, cx, cy, {
+          dir: state.player.dir,
+          walkPhase: runtime.walkPhase,
+          swingPhase: runtime.swingTimer,
+          shirtColor: '#c94c38',
+          hairColor: '#4e2e14',
+          skinColor: '#f5c79e',
+          hasHat: true,
+          sun
+        });
+        if (runtime.swingTimer > 0 && runtime.swingTool) {
+          const facing = getFacingTile();
+          const icon = SPRITES.getItemIconCanvas(runtime.swingTool);
+          ctx.drawImage(icon, facing.x * TILE_SIZE + 8, facing.y * TILE_SIZE + 8, 32, 32);
+        }
+      }
+    });
+
+    drawQueue.sort((a, b) => a.sortY - b.sortY);
+    for (const item of drawQueue) item.draw();
+
+    // Etiquetas contextuais discretas quando o jogador está perto
+    if (Math.hypot(state.player.x - 7, state.player.y - 7.5) < 3.4) {
+      drawWorldTag(7.5 * TILE_SIZE, 6.8 * TILE_SIZE, '[E] Dormir (Casa)');
+    }
+    if (Math.hypot(state.player.x - 10, state.player.y - 7) < 3.2) {
+      drawWorldTag(10.5 * TILE_SIZE, 6.7 * TILE_SIZE, '[E] Caixa de Entregas');
+    }
+    if (Math.hypot(state.player.x - 30.5, state.player.y - 7.5) < 3.8) {
+      drawWorldTag(30.5 * TILE_SIZE, 6.8 * TILE_SIZE, '[E] Armazém do Pedro');
+    }
+
+    // 4. Bóia da pesca com ondas concêntricas na água
+    if (runtime.fishing) {
+      const fx = (runtime.fishing.tileX + 0.5) * TILE_SIZE;
+      const fy = (runtime.fishing.tileY + 0.5) * TILE_SIZE + Math.sin(runtime.animTick * 0.2) * 3;
+      const rippleR = 6 + ((runtime.animTick * 0.45) % 14);
+      ctx.strokeStyle = `rgba(225, 248, 255, ${(1 - (rippleR - 6) / 14) * 0.65})`;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.ellipse(fx, fy + 2, rippleR, rippleR * 0.55, 0, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(255,255,255,0.75)';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo((state.player.x + 0.5) * TILE_SIZE, (state.player.y + 0.35) * TILE_SIZE);
+      ctx.lineTo(fx, fy);
+      ctx.stroke();
+      ctx.fillStyle = runtime.fishing.phase === 'catching' ? '#ffe047' : '#e64238';
+      ctx.beginPath();
+      ctx.arc(fx, fy, 4.8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    renderButterflies(season);
+
+    // 5. Partículas e textos flutuantes
+    for (const p of runtime.particles) {
+      ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+
+    ctx.font = 'bold 14px "Trebuchet MS", sans-serif';
+    ctx.textAlign = 'center';
+    for (const ft of runtime.floatingTexts) {
+      ctx.globalAlpha = Math.min(1, ft.life * 1.4);
+      ctx.lineWidth = 3.5;
+      ctx.strokeStyle = '#241206';
+      ctx.strokeText(ft.text, ft.x, ft.y);
+      ctx.fillStyle = ft.color;
+      ctx.fillText(ft.text, ft.x, ft.y);
+    }
+    ctx.globalAlpha = 1;
+
+    // 6. Sombras de nuvens + Iluminação noturna + Luzes de janelas/lampiões + Vinheta
+    renderCloudShadows(virtW, virtH);
+    renderDayNightAndWeather(startX, endX, startY, endY, virtW, virtH, season);
+
+    ctx.restore();
+  }
+
+  function renderDayNightAndWeather(startX, endX, startY, endY, virtW, virtH, season) {
+    const mins = state.timeMinutes;
+    let tint = null;
+    let nightStrength = 0;
+
+    if (mins < 460) {
+      const t = 1 - (mins - 360) / 100;
+      tint = `rgba(215, 225, 245, ${(t * 0.20).toFixed(3)})`;
+    } else if (mins >= 1020 && mins < 1180) {
+      const t = (mins - 1020) / 160;
+      tint = `rgba(245, 115, 45, ${(t * 0.28).toFixed(3)})`;
+      nightStrength = t * 0.38;
+    } else if (mins >= 1180) {
+      const t = Math.min(1, (mins - 1180) / 120);
+      nightStrength = 0.38 + t * 0.38;
+      tint = `rgba(14, 22, 58, ${(0.26 + t * 0.34).toFixed(3)})`;
+    }
+
+    if (tint) {
+      ctx.fillStyle = tint;
+      ctx.fillRect(runtime.camera.x - 32, runtime.camera.y - 32, virtW + 64, virtH + 64);
+    }
+
+    if (nightStrength > 0.16) {
+      for (let y = startY; y <= endY; y++) {
+        for (let x = startX; x <= endX; x++) {
+          const t = state.tiles[y][x];
+          if (t === TILES.LAMP || t === TILES.HOUSE_WALL || t === TILES.SHOP_WALL) {
+            const lx = (x + 0.5) * TILE_SIZE;
+            const ly = (y + (t === TILES.LAMP ? 0.3 : 0.45)) * TILE_SIZE;
+            const radius = t === TILES.LAMP ? 140 : 85;
+            const alpha = (t === TILES.LAMP ? 0.48 : 0.28) * nightStrength;
+            const grad = ctx.createRadialGradient(lx, ly, 6, lx, ly, radius);
+            grad.addColorStop(0, `rgba(255, 214, 110, ${alpha.toFixed(3)})`);
+            grad.addColorStop(1, 'rgba(255, 190, 75, 0)');
+            ctx.fillStyle = grad;
+            ctx.beginPath();
+            ctx.arc(lx, ly, radius, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+      }
+
+      // Vagalumes à noite
+      if (state.weather !== 'rainy') {
+        const ft = runtime.animTick * 0.03;
+        for (let i = 0; i < 14; i++) {
+          const fx = runtime.camera.x + ((i * 173 + Math.sin(ft + i * 1.7) * 45) % virtW);
+          const fy = runtime.camera.y + ((i * 119 + Math.cos(ft * 1.2 + i) * 35) % virtH);
+          const pulse = 0.35 + 0.65 * Math.abs(Math.sin(runtime.animTick * 0.08 + i * 2));
+          ctx.fillStyle = `rgba(215, 255, 120, ${(pulse * nightStrength).toFixed(3)})`;
+          ctx.beginPath();
+          ctx.arc(fx, fy, 2.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
+
+    if (state.weather === 'rainy') {
+      ctx.strokeStyle = 'rgba(175, 222, 255, 0.42)';
+      ctx.lineWidth = 1.8;
+      const t = runtime.animTick * 6;
+      for (let i = 0; i < 56; i++) {
+        const rx = runtime.camera.x + ((i * 157 + t * 1.4) % (virtW + 40)) - 20;
+        const ry = runtime.camera.y + ((i * 89 + t * 3.2) % (virtH + 40)) - 20;
+        ctx.beginPath();
+        ctx.moveTo(rx, ry);
+        ctx.lineTo(rx - 8, ry + 20);
+        ctx.stroke();
+      }
+    } else if (season === 'Inverno' || season === 'Primavera' || season === 'Outono') {
+      const color = season === 'Inverno'
+        ? 'rgba(255, 255, 255, 0.7)'
+        : season === 'Primavera'
+          ? 'rgba(255, 185, 215, 0.62)'
+          : 'rgba(235, 130, 52, 0.62)';
+      ctx.fillStyle = color;
+      const t = runtime.animTick * 1.1;
+      for (let i = 0; i < 18; i++) {
+        const fx = runtime.camera.x + ((i * 197 + Math.sin(t * 0.04 + i) * 32 + t * 0.7) % virtW);
+        const fy = runtime.camera.y + ((i * 131 + t * 0.9) % virtH);
+        ctx.beginPath();
+        ctx.arc(fx, fy, 2.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Vinheta cinematográfica sutil nas bordas
+    const cx = runtime.camera.x + virtW / 2;
+    const cy = runtime.camera.y + virtH / 2;
+    const vigR = Math.hypot(virtW, virtH) * 0.56;
+    const vig = ctx.createRadialGradient(cx, cy, vigR * 0.55, cx, cy, vigR);
+    vig.addColorStop(0, 'rgba(0,0,0,0)');
+    vig.addColorStop(1, 'rgba(8, 12, 18, 0.24)');
+    ctx.fillStyle = vig;
+    ctx.fillRect(runtime.camera.x - 10, runtime.camera.y - 10, virtW + 20, virtH + 20);
+  }
+
+  function getTargetTileForHighlight() {
+    if (renderer3d && runtime.cam.mode !== '2d') {
+      const sx = runtime.cam.mode === 'first' && document.pointerLockElement === canvas
+        ? runtime.viewW / 2
+        : (runtime.mouse.active ? runtime.mouse.screenX : runtime.viewW / 2);
+      const sy = runtime.cam.mode === 'first' && document.pointerLockElement === canvas
+        ? runtime.viewH / 2
+        : (runtime.mouse.active ? runtime.mouse.screenY : runtime.viewH / 2);
+      const hit = renderer3d.screenToTile(sx, sy);
+      if (hit && inBounds(hit.x, hit.y) && isWithinReach(hit.x, hit.y, 2.2)) {
+        return { x: hit.x, y: hit.y };
+      }
+      return getFacingTile();
+    }
+    if (runtime.mouse.active) {
+      const tx = Math.floor((runtime.mouse.screenX / RENDER_SCALE + runtime.camera.x) / TILE_SIZE);
+      const ty = Math.floor((runtime.mouse.screenY / RENDER_SCALE + runtime.camera.y) / TILE_SIZE);
+      if (isWithinReach(tx, ty, 1.95)) {
+        return { x: tx, y: ty };
+      }
+    }
+    return getFacingTile();
+  }
+
+  // -------------------- ENTRADAS (TECLADO, MOUSE, TOUCH) --------------------
+
+  window.addEventListener('keydown', (e) => {
+    if (e.code === 'Escape') {
+      if (runtime.fishing) {
+        endFishing();
+        showToast('Pesca cancelada.');
+      } else if (runtime.activeNpcId) {
+        closeDialogue();
+      } else if (runtime.activeModal) {
+        closeModal();
+      }
+      return;
+    }
+
+    if (runtime.fishing && runtime.fishing.phase === 'catching' && e.code === 'Space') {
+      e.preventDefault();
+      runtime.fishing.holding = true;
+      return;
+    }
+
+    if (e.code === 'KeyM') {
+      AUDIO.toggleMute();
+      renderHud();
+      return;
+    }
+
+    if (e.code === 'KeyH') {
+      if (runtime.activeModal === 'help') closeModal();
+      else if (!isUiBlocked()) openHelpModal();
+      return;
+    }
+
+    if (e.code === 'KeyI') {
+      if (runtime.activeModal === 'bag') closeModal();
+      else if (!isUiBlocked()) openBagModal();
+      return;
+    }
+
+    if (e.code === 'KeyC') {
+      if (runtime.activeModal === 'craft') closeModal();
+      else if (!isUiBlocked()) openCraftModal();
+      return;
+    }
+
+    if (e.code === 'KeyV') {
+      if (!isUiBlocked()) cycleCameraMode();
+      return;
+    }
+
+    if (e.code === 'KeyL') {
+      if (!isUiBlocked()) togglePointerLook();
+      return;
+    }
+
+    if (e.code === 'KeyG') {
+      if (runtime.activeModal === 'studio') closeModal();
+      else if (!isUiBlocked()) openStudioModal();
+      return;
+    }
+
+    if (e.code === 'Tab') {
+      e.preventDefault();
+      if (runtime.activeModal === 'journal') closeModal();
+      else if (!isUiBlocked()) openJournalModal();
+      return;
+    }
+
+    runtime.keys.add(e.code);
+
+    if (isUiBlocked()) return;
+
+    // Seleção de hotbar 1..9, 0, -, =
+    const slotKeys = {
+      Digit1: 0, Digit2: 1, Digit3: 2, Digit4: 3, Digit5: 4,
+      Digit6: 5, Digit7: 6, Digit8: 7, Digit9: 8, Digit0: 9,
+      Minus: 10, Equal: 11
+    };
+    if (slotKeys[e.code] !== undefined) {
+      selectSlot(slotKeys[e.code]);
+      return;
+    }
+
+    if (e.code === 'Space') {
+      e.preventDefault();
+      const facing = getFacingTile();
+      triggerUseAction(facing.x, facing.y, true);
+    } else if (e.code === 'KeyE') {
+      e.preventDefault();
+      triggerInteractKey();
+    }
+  });
+
+  window.addEventListener('keyup', (e) => {
+    runtime.keys.delete(e.code);
+    if (runtime.fishing && e.code === 'Space') {
+      runtime.fishing.holding = false;
+    }
+  });
+
+  window.addEventListener('blur', () => {
+    runtime.keys.clear();
+    runtime.touchDir.x = 0;
+    runtime.touchDir.y = 0;
+  });
+
+  canvas.addEventListener('mousemove', (e) => {
+    if (document.pointerLockElement === canvas && runtime.cam.mode !== '2d' && !isUiBlocked()) {
+      runtime.cam.yaw += (e.movementX || 0) * 0.0045;
+      const minP = runtime.cam.mode === 'first' ? -0.85 : -1.28;
+      const maxP = runtime.cam.mode === 'first' ? 0.85 : -0.18;
+      runtime.cam.pitch = Math.max(minP, Math.min(maxP, runtime.cam.pitch - (e.movementY || 0) * 0.004));
+      updateCameraHud();
+      return;
+    }
+
+    const rect = canvas.getBoundingClientRect();
+    runtime.mouse.screenX = e.clientX - rect.left;
+    runtime.mouse.screenY = e.clientY - rect.top;
+    runtime.mouse.active = true;
+
+    if (runtime.cam.dragging && runtime.cam.mode !== '2d') {
+      const dx = e.clientX - runtime.cam.lastX;
+      const dy = e.clientY - runtime.cam.lastY;
+      if (Math.hypot(e.clientX - runtime.cam.downX, e.clientY - runtime.cam.downY) > 5) {
+        runtime.cam.dragMoved = true;
+      }
+      runtime.cam.yaw += dx * 0.0075;
+      const minP = runtime.cam.mode === 'first' ? -0.85 : -1.28;
+      const maxP = runtime.cam.mode === 'first' ? 0.85 : -0.18;
+      runtime.cam.pitch = Math.max(minP, Math.min(maxP, runtime.cam.pitch - dy * 0.006));
+      runtime.cam.lastX = e.clientX;
+      runtime.cam.lastY = e.clientY;
+      updateCameraHud();
+    }
+  });
+
+  canvas.addEventListener('mousedown', (e) => {
+    AUDIO.ensureContext();
+    if (runtime.fishing && runtime.fishing.phase === 'catching') {
+      runtime.fishing.holding = true;
+      return;
+    }
+    if (isUiBlocked()) return;
+
+    if (runtime.cam.mode !== '2d') {
+      runtime.cam.dragging = true;
+      runtime.cam.dragMoved = false;
+      runtime.cam.downX = e.clientX;
+      runtime.cam.downY = e.clientY;
+      runtime.cam.lastX = e.clientX;
+      runtime.cam.lastY = e.clientY;
+      return;
+    }
+
+    const rect = canvas.getBoundingClientRect();
+    const sx = e.clientX - rect.left;
+    const sy = e.clientY - rect.top;
+    const tx = Math.floor((sx / RENDER_SCALE + runtime.camera.x) / TILE_SIZE);
+    const ty = Math.floor((sy / RENDER_SCALE + runtime.camera.y) / TILE_SIZE);
+
+    if (!isWithinReach(tx, ty, 1.95)) {
+      const facing = getFacingTile();
+      if (e.button === 0) triggerUseAction(facing.x, facing.y, true);
+      return;
+    }
+
+    if (e.button === 2) {
+      tryInteractAt(tx, ty);
+      return;
+    }
+
+    // Clique esquerdo: se for algo interativo (NPC, loja, porta, caixa, coleta ou colheita madura), prioriza interação!
+    if (tryInteractAt(tx, ty)) return;
+    triggerUseAction(tx, ty, tx === Math.round(state.player.x) && ty === Math.round(state.player.y));
+  });
+
+  window.addEventListener('mouseup', (e) => {
+    if (runtime.fishing) runtime.fishing.holding = false;
+    if (runtime.cam.dragging) {
+      const wasDrag = runtime.cam.dragMoved;
+      runtime.cam.dragging = false;
+      if (!wasDrag && !isUiBlocked() && runtime.cam.mode !== '2d') {
+        const hit = getTargetTileForHighlight();
+        if (hit && isWithinReach(hit.x, hit.y, 2.2)) {
+          if (e.button === 2) {
+            tryInteractAt(hit.x, hit.y);
+          } else if (!tryInteractAt(hit.x, hit.y)) {
+            triggerUseAction(hit.x, hit.y, hit.x === Math.round(state.player.x) && hit.y === Math.round(state.player.y));
+          }
+        } else if (e.button === 0) {
+          const facing = getFacingTile();
+          triggerUseAction(facing.x, facing.y, true);
+        }
+      }
+    }
+  });
+
+  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  canvas.addEventListener('wheel', (e) => {
+    if (isUiBlocked()) return;
+    if (runtime.cam.mode === 'orbit' && !e.shiftKey) {
+      runtime.cam.dist = Math.max(4.2, Math.min(18.0, runtime.cam.dist + (e.deltaY > 0 ? 0.85 : -0.85)));
+      return;
+    }
+    const dir = e.deltaY > 0 ? 1 : -1;
+    const next = (state.selectedSlot + dir + HOTBAR_SIZE) % HOTBAR_SIZE;
+    selectSlot(next);
+  }, { passive: true });
+
+  // Botões da HUD
+  if (btnCamMode) btnCamMode.addEventListener('click', () => { AUDIO.playClick(); cycleCameraMode(); });
+  if (btnCamLook) btnCamLook.addEventListener('click', () => { AUDIO.playClick(); togglePointerLook(); });
+  if (btnCamReset) btnCamReset.addEventListener('click', () => { AUDIO.playClick(); resetCamera360(); });
+  if (btnStudio) btnStudio.addEventListener('click', () => {
+    AUDIO.playClick();
+    if (runtime.activeModal === 'studio') closeModal();
+    else if (!isUiBlocked()) openStudioModal();
+  });
+  btnBag.addEventListener('click', () => {
+    AUDIO.playClick();
+    if (runtime.activeModal === 'bag') closeModal();
+    else if (!isUiBlocked()) openBagModal();
+  });
+  btnCraft.addEventListener('click', () => {
+    AUDIO.playClick();
+    if (runtime.activeModal === 'craft') closeModal();
+    else if (!isUiBlocked()) openCraftModal();
+  });
+  btnMapInfo.addEventListener('click', () => {
+    AUDIO.playClick();
+    if (runtime.activeModal === 'journal') closeModal();
+    else if (!isUiBlocked()) openJournalModal();
+  });
+  btnAudio.addEventListener('click', () => {
+    AUDIO.toggleMute();
+    renderHud();
+  });
+  btnHelp.addEventListener('click', () => {
+    AUDIO.playClick();
+    if (runtime.activeModal === 'help') closeModal();
+    else if (!isUiBlocked()) openHelpModal();
+  });
+
+  btnModalClose.addEventListener('click', closeModal);
+  elModalOverlay.addEventListener('click', (e) => {
+    if (e.target === elModalOverlay) closeModal();
+  });
+
+  // Controles touch
+  document.querySelectorAll('#touch-controls [data-dir]').forEach((btn) => {
+    const dir = btn.dataset.dir;
+    const setDir = (active) => {
+      if (!active) {
+        runtime.touchDir.x = 0;
+        runtime.touchDir.y = 0;
+        return;
+      }
+      runtime.touchDir.x = dir === 'left' ? -1 : dir === 'right' ? 1 : 0;
+      runtime.touchDir.y = dir === 'up' ? -1 : dir === 'down' ? 1 : 0;
+    };
+    btn.addEventListener('pointerdown', (e) => { e.preventDefault(); setDir(true); });
+    btn.addEventListener('pointerup', () => setDir(false));
+    btn.addEventListener('pointercancel', () => setDir(false));
+    btn.addEventListener('pointerleave', () => setDir(false));
+  });
+
+  const touchUse = document.getElementById('touch-use');
+  const touchInteract = document.getElementById('touch-interact');
+  if (touchUse) {
+    touchUse.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      if (runtime.fishing && runtime.fishing.phase === 'catching') {
+        runtime.fishing.holding = true;
+      } else {
+        const f = getFacingTile();
+        triggerUseAction(f.x, f.y, true);
+      }
+    });
+    touchUse.addEventListener('pointerup', () => {
+      if (runtime.fishing) runtime.fishing.holding = false;
+    });
+  }
+  if (touchInteract) {
+    touchInteract.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      triggerInteractKey();
+    });
+  }
+
+  // -------------------- INICIALIZAÇÃO E LOOP --------------------
+
+  window.addEventListener('resize', resizeCanvas);
+  resizeCanvas();
+  renderHud();
+  renderHotbar();
+
+  if (state.dayTotal === 1 && state.timeMinutes === 360) {
+    showToast('Bem-vindo a Vale Dourado! Pressione H para ver o guia.');
+  }
+
+  let lastTs = performance.now();
+  function frame(ts) {
+    const dt = Math.min(0.05, (ts - lastTs) / 1000);
+    lastTs = ts;
+    update(dt);
+    render();
+    if (runtime.activeModal === 'studio' && runtime.studioState && runtime.studioState.turntable) {
+      const st = runtime.studioState;
+      if (st.autoSpin) st.yaw += dt * 0.65;
+      st.turntable.renderAsset(st.assetId, st.yaw, st.pitch, st.dist, st.matOverride, st.sunAzimuth);
+    }
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})(window);

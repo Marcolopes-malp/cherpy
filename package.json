@@ -1,0 +1,22 @@
+{
+  "name": "vale-dourado",
+  "version": "1.0.0",
+  "description": "Vale Dourado — Simulador de Fazenda Stylized 3D / Cozy Fantasy 360° para navegador (WebGL + Canvas)",
+  "private": true,
+  "scripts": {
+    "start": "node scripts/server.js",
+    "dev": "node scripts/server.js",
+    "test": "node tests/test_state.js && node tests/test_browser_smoke.js"
+  },
+  "keywords": [
+    "cozy-fantasy",
+    "farming-rpg",
+    "webgl",
+    "3d",
+    "360",
+    "game"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}
