@@ -4,12 +4,12 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Vale Dourado — Jogo de Fazenda</title>
-  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="style.css?v=fps1" />
 </head>
 <body>
   <div id="game-shell">
     <canvas id="gl-canvas" aria-hidden="true"></canvas>
-    <canvas id="game-canvas" aria-label="Mapa do jogo Vale Dourado"></canvas>
+    <canvas id="game-canvas" tabindex="-1" aria-label="Mapa do jogo Vale Dourado"></canvas>
 
     <!-- HUD Top Right: Dia, Estação, Hora, Clima e Ouro -->
     <aside id="hud-top-right" class="wood-panel" aria-label="Informações do dia e ouro">
@@ -28,25 +28,20 @@
         <button id="btn-bag" class="mini-btn" title="Mochila (I)">🎒</button>
         <button id="btn-craft" class="mini-btn" title="Fabricação (C)">🔨</button>
         <button id="btn-map-info" class="mini-btn" title="Diário e Relações (Tab)">📖</button>
-        <button id="btn-audio" class="mini-btn" title="Som Ligado/Desligado (M)">🔊</button>
-        <button id="btn-help" class="mini-btn" title="Controles e Ajuda (H)">❓</button>
+        <button id="btn-studio" class="mini-btn" title="Estúdio 3D (G)">🎲</button>
+        <button id="btn-pause" class="mini-btn" title="Menu de Pausa e Sensibilidade (ESC)">⏸️</button>
       </div>
     </aside>
 
-    <!-- HUD Top Left: Localização atual + Quest/Dica rápida -->
+    <!-- HUD Top Left: Localização atual + Bússola discreta -->
     <aside id="hud-top-left" class="wood-panel compact">
-      <div id="hud-location">Fazenda Sol Nascente</div>
-      <div id="hud-tip">Arraste ou use Q/R para girar 360° • V troca câmera • Clique/Espaço age</div>
+      <div class="hud-loc-row">
+        <span id="hud-location">Fazenda Sol Nascente</span>
+        <span id="hud-compass" class="compass-pill" title="Direção do Olhar">S • 180°</span>
+        <span id="hud-fps" class="compass-pill fps-pill hidden" title="Quadros por segundo (F3)">-- FPS</span>
+      </div>
+      <div id="hud-tip">WASD mover • Espaço pular • Esq usar • Dir/E interagir • ESC pausa</div>
     </aside>
-
-    <!-- Barra de Câmera 360° -->
-    <div id="hud-camera-bar" class="wood-panel">
-      <button id="btn-cam-mode" class="cam-pill-btn" title="Alternar câmera 3D / 360° / 2D (V)">🎥 Órbita 360°</button>
-      <span id="hud-compass" class="compass-pill" title="Direção da Câmera 360°">N • 0°</span>
-      <button id="btn-cam-look" class="mini-btn" title="Olhar Livre 360° com Mouse (L)">🎯</button>
-      <button id="btn-cam-reset" class="mini-btn" title="Centralizar Câmera">🧭</button>
-      <button id="btn-studio" class="mini-btn" title="Estúdio 3D 360° & Método V2Fun (G)">🎲</button>
-    </div>
 
     <!-- Barra de Energia (Direita inferior) -->
     <aside id="hud-energy-wrap" class="wood-panel" aria-label="Energia">
@@ -123,13 +118,13 @@
     <div id="toast-container" aria-live="polite"></div>
   </div>
 
-  <script src="src/data.js"></script>
-  <script src="src/world.js"></script>
-  <script src="src/state.js"></script>
-  <script src="src/audio.js"></script>
-  <script src="src/sprites.js"></script>
-  <script src="src/assets3d.js"></script>
-  <script src="src/renderer3d.js"></script>
-  <script src="src/game.js"></script>
+  <script src="src/data.js?v=fps1"></script>
+  <script src="src/world.js?v=fps1"></script>
+  <script src="src/state.js?v=fps1"></script>
+  <script src="src/audio.js?v=fps1"></script>
+  <script src="src/sprites.js?v=fps1"></script>
+  <script src="src/assets3d.js?v=fps1"></script>
+  <script src="src/renderer3d.js?v=fps1"></script>
+  <script src="src/game.js?v=fps1"></script>
 </body>
 </html>

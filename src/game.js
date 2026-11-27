@@ -14,12 +14,19 @@
     ITEMS,
     CROPS,
     CRAFTING_RECIPES,
+    COOKING_RECIPES,
+    SHIRT_COLORS,
+    BOOK_TIPS,
+    FURNITURE_TILES,
     SHOP_UPGRADES,
     NPCS,
     getShopSeedIdsForSeason
   } = DATA;
 
   const { tileKey, inBounds, getLocationName } = WORLD;
+  // Deslocamento da vila clássica dentro do mundo aberto ampliado
+  const VX = DATA.VILLAGE_OFFSET_X || 0;
+  const VY = DATA.VILLAGE_OFFSET_Y || 0;
 
   const canvas = document.getElementById('game-canvas');
   const ctx = canvas.getContext('2d');
@@ -61,13 +68,40 @@
   const btnBag = document.getElementById('btn-bag');
   const btnCraft = document.getElementById('btn-craft');
   const btnMapInfo = document.getElementById('btn-map-info');
-  const btnAudio = document.getElementById('btn-audio');
-  const btnHelp = document.getElementById('btn-help');
-  const btnCamMode = document.getElementById('btn-cam-mode');
+  const btnPause = document.getElementById('btn-pause');
   const elCompass = document.getElementById('hud-compass');
-  const btnCamLook = document.getElementById('btn-cam-look');
-  const btnCamReset = document.getElementById('btn-cam-reset');
   const btnStudio = document.getElementById('btn-studio');
+
+  // Limites de FPS disponíveis (o navegador nunca passa da taxa de atualização do monitor)
+  const FPS_LIMITS = [30, 60, 120, 144, 165, 180];
+  const DEFAULT_FPS_LIMIT = 180;
+  // Escala da resolução do mundo 3D (HUD continua nítido); menor = mais FPS em telas Retina/4K
+  const RENDER_SCALES = [1, 0.75, 0.5];
+
+  const SETTINGS_KEY = 'vale_dourado_settings_v1';
+  const settings = loadSettings();
+
+  function loadSettings() {
+    const defaults = { mouseSensitivity: 1.0, fpsLimit: DEFAULT_FPS_LIMIT, showFps: true, renderScale: 1 };
+    try {
+      const raw = localStorage.getItem(SETTINGS_KEY);
+      if (!raw) return defaults;
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed.mouseSensitivity === 'number') {
+        defaults.mouseSensitivity = Math.max(0.15, Math.min(2.5, parsed.mouseSensitivity));
+      }
+      if (parsed && FPS_LIMITS.includes(parsed.fpsLimit)) defaults.fpsLimit = parsed.fpsLimit;
+      if (parsed && typeof parsed.showFps === 'boolean') defaults.showFps = parsed.showFps;
+      if (parsed && RENDER_SCALES.includes(parsed.renderScale)) defaults.renderScale = parsed.renderScale;
+    } catch (_) {}
+    return defaults;
+  }
+
+  function saveSettings() {
+    try {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+    } catch (_) {}
+  }
 
   let state = loadOrInitState();
 
@@ -75,6 +109,7 @@
     animTick: 0,
     timeAccumulator: 0,
     stepDustTimer: 0,
+    wasInWater: false,
     dpr: 1,
     viewW: 960,
     viewH: 600,
@@ -83,15 +118,20 @@
     mouse: { screenX: 0, screenY: 0, active: false, tileX: 7, tileY: 8 },
     camera: { x: 0, y: 0 },
     cam: {
-      mode: renderer3d ? 'orbit' : '2d',
-      yaw: -0.28,
-      pitch: -0.46,
+      mode: renderer3d ? 'first' : '2d',
+      yaw: 2.68,
+      pitch: -0.10,
       dist: 10.6,
       smoothX: state.player.x,
       smoothZ: state.player.y,
-      smoothYaw: -0.28,
-      smoothPitch: -0.46,
+      smoothYaw: 2.68,
+      smoothPitch: -0.10,
       smoothDist: 10.6,
+      fovBoost: 0,
+      jumpY: 0,
+      landDip: 0,
+      swayX: 0,
+      swayY: 0,
       dragging: false,
       dragMoved: false,
       downX: 0,
@@ -99,6 +139,17 @@
       lastX: 0,
       lastY: 0
     },
+    jumpVy: 0,
+    onGround: true,
+    equipDip: 0,
+    mouseHeldLeft: false,
+    holdActionCooldown: 0,
+    gameplayEngaged: false,
+    pointerLockBlockedByHost: false,
+    lastFallbackMouseX: null,
+    lastFallbackMouseY: null,
+    unlockingForMenu: false,
+    lockAcquiredAt: 0,
     targetTile3D: null,
     walkPhase: 0,
     swingTimer: 0,
@@ -107,11 +158,11 @@
     particles3D: [],
     floatingTexts: [],
     ambientFlakes: [],
-    activeModal: null, // null | 'bag' | 'shop' | 'craft' | 'journal' | 'shipping' | 'sleep' | 'summary' | 'help'
+    activeModal: null, // null | 'pause' | 'bag' | 'shop' | 'craft' | 'journal' | 'shipping' | 'sleep' | 'summary' | 'help' | 'studio'
     shopTab: 'buy',
     bagSelectedIdx: null,
     activeNpcId: null,
-    fishing: null, // { phase: 'waiting'|'catching', waitMs, fishId, tileX, tileY, barY, barVel, barHeight, fishY, fishTarget, fishTimer, progress, holding }
+    fishing: null,
     passingOut: false,
     npcTimers: { pedro: 2, marina: 3, luna: 1.5 }
   };
@@ -210,8 +261,9 @@
     canvas.style.width = `${cssW}px`;
     canvas.style.height = `${cssH}px`;
     if (glCanvas) {
-      glCanvas.width = Math.floor(cssW * dpr);
-      glCanvas.height = Math.floor(cssH * dpr);
+      const glScale = dpr * (settings.renderScale || 1);
+      glCanvas.width = Math.max(160, Math.floor(cssW * glScale));
+      glCanvas.height = Math.max(120, Math.floor(cssH * glScale));
       glCanvas.style.width = `${cssW}px`;
       glCanvas.style.height = `${cssH}px`;
     }
@@ -221,8 +273,101 @@
     ctx.imageSmoothingEnabled = true;
   }
 
+  function isPointerLocked() {
+    if (typeof document === 'undefined') return false;
+    const el = document.pointerLockElement || document.webkitPointerLockElement || document.mozPointerLockElement;
+    return el === canvas || Boolean(el);
+  }
+
   function isUiBlocked() {
     return Boolean(runtime.activeModal || runtime.activeNpcId || runtime.fishing || runtime.passingOut);
+  }
+
+  function isGameplayActive() {
+    if (isUiBlocked()) return false;
+    return isPointerLocked() || (runtime.gameplayEngaged && runtime.pointerLockBlockedByHost);
+  }
+
+  function clearControlInputs() {
+    runtime.keys.clear();
+    runtime.touchDir.x = 0;
+    runtime.touchDir.y = 0;
+    runtime.mouseHeldLeft = false;
+    runtime.walkPhase = 0;
+    runtime.lastFallbackMouseX = null;
+    runtime.lastFallbackMouseY = null;
+  }
+
+  function syncCameraAngles() {
+    runtime.cam.smoothYaw = runtime.cam.yaw;
+    runtime.cam.smoothPitch = runtime.cam.pitch;
+    runtime.cam.swayX = 0;
+    runtime.cam.swayY = 0;
+    runtime.lastFallbackMouseX = null;
+    runtime.lastFallbackMouseY = null;
+  }
+
+  function syncPlayerDirFromYaw() {
+    const lx = Math.sin(runtime.cam.yaw);
+    const ly = -Math.cos(runtime.cam.yaw);
+    if (Math.abs(lx) > Math.abs(ly)) {
+      state.player.dir = lx > 0 ? 'right' : 'left';
+    } else {
+      state.player.dir = ly > 0 ? 'down' : 'up';
+    }
+  }
+
+  function releasePointerLock() {
+    runtime.gameplayEngaged = false;
+    clearControlInputs();
+    syncCameraAngles();
+    if (isPointerLocked()) {
+      const exitFn = document.exitPointerLock || document.webkitExitPointerLock || document.mozExitPointerLock;
+      if (exitFn) {
+        runtime.unlockingForMenu = true;
+        exitFn.call(document);
+      }
+    }
+  }
+
+  function requestGameplayPointerLock() {
+    if (!renderer3d || runtime.cam.mode === '2d' || isUiBlocked()) return;
+    if (typeof document !== 'undefined' && document.activeElement && document.activeElement !== canvas && typeof document.activeElement.blur === 'function') {
+      document.activeElement.blur();
+    }
+    if (canvas && typeof canvas.focus === 'function') {
+      try { canvas.focus({ preventScroll: true }); } catch (_) {}
+    }
+    runtime.gameplayEngaged = true;
+    runtime.lastFallbackMouseX = null;
+    runtime.lastFallbackMouseY = null;
+    if (isPointerLocked()) return;
+
+    const reqFn = canvas && (canvas.requestPointerLock || canvas.webkitRequestPointerLock || canvas.mozRequestPointerLock);
+    if (!reqFn) {
+      runtime.pointerLockBlockedByHost = true;
+      return;
+    }
+
+    // Importante no macOS: chamar requestPointerLock() padrão sem { unadjustedMovement: true }
+    // (macOS rejeita unadjustedMovement com NotSupportedError e consome o gesto do usuário!)
+    runtime.lockAcquiredAt = performance.now();
+    syncCameraAngles();
+    try {
+      const req = reqFn.call(canvas);
+      if (req && typeof req.catch === 'function') {
+        req.catch(() => {
+          runtime.pointerLockBlockedByHost = true;
+        });
+      }
+    } catch (_) {
+      runtime.pointerLockBlockedByHost = true;
+    }
+    setTimeout(() => {
+      if (runtime.gameplayEngaged && !isUiBlocked() && !isPointerLocked()) {
+        runtime.pointerLockBlockedByHost = true;
+      }
+    }, 180);
   }
 
   // -------------------- HUD & UI RENDERING --------------------
@@ -258,20 +403,10 @@
         ? 'linear-gradient(180deg, #f5d242 0%, #c9921c 100%)'
         : 'linear-gradient(180deg, #98ee4c 0%, #44a82a 100%)';
     elEnergyText.textContent = `${Math.round(state.energy)}/${state.maxEnergy}`;
-
-    btnAudio.textContent = AUDIO.muted ? '🔇' : '🔊';
     updateCameraHud();
   }
 
   function updateCameraHud() {
-    if (btnCamMode) {
-      const labels = {
-        orbit: '🎥 Órbita 360°',
-        first: '👁️ 1ª Pessoa 360°',
-        '2d': '🗺️ Mapa 2D'
-      };
-      btnCamMode.textContent = labels[runtime.cam.mode] || '🎥 Órbita 360°';
-    }
     if (elCompass) {
       if (runtime.cam.mode === '2d') {
         elCompass.textContent = 'N • 2D';
@@ -288,44 +423,32 @@
   }
 
   function cycleCameraMode() {
-    if (!renderer3d) {
-      showToast('WebGL 3D não disponível neste navegador.');
-      return;
-    }
-    const order = ['orbit', 'first', '2d'];
-    const idx = order.indexOf(runtime.cam.mode);
-    runtime.cam.mode = order[(idx + 1) % order.length];
+    if (!renderer3d) return;
+    runtime.cam.mode = runtime.cam.mode === 'first' ? 'orbit' : 'first';
     if (runtime.cam.mode === 'first') {
-      runtime.cam.pitch = 0.0;
-      runtime.cam.smoothPitch = 0.0;
-    } else if (runtime.cam.mode === 'orbit') {
+      runtime.cam.pitch = Math.max(-1.52, Math.min(1.52, runtime.cam.pitch));
+    } else {
       runtime.cam.pitch = -0.46;
-      runtime.cam.smoothPitch = -0.46;
-    } else if (document.pointerLockElement === canvas && document.exitPointerLock) {
-      document.exitPointerLock();
     }
+    syncCameraAngles();
     updateCameraHud();
-    const names = { orbit: '3D Órbita 360°', first: '1ª Pessoa 360°', '2d': 'Visão 2D Clássica' };
-    showToast(`Câmera: ${names[runtime.cam.mode]}`);
+    showToast(runtime.cam.mode === 'first' ? 'Perspectiva: 1ª Pessoa' : 'Perspectiva: 3ª Pessoa (F5)');
   }
 
   function resetCamera360() {
-    runtime.cam.yaw = -0.28;
-    runtime.cam.pitch = runtime.cam.mode === 'first' ? 0 : -0.46;
+    runtime.cam.yaw = 2.68;
+    runtime.cam.pitch = runtime.cam.mode === 'first' ? -0.10 : -0.46;
     runtime.cam.dist = 10.6;
+    syncCameraAngles();
     updateCameraHud();
   }
 
   function togglePointerLook() {
-    if (!renderer3d || runtime.cam.mode === '2d') {
-      showToast('Ative o modo 3D (V) para usar o olhar livre 360°!');
-      return;
-    }
-    if (document.pointerLockElement === canvas && document.exitPointerLock) {
-      document.exitPointerLock();
-    } else if (canvas.requestPointerLock) {
-      canvas.requestPointerLock();
-      showToast('Olhar livre 360° ativado! Mova o mouse (Esc para soltar).');
+    if (isPointerLocked()) {
+      releasePointerLock();
+      openPauseMenu();
+    } else {
+      requestGameplayPointerLock();
     }
   }
 
@@ -400,17 +523,14 @@
 
   function selectSlot(idx) {
     if (idx < 0 || idx >= HOTBAR_SIZE) return;
+    if (state.selectedSlot !== idx) {
+      runtime.equipDip = 1.0;
+    }
     state.selectedSlot = idx;
     renderHotbar();
   }
 
-  // -------------------- MODAIS --------------------
-
-  function releasePointerLock() {
-    if (typeof document !== 'undefined' && document.pointerLockElement === canvas && document.exitPointerLock) {
-      document.exitPointerLock();
-    }
-  }
+  // -------------------- MODAIS & MENU DE PAUSA --------------------
 
   function openModal(type, title) {
     releasePointerLock();
@@ -422,11 +542,182 @@
     elModalOverlay.classList.remove('hidden');
   }
 
-  function closeModal() {
+  function closeModal(resumeGameplay = false) {
     runtime.activeModal = null;
     runtime.bagSelectedIdx = null;
     runtime.studioState = null;
     elModalOverlay.classList.add('hidden');
+    if (resumeGameplay) {
+      requestGameplayPointerLock();
+    }
+  }
+
+  function openPauseMenu() {
+    openModal('pause', '⏸️ Jogo Pausado');
+
+    const wrap = document.createElement('div');
+    wrap.className = 'pause-menu-stack';
+
+    const resumeBtn = document.createElement('button');
+    resumeBtn.type = 'button';
+    resumeBtn.className = 'game-btn green pause-resume-btn';
+    resumeBtn.textContent = '▶️ Voltar ao Jogo (Capturar Mouse)';
+    resumeBtn.addEventListener('click', () => {
+      AUDIO.playClick();
+      closeModal(true);
+    });
+    wrap.appendChild(resumeBtn);
+
+    const sensCard = document.createElement('div');
+    sensCard.className = 'sensitivity-card';
+
+    const sensHeader = document.createElement('div');
+    sensHeader.className = 'sensitivity-header';
+    const sensLabel = document.createElement('span');
+    sensLabel.textContent = '🎯 Sensibilidade do Mouse';
+    const sensVal = document.createElement('span');
+    sensVal.textContent = `${Math.round(settings.mouseSensitivity * 100)}%`;
+    sensHeader.appendChild(sensLabel);
+    sensHeader.appendChild(sensVal);
+    sensCard.appendChild(sensHeader);
+
+    const sliderRow = document.createElement('div');
+    sliderRow.className = 'sensitivity-slider-row';
+    const slider = document.createElement('input');
+    slider.type = 'range';
+    slider.min = '15';
+    slider.max = '250';
+    slider.step = '5';
+    slider.value = String(Math.round(settings.mouseSensitivity * 100));
+    slider.addEventListener('input', () => {
+      settings.mouseSensitivity = Number(slider.value) / 100;
+      sensVal.textContent = `${Math.round(settings.mouseSensitivity * 100)}%`;
+      saveSettings();
+    });
+
+    const resetSensBtn = document.createElement('button');
+    resetSensBtn.type = 'button';
+    resetSensBtn.className = 'game-btn secondary';
+    resetSensBtn.style.padding = '4px 8px';
+    resetSensBtn.style.fontSize = '11px';
+    resetSensBtn.textContent = 'Padrão (100%)';
+    resetSensBtn.addEventListener('click', () => {
+      AUDIO.playClick();
+      settings.mouseSensitivity = 1.0;
+      slider.value = '100';
+      sensVal.textContent = '100%';
+      saveSettings();
+    });
+
+    sliderRow.appendChild(slider);
+    sliderRow.appendChild(resetSensBtn);
+    sensCard.appendChild(sliderRow);
+    wrap.appendChild(sensCard);
+
+    // Limite de FPS + contador
+    const fpsCard = document.createElement('div');
+    fpsCard.className = 'sensitivity-card';
+    const fpsHeader = document.createElement('div');
+    fpsHeader.className = 'sensitivity-header';
+    const fpsLabel = document.createElement('span');
+    fpsLabel.textContent = '⚡ Limite de FPS';
+    const fpsVal = document.createElement('span');
+    fpsVal.textContent = `${settings.fpsLimit} FPS`;
+    fpsHeader.appendChild(fpsLabel);
+    fpsHeader.appendChild(fpsVal);
+    fpsCard.appendChild(fpsHeader);
+
+    const fpsRow = document.createElement('div');
+    fpsRow.className = 'fps-option-row';
+    const fpsButtons = [];
+    for (const limit of FPS_LIMITS) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = `game-btn secondary${settings.fpsLimit === limit ? ' active' : ''}`;
+      b.textContent = String(limit);
+      b.addEventListener('click', () => {
+        AUDIO.playClick();
+        settings.fpsLimit = limit;
+        fpsVal.textContent = `${limit} FPS`;
+        for (const other of fpsButtons) other.classList.toggle('active', other === b);
+        saveSettings();
+      });
+      fpsButtons.push(b);
+      fpsRow.appendChild(b);
+    }
+    const fpsToggle = document.createElement('button');
+    fpsToggle.type = 'button';
+    fpsToggle.className = 'game-btn secondary';
+    const fpsToggleLabel = () => (settings.showFps ? '👁️ Esconder contador (F3)' : '👁️ Mostrar contador (F3)');
+    fpsToggle.textContent = fpsToggleLabel();
+    fpsToggle.addEventListener('click', () => {
+      AUDIO.playClick();
+      toggleFpsCounter();
+      fpsToggle.textContent = fpsToggleLabel();
+    });
+    fpsRow.appendChild(fpsToggle);
+    fpsCard.appendChild(fpsRow);
+
+    const resHeader = document.createElement('div');
+    resHeader.className = 'sensitivity-header';
+    resHeader.textContent = '🖥️ Resolução 3D (menor = mais FPS)';
+    fpsCard.appendChild(resHeader);
+    const resRow = document.createElement('div');
+    resRow.className = 'fps-option-row';
+    const resButtons = [];
+    for (const scale of RENDER_SCALES) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = `game-btn secondary${settings.renderScale === scale ? ' active' : ''}`;
+      b.textContent = `${Math.round(scale * 100)}%`;
+      b.addEventListener('click', () => {
+        AUDIO.playClick();
+        settings.renderScale = scale;
+        for (const other of resButtons) other.classList.toggle('active', other === b);
+        saveSettings();
+        resizeCanvas();
+      });
+      resButtons.push(b);
+      resRow.appendChild(b);
+    }
+    fpsCard.appendChild(resRow);
+    const fpsNote = document.createElement('div');
+    fpsNote.style.fontSize = '11px';
+    fpsNote.style.opacity = '0.8';
+    fpsNote.textContent = 'O navegador não passa da taxa de atualização do seu monitor (ex.: 60Hz = 60 FPS).';
+    fpsCard.appendChild(fpsNote);
+    wrap.appendChild(fpsCard);
+
+    const quickGrid = document.createElement('div');
+    quickGrid.className = 'pause-quick-grid';
+
+    const quickItems = [
+      ['🎒 Mochila (I)', () => openBagModal()],
+      ['🔨 Fabricar (C)', () => openCraftModal()],
+      ['📖 Diário (Tab)', () => openJournalModal()],
+      ['🎲 Estúdio 3D (G)', () => openStudioModal()],
+      [AUDIO.muted ? '🔇 Ativar Som (M)' : '🔊 Silenciar Som (M)', (btnEl) => {
+        AUDIO.toggleMute();
+        btnEl.textContent = AUDIO.muted ? '🔇 Ativar Som (M)' : '🔊 Silenciar Som (M)';
+        renderHud();
+      }],
+      ['❓ Controles e Guia (H)', () => openHelpModal()]
+    ];
+
+    for (const [label, fn] of quickItems) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'game-btn secondary';
+      b.textContent = label;
+      b.addEventListener('click', () => {
+        AUDIO.playClick();
+        fn(b);
+      });
+      quickGrid.appendChild(b);
+    }
+    wrap.appendChild(quickGrid);
+
+    elModalContent.appendChild(wrap);
   }
 
   function openBagModal() {
@@ -838,12 +1129,10 @@
     elModalContent.appendChild(npcList);
 
     elModalFooter.classList.remove('hidden');
-    const saveBtn = document.createElement('button');
-    saveBtn.className = 'game-btn green';
-    saveBtn.textContent = '💾 Salvar Agora';
-    saveBtn.addEventListener('click', () => {
-      saveGame(false);
-    });
+    const saveHint = document.createElement('div');
+    saveHint.className = 'shop-desc';
+    saveHint.style.flex = '1';
+    saveHint.textContent = '💾 Para salvar, use a escrivaninha ou durma na cama, dentro de casa.';
 
     const resetBtn = document.createElement('button');
     resetBtn.className = 'game-btn danger';
@@ -862,7 +1151,7 @@
       showToast('Nova jornada iniciada em Vale Dourado!');
     });
 
-    elModalFooter.appendChild(saveBtn);
+    elModalFooter.appendChild(saveHint);
     elModalFooter.appendChild(resetBtn);
   }
 
@@ -1042,31 +1331,32 @@
   }
 
   function openHelpModal() {
-    openModal('help', 'Guia Rápido de Vale Dourado');
+    openModal('help', 'Guia Rápido — Modo 1ª Pessoa (Estilo Minecraft)');
     elModalContent.innerHTML = `
       <div class="help-grid">
         <div class="help-card">
-          <h3>Controles 3D & 360°</h3>
-          <kbd>W A S D</kbd> ou <kbd>Setas</kbd>: Mover (relativo à câmera)<br>
-          <kbd>Arrastar Mouse</kbd> ou <kbd>Q</kbd>/<kbd>R</kbd>: Girar câmera <b>360°</b><br>
-          <kbd>V</kbd>: Alternar <b>Órbita 360°</b> / <b>1ª Pessoa 360°</b> / <b>2D</b><br>
-          <kbd>L</kbd> ou 🎯: Travar mouse para olhar livre 360°<br>
-          <kbd>G</kbd> ou 🎲: <b>Estúdio 3D 360° (Método V2Fun & Exportar GLB)</b><br>
-          <kbd>Scroll</kbd>: Zoom 3D • <kbd>Espaço</kbd> / <kbd>Clique</kbd>: Agir • <kbd>E</kbd>: Interagir<br>
-          <kbd>1</kbd>–<kbd>9</kbd>, <kbd>0</kbd>: Slot • <kbd>I</kbd>: Mochila • <kbd>C</kbd>: Fabricar • <kbd>Tab</kbd>: Diário
+          <h3>Controles em 1ª Pessoa</h3>
+          <kbd>Mouse</kbd>: Olhar livre <b>360°</b> (cursor capturado em jogo)<br>
+          <kbd>ESC</kbd>: Liberar cursor e abrir <b>Menu de Pausa / Sensibilidade</b><br>
+          <kbd>W A S D</kbd>: Andar • <kbd>Shift</kbd>: Correr • <kbd>Espaço</kbd>: Pular<br>
+          🌊 Rios e lagos: entre na água e atravesse nadando (mais devagar)<br>
+          <kbd>Clique Esquerdo</kbd>: Usar ferramenta / quebrar árvore ou pedra (segure p/ repetir)<br>
+          <kbd>Clique Direito</kbd> ou <kbd>E</kbd>: Interagir, colher, plantar semente, comer ou conversar<br>
+          <kbd>Scroll</kbd> ou <kbd>1</kbd>–<kbd>9</kbd>, <kbd>0</kbd>: Trocar item na mão • <kbd>F5</kbd>: Alternar visão<br>
+          <kbd>I</kbd>: Mochila • <kbd>C</kbd>: Fabricar • <kbd>Tab</kbd>: Diário • <kbd>G</kbd>: Estúdio 3D
         </div>
         <div class="help-card">
           <h3>Como Começar</h3>
-          1. Use a <b>Enxada (1)</b> na terra marrom da fazenda.<br>
+          1. Equipe a <b>Enxada (1)</b>, mire na terra marrom e clique com o <b>Botão Esquerdo</b>.<br>
           2. Selecione as <b>Sementes (7)</b> e plante na terra arada.<br>
-          3. Regue todos os dias com o <b>Regador (2)</b> (encha no poço ou lagoa).<br>
-          4. Colha quando brilhar e coloque na <b>Caixa de Entregas</b> ao lado da casa!<br>
-          5. Entre na <b>porta da casa</b> para dormir e avançar o dia.
+          3. Regue todos os dias com o <b>Regador (2)</b> (encha mirando no poço ou lagoa).<br>
+          4. Colha com <b>Botão Direito / E</b> e envie na <b>Caixa de Entregas</b> ao lado da casa!<br>
+          5. Mire na <b>porta da casa</b> e interaja para dormir e avançar o dia.
         </div>
         <div class="help-card">
           <h3>Dicas do Vale</h3>
           • Atravesse a ponte a leste para visitar o <b>Armazém do Pedro</b>.<br>
-          • Pesque no rio com a <b>Vara de Pesca (6)</b> para ganhar ouro extra.<br>
+          • Pesque mirando na água com a <b>Vara de Pesca (6)</b>.<br>
           • Cada estação dura <b>10 dias</b> — fique atento às sementes da estação!<br>
           • <b>Aspersores</b> regam automaticamente os 4 lados toda manhã.
         </div>
@@ -1074,19 +1364,253 @@
     `;
   }
 
+  // -------------------- CASA: MÓVEIS INTERATIVOS --------------------
+
+  const FURNITURE_LABELS = {
+    [TILES.BED]: ['[E] Dormir e salvar', 1.05],
+    [TILES.DESK]: ['[E] Salvar jogo', 1.35],
+    [TILES.STORAGE]: ['[E] Baú', 1.15],
+    [TILES.STOVE]: ['[E] Cozinhar', 1.4],
+    [TILES.FIREPLACE]: ['[E] Lareira', 1.75],
+    [TILES.BOOKSHELF]: ['[E] Estante', 2.05],
+    [TILES.WARDROBE]: ['[E] Guarda-roupa', 2.15],
+    [TILES.TABLE]: ['Mesa', 1.15]
+  };
+  let houseFurnitureCache = null;
+  function getNearbyFurniture(maxDist) {
+    if (!houseFurnitureCache) {
+      houseFurnitureCache = [];
+      for (const [lx, ly, t] of WORLD.HOUSE_FURNITURE) {
+        if (!FURNITURE_LABELS[t] || (t === TILES.BED && lx !== 3)) continue; // uma etiqueta por cama
+        houseFurnitureCache.push({ x: lx + VX, y: ly + VY, label: FURNITURE_LABELS[t][0], h: FURNITURE_LABELS[t][1] });
+      }
+    }
+    if (!WORLD.isInsideHouse(state.player.x, state.player.y)) return [];
+    return houseFurnitureCache.filter((f) => Math.hypot(f.x - state.player.x, f.y - state.player.y) <= maxDist);
+  }
+
+  function openFurniture(tile) {
+    AUDIO.playClick();
+    if (tile === TILES.BED) openSleepPrompt();
+    else if (tile === TILES.DESK) openDeskModal();
+    else if (tile === TILES.STORAGE) openStorageModal();
+    else if (tile === TILES.STOVE || tile === TILES.KITCHEN) openCookingModal();
+    else if (tile === TILES.BOOKSHELF) openBookshelfModal();
+    else if (tile === TILES.WARDROBE) openWardrobeModal();
+    else if (tile === TILES.FIREPLACE) {
+      const res = STATE.toggleFireplace(state);
+      if (res.fireOn) {
+        showToast(res.energyGain > 0 ? `🔥 A lareira crepita. Você se aquece (+${res.energyGain} energia).` : '🔥 A lareira está acesa.');
+      } else {
+        showToast('A lareira foi apagada.');
+      }
+      renderHud();
+    } else if (tile === TILES.TABLE) {
+      showToast('Uma mesa aconchegante. Que tal cozinhar algo no fogão?');
+    }
+  }
+
+  function openDeskModal() {
+    openModal('desk', '✍️ Escrivaninha');
+    const p = document.createElement('div');
+    p.className = 'shop-desc';
+    p.style.fontSize = '13px';
+    const season = STATE.getSeasonName(state);
+    p.innerHTML = `<b>Fazenda Sol Nascente</b> — ${season}, dia ${state.dayOfSeason} (ano ${state.year})<br>` +
+      `💰 Ouro: <b>${state.gold}g</b> • Total ganho: <b>${state.totalGoldEarned}g</b><br>` +
+      `🌾 Colheitas: <b>${state.stats.cropsHarvested}</b> • 🐟 Peixes: <b>${state.stats.fishCaught}</b> • 📅 Dias jogados: <b>${state.stats.daysPlayed}</b>`;
+    elModalContent.appendChild(p);
+
+    elModalFooter.classList.remove('hidden');
+    const journalBtn = document.createElement('button');
+    journalBtn.className = 'game-btn secondary';
+    journalBtn.textContent = '📖 Abrir Diário';
+    journalBtn.addEventListener('click', () => openJournalModal());
+    const saveBtn = document.createElement('button');
+    saveBtn.className = 'game-btn green';
+    saveBtn.textContent = '💾 Salvar o Jogo';
+    saveBtn.addEventListener('click', () => {
+      saveGame(false);
+      AUDIO.playCoin();
+      saveBtn.textContent = '✔ Jogo salvo!';
+    });
+    elModalFooter.appendChild(journalBtn);
+    elModalFooter.appendChild(saveBtn);
+  }
+
+  function makeSlotCell(slot, onClick, title) {
+    const cell = document.createElement('div');
+    cell.className = 'hotbar-slot';
+    if (slot) {
+      const iconWrap = document.createElement('div');
+      SPRITES.renderItemToElement(slot.id, iconWrap, 36);
+      cell.appendChild(iconWrap);
+      if (slot.qty > 1) {
+        const qtySpan = document.createElement('span');
+        qtySpan.className = 'slot-qty';
+        qtySpan.textContent = String(slot.qty);
+        cell.appendChild(qtySpan);
+      }
+      cell.title = title || `${ITEMS[slot.id].name}`;
+    }
+    cell.addEventListener('click', onClick);
+    return cell;
+  }
+
+  function openStorageModal() {
+    openModal('storage', '📦 Baú da Casa');
+    const info = document.createElement('p');
+    info.style.margin = '0 0 6px';
+    info.style.fontSize = '13px';
+    info.textContent = 'Clique num item da mochila para guardar, ou num item do baú para pegar de volta.';
+    elModalContent.appendChild(info);
+
+    const makeGrid = (cols) => {
+      const g = document.createElement('div');
+      g.style.display = 'grid';
+      g.style.gridTemplateColumns = `repeat(${cols}, 56px)`;
+      g.style.gap = '6px';
+      g.style.justifyContent = 'center';
+      return g;
+    };
+    const t1 = document.createElement('div');
+    t1.className = 'shop-name';
+    t1.textContent = 'Baú';
+    elModalContent.appendChild(t1);
+    const chestGrid = makeGrid(9);
+    const storage = state.storage || [];
+    storage.forEach((slot, i) => {
+      chestGrid.appendChild(makeSlotCell(slot, () => {
+        if (!slot) return;
+        const res = STATE.moveFromStorage(state, i);
+        if (!res.ok && res.message) showToast(res.message);
+        renderHotbar();
+        openStorageModal();
+      }, slot ? `${ITEMS[slot.id].name} — clique para pegar` : ''));
+    });
+    elModalContent.appendChild(chestGrid);
+
+    const t2 = document.createElement('div');
+    t2.className = 'shop-name';
+    t2.style.marginTop = '8px';
+    t2.textContent = 'Mochila';
+    elModalContent.appendChild(t2);
+    const invGrid = makeGrid(12);
+    state.inventory.forEach((slot, i) => {
+      invGrid.appendChild(makeSlotCell(slot, () => {
+        if (!slot) return;
+        const res = STATE.moveToStorage(state, i);
+        if (!res.ok && res.message) showToast(res.message);
+        renderHotbar();
+        openStorageModal();
+      }, slot ? `${ITEMS[slot.id].name} — clique para guardar` : ''));
+    });
+    elModalContent.appendChild(invGrid);
+  }
+
+  function openCookingModal() {
+    openModal('cooking', '🍳 Fogão da Casa');
+    const list = document.createElement('div');
+    list.className = 'shop-list';
+    for (const recipe of COOKING_RECIPES) {
+      const outDef = ITEMS[recipe.outputId];
+      const canCook = recipe.ingredients.every((ing) => STATE.getItemCount(state, ing.id) >= ing.qty);
+      const row = document.createElement('div');
+      row.className = 'shop-row';
+      const info = document.createElement('div');
+      info.className = 'shop-row-info';
+      const iconBox = document.createElement('div');
+      iconBox.className = 'shop-icon-box';
+      SPRITES.renderItemToElement(recipe.outputId, iconBox, 30);
+      info.appendChild(iconBox);
+      const ingStr = recipe.ingredients
+        .map((ing) => `${ITEMS[ing.id].name}: ${STATE.getItemCount(state, ing.id)}/${ing.qty}`)
+        .join(' • ');
+      const textWrap = document.createElement('div');
+      textWrap.innerHTML = `<div class="shop-name">${outDef.name}</div><div class="shop-desc">${outDef.description}<br><b>Ingredientes:</b> ${ingStr} • Vende por ${outDef.sellPrice}g</div>`;
+      info.appendChild(textWrap);
+      row.appendChild(info);
+      const btn = document.createElement('button');
+      btn.className = 'game-btn green';
+      btn.textContent = 'Cozinhar';
+      btn.disabled = !canCook;
+      btn.addEventListener('click', () => {
+        const res = STATE.cookRecipe(state, recipe.id);
+        if (res.ok) {
+          AUDIO.playHarvest();
+          showToast(`🍲 Você cozinhou: ${outDef.name}!`);
+          renderHotbar();
+          openCookingModal();
+        } else {
+          showToast(res.message);
+        }
+      });
+      row.appendChild(btn);
+      list.appendChild(row);
+    }
+    elModalContent.appendChild(list);
+  }
+
+  function openBookshelfModal() {
+    openModal('bookshelf', '📚 Estante');
+    const p = document.createElement('p');
+    p.style.margin = '0';
+    p.style.fontSize = '14px';
+    p.style.lineHeight = '1.5';
+    const pick = () => BOOK_TIPS[Math.floor(Math.random() * BOOK_TIPS.length)];
+    p.textContent = pick();
+    elModalContent.appendChild(p);
+    elModalFooter.classList.remove('hidden');
+    const nextBtn = document.createElement('button');
+    nextBtn.className = 'game-btn secondary';
+    nextBtn.textContent = '📖 Ler outro livro';
+    nextBtn.addEventListener('click', () => {
+      AUDIO.playClick();
+      p.textContent = pick();
+    });
+    elModalFooter.appendChild(nextBtn);
+  }
+
+  function openWardrobeModal() {
+    openModal('wardrobe', '👕 Guarda-roupa');
+    const p = document.createElement('p');
+    p.style.margin = '0 0 8px';
+    p.style.fontSize = '13px';
+    p.textContent = 'Escolha a cor da sua camisa (aparece na câmera de 3ª pessoa):';
+    elModalContent.appendChild(p);
+    const row = document.createElement('div');
+    row.className = 'fps-option-row';
+    for (const color of SHIRT_COLORS) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = `game-btn secondary${state.player.shirtColor === color ? ' active' : ''}`;
+      b.style.width = '42px';
+      b.style.height = '34px';
+      b.style.background = color;
+      b.title = color;
+      b.addEventListener('click', () => {
+        STATE.setShirtColor(state, color);
+        AUDIO.playClick();
+        openWardrobeModal();
+      });
+      row.appendChild(b);
+    }
+    elModalContent.appendChild(row);
+  }
+
   function openSleepPrompt() {
-    openModal('sleep', 'Casa da Fazenda');
+    openModal('sleep', '🛏️ Cama');
     const binCount = state.shippingBin.reduce((acc, e) => acc + e.qty, 0);
     const p = document.createElement('p');
     p.style.margin = '0';
-    p.innerHTML = `Deseja encerrar o dia e dormir até as <b>06:00</b> de amanhã?<br><br>Seu progresso será salvo automaticamente.${binCount > 0 ? `<br>Itens na Caixa de Entregas para vender esta noite: <b>${binCount}</b>.` : ''}`;
+    p.innerHTML = `Deseja encerrar o dia e dormir até as <b>06:00</b> de amanhã?<br><br>💾 Seu progresso será salvo ao dormir.${binCount > 0 ? `<br>Itens na Caixa de Entregas para vender esta noite: <b>${binCount}</b>.` : ''}`;
     elModalContent.appendChild(p);
 
     elModalFooter.classList.remove('hidden');
     const cancelBtn = document.createElement('button');
     cancelBtn.className = 'game-btn secondary';
     cancelBtn.textContent = 'Continuar Acordado';
-    cancelBtn.addEventListener('click', closeModal);
+    cancelBtn.addEventListener('click', () => closeModal(true));
 
     const sleepBtn = document.createElement('button');
     sleepBtn.className = 'game-btn green';
@@ -1101,6 +1625,9 @@
 
   function performNewDay(passedOut) {
     const summary = STATE.advanceToNextDay(state, { passedOut });
+    runtime.cam.yaw = 2.68;
+    runtime.cam.pitch = -0.10;
+    syncCameraAngles();
     saveGame(true);
     AUDIO.playMorning();
     renderHud();
@@ -1156,7 +1683,7 @@
     const okBtn = document.createElement('button');
     okBtn.className = 'game-btn green';
     okBtn.textContent = 'Começar o Dia!';
-    okBtn.addEventListener('click', closeModal);
+    okBtn.addEventListener('click', () => closeModal(true));
     elModalFooter.appendChild(okBtn);
   }
 
@@ -1215,20 +1742,24 @@
     const closeBtn = document.createElement('button');
     closeBtn.className = 'game-btn secondary';
     closeBtn.textContent = 'Até logo';
-    closeBtn.addEventListener('click', closeDialogue);
+    closeBtn.addEventListener('click', () => closeDialogue(true));
     elDialogueActions.appendChild(closeBtn);
 
     elDialogueBox.classList.remove('hidden');
   }
 
-  function closeDialogue() {
+  function closeDialogue(resumeGameplay = false) {
     runtime.activeNpcId = null;
     elDialogueBox.classList.add('hidden');
+    if (resumeGameplay) {
+      requestGameplayPointerLock();
+    }
   }
 
   // -------------------- MINIGAME DE PESCA --------------------
 
   function startFishing(fishId, tx, ty) {
+    releasePointerLock();
     AUDIO.playFishCast();
     runtime.fishing = {
       phase: 'waiting',
@@ -1266,7 +1797,8 @@
     // Física da barra verde (0 = topo, 1 = fundo)
     const accel = f.holding ? -2.4 : 2.1;
     f.barVel += accel * dt;
-    f.barVel *= 0.94;
+    // Amortecimento independente do FPS (0.94 por quadro a 60 FPS)
+    f.barVel *= Math.pow(0.94, dt * 60);
     f.barY += f.barVel * dt;
 
     const maxBarY = 1 - f.barHeight;
@@ -1340,7 +1872,7 @@
     }
   }
 
-  function isWithinReach(tx, ty, maxDist = 1.9) {
+  function isWithinReach(tx, ty, maxDist = 4.2) {
     const dx = tx - state.player.x;
     const dy = ty - state.player.y;
     return Math.hypot(dx, dy) <= maxDist;
@@ -1348,7 +1880,7 @@
 
   function findNpcNearTile(tx, ty) {
     for (const [id, npcPos] of Object.entries(state.npcStates)) {
-      if (Math.hypot(npcPos.x - tx, npcPos.y - ty) <= 0.85) {
+      if (Math.hypot(npcPos.x - tx, npcPos.y - ty) <= 0.95) {
         return id;
       }
     }
@@ -1360,7 +1892,7 @@
 
     // 1. NPC próximo
     const npcId = findNpcNearTile(tx, ty);
-    if (npcId && isWithinReach(state.npcStates[npcId].x, state.npcStates[npcId].y, 2.2)) {
+    if (npcId && isWithinReach(state.npcStates[npcId].x, state.npcStates[npcId].y, 4.2)) {
       faceTowards(tx, ty);
       openNpcDialogue(npcId);
       return true;
@@ -1368,23 +1900,25 @@
 
     const tile = state.tiles[ty][tx];
 
-    // 2. Porta da casa -> Dormir
-    if (tile === TILES.DOOR && isWithinReach(tx, ty, 2.0)) {
-      openSleepPrompt();
+    // 2. Móveis da casa (cama, escrivaninha, baú, fogão, lareira, estante, guarda-roupa, mesa)
+    if (FURNITURE_TILES.has(tile) && isWithinReach(tx, ty, 4.2)) {
+      faceTowards(tx, ty);
+      openFurniture(tile);
       return true;
     }
 
     // 3. Balcão da loja -> Armazém
-    if (tile === TILES.SHOP_COUNTER && isWithinReach(tx, ty, 2.1)) {
+    if (tile === TILES.SHOP_COUNTER && isWithinReach(tx, ty, 4.2)) {
       openShopModal('buy');
       return true;
     }
 
     // 4. Caixa de Entregas
-    if (tile === TILES.SHIPPING_BIN && isWithinReach(tx, ty, 2.0)) {
+    if (tile === TILES.SHIPPING_BIN && isWithinReach(tx, ty, 4.2)) {
       const slot = state.inventory[state.selectedSlot];
       const def = slot ? ITEMS[slot.id] : null;
       if (def && def.sellPrice && def.category !== 'tool') {
+        runtime.swingTimer = 0.22;
         const res = STATE.shipSlot(state, state.selectedSlot);
         if (res.ok) {
           AUDIO.playCoin();
@@ -1400,9 +1934,10 @@
 
     // 5. Coleta selvagem
     const obj = state.objects[tileKey(tx, ty)];
-    if (obj && obj.type === 'forage' && isWithinReach(tx, ty, 2.0)) {
+    if (obj && obj.type === 'forage' && isWithinReach(tx, ty, 4.2)) {
       const res = STATE.collectForageAt(state, tx, ty);
       if (res && res.ok) {
+        runtime.swingTimer = 0.22;
         AUDIO.playHarvest();
         spawnParticles(tx, ty, '#ffe47a', 6);
         spawnFloatingText(tx, ty, `+1 ${ITEMS[res.itemId].name}`, '#d9ff8f');
@@ -1413,9 +1948,10 @@
 
     // 6. Colheita madura
     const plot = state.tilled[tileKey(tx, ty)];
-    if (plot && plot.crop && plot.crop.ready && isWithinReach(tx, ty, 2.0)) {
+    if (plot && plot.crop && plot.crop.ready && isWithinReach(tx, ty, 4.2)) {
       const res = STATE.harvestCropAt(state, tx, ty);
       if (res && res.ok) {
+        runtime.swingTimer = 0.22;
         AUDIO.playHarvest();
         spawnParticles(tx, ty, CROPS[res.itemId].color, 8);
         spawnFloatingText(tx, ty, `+${res.qty} ${ITEMS[res.itemId].name}${res.quality > 0 ? ' ★' : ''}`, '#b4ff7a');
@@ -1438,8 +1974,8 @@
     const slot = state.inventory[state.selectedSlot];
     const def = slot ? ITEMS[slot.id] : null;
 
+    runtime.swingTimer = 0.22;
     if (def && def.category === 'tool') {
-      runtime.swingTimer = 0.18;
       runtime.swingTool = def.toolType;
     }
 
@@ -1514,11 +2050,46 @@
     renderHotbar();
   }
 
+  function performPrimaryAction() {
+    if (!isGameplayActive()) return;
+    const hit = getTargetTileForHighlight();
+    if (hit && isWithinReach(hit.x, hit.y, 4.2)) {
+      const slot = state.inventory[state.selectedSlot];
+      const def = slot ? ITEMS[slot.id] : null;
+      if (!def || (!['tool', 'seed', 'placeable'].includes(def.category) && tryInteractAt(hit.x, hit.y))) {
+        if (!def) {
+          runtime.swingTimer = 0.22;
+          tryInteractAt(hit.x, hit.y);
+        }
+        return;
+      }
+      triggerUseAction(hit.x, hit.y, false);
+    } else {
+      runtime.swingTimer = 0.22;
+    }
+  }
+
+  function performSecondaryAction() {
+    if (!isGameplayActive()) return;
+    const hit = getTargetTileForHighlight();
+    if (hit && isWithinReach(hit.x, hit.y, 4.2)) {
+      if (tryInteractAt(hit.x, hit.y)) return;
+      const slot = state.inventory[state.selectedSlot];
+      const def = slot ? ITEMS[slot.id] : null;
+      if (def && (def.category === 'seed' || def.category === 'placeable' || def.energyRestore)) {
+        triggerUseAction(hit.x, hit.y, true);
+        return;
+      }
+    }
+    triggerInteractKey();
+  }
+
   function triggerInteractKey() {
     if (isUiBlocked()) return;
+    const hit = getTargetTileForHighlight();
+    if (hit && isWithinReach(hit.x, hit.y, 4.2) && tryInteractAt(hit.x, hit.y)) return;
     const facing = getFacingTile();
     if (tryInteractAt(facing.x, facing.y)) return;
-    // Também verifica se há algo ao redor (ex: NPC ou porta logo ao lado)
     const px = Math.round(state.player.x);
     const py = Math.round(state.player.y);
     for (const [dx, dy] of [[0, 0], [0, -1], [0, 1], [-1, 0], [1, 0]]) {
@@ -1546,7 +2117,6 @@
     mx /= len;
     my /= len;
 
-    // Em 3D (Órbita ou 1ª Pessoa), move na direção em que a câmera 360° está olhando
     let wx = mx;
     let wy = my;
     if (runtime.cam.mode !== '2d') {
@@ -1559,14 +2129,22 @@
       wy = rightY * mx + fwdY * (-my);
     }
 
-    if (Math.abs(wx) > Math.abs(wy)) {
+    if (runtime.cam.mode === 'first') {
+      syncPlayerDirFromYaw();
+    } else if (Math.abs(wx) > Math.abs(wy)) {
       state.player.dir = wx > 0 ? 'right' : 'left';
     } else {
       state.player.dir = wy > 0 ? 'down' : 'up';
     }
 
-    const boost = performance.now() < (state.player.speedBoostUntil || 0) ? 1.35 : 1.0;
-    const speed = 4.5 * boost; // tiles por segundo
+    const sprinting = (runtime.keys.has('ShiftLeft') || runtime.keys.has('ShiftRight')) && my < 0;
+    const foodBoost = performance.now() < (state.player.speedBoostUntil || 0) ? 1.35 : 1.0;
+    const sprintBoost = sprinting ? 1.30 : 1.0;
+    // Dentro do rio/lago o jogador nada mais devagar
+    const swimming = isPlayerInWater();
+    const waterDrag = swimming ? 0.58 : 1.0;
+    const totalBoost = foodBoost * sprintBoost * waterDrag;
+    const speed = 4.6 * totalBoost;
     const nextX = state.player.x + wx * speed * dt;
     const nextY = state.player.y + wy * speed * dt;
 
@@ -1577,17 +2155,27 @@
       state.player.y = nextY;
     }
 
-    runtime.walkPhase += dt * 22 * boost;
+    runtime.walkPhase += dt * 21 * totalBoost;
+    // Entrou ou saiu da água: respingo + som
+    const nowInWater = isPlayerInWater();
+    if (nowInWater !== runtime.wasInWater) {
+      runtime.wasInWater = nowInWater;
+      spawnWaterSplash(nowInWater ? 10 : 6);
+      if (nowInWater) AUDIO.playSplash();
+    }
     runtime.stepDustTimer -= dt;
     if (runtime.stepDustTimer <= 0) {
-      runtime.stepDustTimer = 0.2 / boost;
+      runtime.stepDustTimer = 0.2 / totalBoost;
       const underX = Math.round(state.player.x);
       const underY = Math.round(state.player.y);
+      if (nowInWater) spawnWaterSplash(3);
       if (inBounds(underX, underY)) {
         const tUnder = state.tiles[underY][underX];
-        const col = tUnder === TILES.DIRT || tUnder === TILES.PATH
-          ? 'rgba(195, 165, 122, 0.42)'
-          : 'rgba(130, 185, 95, 0.35)';
+        const col = tUnder === TILES.WATER
+          ? 'rgba(210, 236, 255, 0.55)'
+          : tUnder === TILES.DIRT || tUnder === TILES.PATH
+            ? 'rgba(195, 165, 122, 0.42)'
+            : 'rgba(130, 185, 95, 0.35)';
         runtime.particles.push({
           x: (state.player.x + 0.5) * TILE_SIZE + (Math.random() - 0.5) * 10,
           y: (state.player.y + 0.88) * TILE_SIZE,
@@ -1599,6 +2187,39 @@
           size: 2.5 + Math.random() * 1.5
         });
       }
+    }
+  }
+
+  function isPlayerInWater() {
+    const tx = Math.round(state.player.x);
+    const ty = Math.round(state.player.y);
+    if (!inBounds(tx, ty)) return false;
+    const t = state.tiles[ty][tx];
+    if (t === TILES.BRIDGE || t === TILES.PIER) return false;
+    // Rio, poço e lago: segue a margem desenhada (curva suave), não a grade de blocos
+    const sdf = WORLD.getWaterSdf(state.player.x + 0.5, state.player.y + 0.5);
+    if (sdf !== null) return sdf < -0.1;
+    return t === TILES.WATER;
+  }
+
+  // Gotinhas 3D que espirram e caem de volta na água
+  function spawnWaterSplash(count) {
+    for (let i = 0; i < count; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const sp = 0.35 + Math.random() * 0.55;
+      runtime.particles3D.push({
+        x: state.player.x + 0.5 + Math.cos(a) * 0.22,
+        y: -0.1,
+        z: state.player.y + 0.5 + Math.sin(a) * 0.22,
+        vx: Math.cos(a) * sp,
+        vy: 1.1 + Math.random() * 0.9,
+        vz: Math.sin(a) * sp,
+        gravity: 5.2,
+        life: 0.55,
+        maxLife: 0.55,
+        color: [0.82, 0.93, 1.0],
+        size: 0.045 + Math.random() * 0.03
+      });
     }
   }
 
@@ -1636,7 +2257,7 @@
         const nx = pos.x + dx;
         const ny = pos.y + dy;
         const distHome = Math.hypot(nx - npc.homeX, ny - npc.homeY);
-        if (distHome <= 2.2 && !STATE.isTileBlockedForMovement(state, nx, ny) && !STATE.isTileOccupiedByEntity(state, nx, ny)) {
+        if (distHome <= 2.2 && !STATE.isTileBlockedForMovement(state, nx, ny, { npc: true }) && !STATE.isTileOccupiedByEntity(state, nx, ny)) {
           pos.x = nx;
           pos.y = ny;
         }
@@ -1648,8 +2269,8 @@
     // Fumaça da chaminé da casa (2D e 3D)
     if (Math.random() < dt * 2.2) {
       runtime.particles.push({
-        x: 8.35 * TILE_SIZE,
-        y: 4.15 * TILE_SIZE,
+        x: (VX + 7.5) * TILE_SIZE,
+        y: (VY + 0.1) * TILE_SIZE,
         vx: 10 + Math.random() * 10,
         vy: -30 - Math.random() * 14,
         life: 1.6,
@@ -1658,9 +2279,9 @@
         size: 6
       });
       runtime.particles3D.push({
-        x: 8.65 + (Math.random() - 0.5) * 0.14,
-        y: 3.72,
-        z: 4.65 + (Math.random() - 0.5) * 0.14,
+        x: VX + 7.5 + (Math.random() - 0.5) * 0.18,
+        y: 5.2,
+        z: VY + 0.15 + (Math.random() - 0.5) * 0.14,
         vx: 0.24 + Math.random() * 0.18,
         vy: 0.78 + Math.random() * 0.32,
         vz: (Math.random() - 0.5) * 0.18,
@@ -1669,6 +2290,31 @@
         color: [0.95, 0.94, 0.92],
         size: 0.12
       });
+    }
+
+    // Névoa e respingos subindo do poço da cachoeira (só quando o jogador está por perto)
+    const WF = WORLD.WATERFALL;
+    const fallX = (WF.x0 + WF.x1) / 2;
+    if (runtime.cam.mode !== '2d' && Math.hypot(state.player.x + 0.5 - fallX, state.player.y + 0.5 - WF.baseZ) < 34) {
+      let spray = 0;
+      for (const p of runtime.particles3D) if (p.spray) spray++;
+      if (spray < 70 && Math.random() < dt * 34) {
+        runtime.particles3D.push({
+          x: WF.x0 + Math.random() * (WF.x1 - WF.x0),
+          y: -0.05 + Math.random() * 0.2,
+          z: WF.baseZ + 0.05 + Math.random() * 0.55,
+          vx: (Math.random() - 0.5) * 0.5,
+          vy: 0.45 + Math.random() * 0.85,
+          vz: 0.15 + Math.random() * 0.6,
+          gravity: 0.22,
+          life: 1.5,
+          maxLife: 1.5,
+          color: [0.9, 0.95, 1.0],
+          size: 0.025 + Math.random() * 0.04,
+          alphaScale: 0.5,
+          spray: true
+        });
+      }
     }
 
     // Partículas atmosféricas 3D ao redor do jogador (pétalas, pólen dourado, folhas de outono, neve ou vagalumes)
@@ -1739,6 +2385,7 @@
     for (let i = runtime.particles3D.length - 1; i >= 0; i--) {
       const p = runtime.particles3D[i];
       const sway = p.flutter ? Math.sin(runtime.animTick * 0.065 + i * 1.7) * 0.28 * p.flutter : 0;
+      if (p.gravity) p.vy -= p.gravity * dt;
       p.x += (p.vx + sway) * dt;
       p.y += p.vy * dt;
       p.z += (p.vz + sway * 0.6) * dt;
@@ -1766,10 +2413,46 @@
       cam.smoothX += (state.player.x - cam.smoothX) * kp;
       cam.smoothZ += (state.player.y - cam.smoothZ) * kp;
     }
-    const kr = 1 - Math.exp(-dt * 14.0);
-    cam.smoothYaw += (cam.yaw - cam.smoothYaw) * kr;
-    cam.smoothPitch += (cam.pitch - cam.smoothPitch) * kr;
-    cam.smoothDist += (cam.dist - cam.smoothDist) * kr;
+
+    // Em 1ª pessoa com Pointer Lock, resposta 1:1 instantânea igual ao Minecraft (sem atraso nem saltos!)
+    if (cam.mode === 'first') {
+      cam.smoothYaw = cam.yaw;
+      cam.smoothPitch = cam.pitch;
+    } else {
+      const kr = 1 - Math.exp(-dt * 14.0);
+      cam.smoothYaw += (cam.yaw - cam.smoothYaw) * kr;
+      cam.smoothPitch += (cam.pitch - cam.smoothPitch) * kr;
+      cam.smoothDist += (cam.dist - cam.smoothDist) * kr;
+    }
+
+    const sprinting = isGameplayActive() &&
+      (runtime.keys.has('ShiftLeft') || runtime.keys.has('ShiftRight')) &&
+      (runtime.keys.has('KeyW') || runtime.keys.has('ArrowUp'));
+    const targetFovBoost = sprinting ? 0.11 : 0.0;
+    cam.fovBoost = (cam.fovBoost || 0) + (targetFovBoost - (cam.fovBoost || 0)) * (1 - Math.exp(-dt * 10.0));
+
+    const swDecay = Math.exp(-dt * 12.0);
+    cam.swayX = (cam.swayX || 0) * swDecay;
+    cam.swayY = (cam.swayY || 0) * swDecay;
+  }
+
+  function updateJumpAndViewmodel(dt) {
+    if (!runtime.onGround || runtime.cam.jumpY > 0) {
+      runtime.jumpVy -= 14.0 * dt;
+      runtime.cam.jumpY += runtime.jumpVy * dt;
+      if (runtime.cam.jumpY <= 0) {
+        runtime.cam.jumpY = 0;
+        runtime.jumpVy = 0;
+        runtime.onGround = true;
+        runtime.cam.landDip = 0.055;
+      }
+    }
+    if (runtime.cam.landDip > 0) {
+      runtime.cam.landDip = Math.max(0, runtime.cam.landDip - dt * 0.35);
+    }
+    if (runtime.equipDip > 0) {
+      runtime.equipDip = Math.max(0, runtime.equipDip - dt * 6.5);
+    }
   }
 
   function update(dt) {
@@ -1779,6 +2462,7 @@
     }
 
     updateAmbientEffects(dt);
+    updateJumpAndViewmodel(dt);
     updateCameraSmoothing(dt);
 
     if (runtime.fishing) {
@@ -1786,25 +2470,22 @@
       return;
     }
 
+    // Pausa o mundo e desativa controles sempre que um menu estiver aberto ou o jogo não estiver ativo!
+    if (!isGameplayActive() && runtime.cam.mode !== '2d' && runtime.touchDir.x === 0 && runtime.touchDir.y === 0) {
+      return;
+    }
     if (isUiBlocked()) return;
 
-    // Rotação contínua 360° da câmera via Q / R
-    if (runtime.cam.mode !== '2d') {
-      let rotated = false;
-      if (runtime.keys.has('KeyQ')) {
-        runtime.cam.yaw -= 2.2 * dt;
-        rotated = true;
-      }
-      if (runtime.keys.has('KeyR')) {
-        runtime.cam.yaw += 2.2 * dt;
-        rotated = true;
-      }
-      if (rotated) updateCameraHud();
-      if (runtime.cam.mode === 'first') {
-        const lx = Math.sin(runtime.cam.yaw);
-        const ly = -Math.cos(runtime.cam.yaw);
-        if (Math.abs(lx) > Math.abs(ly)) state.player.dir = lx > 0 ? 'right' : 'left';
-        else state.player.dir = ly > 0 ? 'down' : 'up';
+    if (runtime.keys.has('Space') && runtime.onGround) {
+      runtime.jumpVy = 4.35;
+      runtime.onGround = false;
+    }
+
+    if (runtime.mouseHeldLeft && isGameplayActive()) {
+      runtime.holdActionCooldown -= dt;
+      if (runtime.holdActionCooldown <= 0) {
+        runtime.holdActionCooldown = 0.27;
+        performPrimaryAction();
       }
     }
 
@@ -1850,9 +2531,9 @@
     const ox = sun.dx * 20;
     const oy = sun.dy * 18;
     // Sombra da Casa (x: 5..9, y: 4..7)
-    ctx.fillRect(5 * TILE_SIZE + ox, 5 * TILE_SIZE + oy, 5 * TILE_SIZE, 3 * TILE_SIZE);
+    ctx.fillRect((VX + 5) * TILE_SIZE + ox, (VY + 5) * TILE_SIZE + oy, 5 * TILE_SIZE, 3 * TILE_SIZE);
     // Sombra do Armazém (x: 28..33, y: 4..7)
-    ctx.fillRect(28 * TILE_SIZE + ox, 5 * TILE_SIZE + oy, 6 * TILE_SIZE, 3 * TILE_SIZE);
+    ctx.fillRect((VX + 28) * TILE_SIZE + ox, (VY + 5) * TILE_SIZE + oy, 6 * TILE_SIZE, 3 * TILE_SIZE);
   }
 
   function renderCloudShadows(virtW, virtH) {
@@ -1882,8 +2563,8 @@
     const t = runtime.animTick * 0.04;
     const colors = ['#ffe45c', '#ff9ec7', '#8ce3ff'];
     for (let i = 0; i < 7; i++) {
-      const bx = (8 + (i * 5.3) % 27) * TILE_SIZE + Math.sin(t + i * 2.1) * 34;
-      const by = (7 + (i * 3.7) % 14) * TILE_SIZE + Math.cos(t * 1.3 + i) * 24;
+      const bx = (VX + 8 + (i * 5.3) % 27) * TILE_SIZE + Math.sin(t + i * 2.1) * 34;
+      const by = (VY + 7 + (i * 3.7) % 14) * TILE_SIZE + Math.cos(t * 1.3 + i) * 24;
       const wing = 2.5 + Math.abs(Math.sin(runtime.animTick * 0.32 + i)) * 3.5;
       ctx.fillStyle = colors[i % colors.length];
       ctx.beginPath();
@@ -1929,9 +2610,10 @@
     if (state.weather !== 'rainy' && state.timeMinutes <= 1185) {
       const frac = Math.max(0, Math.min(1, (state.timeMinutes - 360) / (1170 - 360)));
       const sunAngle = frac * Math.PI;
-      const sx = MAP_WIDTH / 2 - Math.cos(sunAngle) * 0.86 * 84;
+      // O sol acompanha a câmera no mundo aberto
+      const sx = state.player.x + 0.5 - Math.cos(sunAngle) * 0.86 * 84;
       const sy = Math.max(7, Math.sin(sunAngle) * 0.92 * 84);
-      const sz = MAP_HEIGHT / 2 + 0.44 * 84;
+      const sz = state.player.y + 0.5 + 0.44 * 84;
       const sunScreen = renderer3d.projectToScreen(sx, sy, sz);
       if (sunScreen && sunScreen.x > -180 && sunScreen.x < viewW + 180 && sunScreen.y > -180 && sunScreen.y < viewH + 180) {
         const rad = Math.min(viewW, viewH) * 0.42;
@@ -1959,16 +2641,16 @@
     }
 
     // Dicas contextuais [E] projetadas sobre pontos principais
-    if (Math.hypot(state.player.x - 7, state.player.y - 7.5) < 3.4) {
-      const pt = renderer3d.projectToScreen(7.5, 1.9, 7.8);
-      if (pt) drawWorldTag(pt.x, pt.y, '[E] Dormir (Casa)');
+    for (const f of getNearbyFurniture(2.4)) {
+      const pt = renderer3d.projectToScreen(f.x + 0.5, f.h, f.y + 0.5);
+      if (pt) drawWorldTag(pt.x, pt.y, f.label);
     }
-    if (Math.hypot(state.player.x - 10, state.player.y - 7) < 3.2) {
-      const pt = renderer3d.projectToScreen(10.5, 1.18, 7.5);
+    if (Math.hypot(state.player.x - (VX + 10), state.player.y - (VY + 7)) < 3.2) {
+      const pt = renderer3d.projectToScreen(VX + 10.5, 1.18, VY + 7.5);
       if (pt) drawWorldTag(pt.x, pt.y, '[E] Caixa de Entregas');
     }
-    if (Math.hypot(state.player.x - 30.5, state.player.y - 7.5) < 3.8) {
-      const pt = renderer3d.projectToScreen(31.0, 1.9, 8.1);
+    if (Math.hypot(state.player.x - (VX + 30.5), state.player.y - (VY + 7.5)) < 3.8) {
+      const pt = renderer3d.projectToScreen(VX + 31.0, 1.9, VY + 8.1);
       if (pt) drawWorldTag(pt.x, pt.y, '[E] Armazém do Pedro');
     }
 
@@ -1976,7 +2658,7 @@
     ctx.font = 'bold 15px "Trebuchet MS", sans-serif';
     ctx.textAlign = 'center';
     for (const ft of runtime.floatingTexts) {
-      const pt = renderer3d.projectToScreen((ft.tx ?? 7) + 0.5, 1.05 + (ft.rise3d || 0), (ft.ty ?? 8) + 0.5);
+      const pt = renderer3d.projectToScreen((ft.tx ?? state.player.x) + 0.5, 1.05 + (ft.rise3d || 0), (ft.ty ?? state.player.y) + 0.5);
       if (!pt) continue;
       ctx.globalAlpha = Math.min(1, ft.life * 1.4);
       ctx.lineWidth = 3.5;
@@ -1987,18 +2669,29 @@
     }
     ctx.globalAlpha = 1;
 
-    // Mira central no modo 1ª Pessoa 360°
-    if (runtime.cam.mode === 'first' && !isUiBlocked()) {
-      const cx = viewW / 2;
-      const cy = viewH / 2;
-      ctx.strokeStyle = 'rgba(255, 248, 210, 0.85)';
-      ctx.lineWidth = 2;
+    // Mira pequena e discreta no centro da tela (exclusivamente durante o gameplay ativo!)
+    if (isGameplayActive()) {
+      const cx = Math.round(viewW / 2);
+      const cy = Math.round(viewH / 2);
+      ctx.strokeStyle = 'rgba(18, 12, 6, 0.55)';
+      ctx.lineWidth = 3;
       ctx.beginPath();
-      ctx.moveTo(cx - 8, cy); ctx.lineTo(cx - 3, cy);
-      ctx.moveTo(cx + 3, cy); ctx.lineTo(cx + 8, cy);
-      ctx.moveTo(cx, cy - 8); ctx.lineTo(cx, cy - 3);
-      ctx.moveTo(cx, cy + 3); ctx.lineTo(cx, cy + 8);
+      ctx.moveTo(cx - 6, cy); ctx.lineTo(cx - 2, cy);
+      ctx.moveTo(cx + 2, cy); ctx.lineTo(cx + 6, cy);
+      ctx.moveTo(cx, cy - 6); ctx.lineTo(cx, cy - 2);
+      ctx.moveTo(cx, cy + 2); ctx.lineTo(cx, cy + 6);
       ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(255, 252, 242, 0.85)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(cx - 6, cy); ctx.lineTo(cx - 2, cy);
+      ctx.moveTo(cx + 2, cy); ctx.lineTo(cx + 6, cy);
+      ctx.moveTo(cx, cy - 6); ctx.lineTo(cx, cy - 2);
+      ctx.moveTo(cx, cy + 2); ctx.lineTo(cx, cy + 6);
+      ctx.stroke();
+    } else if (!isUiBlocked()) {
+      drawWorldTag(viewW / 2, viewH / 2 + 8, '🖱️ Clique na tela para jogar em 1ª Pessoa (ESC abre Pausa)');
     }
 
     // Chuva leve na tela em dias chuvosos
@@ -2100,7 +2793,13 @@
         if (obj) {
           drawQueue.push({
             sortY: (y + 1) * TILE_SIZE,
-            draw: () => SPRITES.drawWorldObject(ctx, x, y, obj, season, sun, runtime.animTick)
+            draw: () => SPRITES.drawWorldObject(
+              ctx, x, y,
+              obj.type === 'wood_fence'
+                ? Object.assign({}, obj, { _conns: WORLD.getFenceConnections(state.tiles, state.objects, x, y) })
+                : obj,
+              season, sun, runtime.animTick
+            )
           });
         }
       }
@@ -2153,14 +2852,14 @@
     for (const item of drawQueue) item.draw();
 
     // Etiquetas contextuais discretas quando o jogador está perto
-    if (Math.hypot(state.player.x - 7, state.player.y - 7.5) < 3.4) {
-      drawWorldTag(7.5 * TILE_SIZE, 6.8 * TILE_SIZE, '[E] Dormir (Casa)');
+    for (const f of getNearbyFurniture(2.4)) {
+      drawWorldTag((f.x + 0.5) * TILE_SIZE, (f.y + 0.1) * TILE_SIZE, f.label);
     }
-    if (Math.hypot(state.player.x - 10, state.player.y - 7) < 3.2) {
-      drawWorldTag(10.5 * TILE_SIZE, 6.7 * TILE_SIZE, '[E] Caixa de Entregas');
+    if (Math.hypot(state.player.x - (VX + 10), state.player.y - (VY + 7)) < 3.2) {
+      drawWorldTag((VX + 10.5) * TILE_SIZE, (VY + 6.7) * TILE_SIZE, '[E] Caixa de Entregas');
     }
-    if (Math.hypot(state.player.x - 30.5, state.player.y - 7.5) < 3.8) {
-      drawWorldTag(30.5 * TILE_SIZE, 6.8 * TILE_SIZE, '[E] Armazém do Pedro');
+    if (Math.hypot(state.player.x - (VX + 30.5), state.player.y - (VY + 7.5)) < 3.8) {
+      drawWorldTag((VX + 30.5) * TILE_SIZE, (VY + 6.8) * TILE_SIZE, '[E] Armazém do Pedro');
     }
 
     // 4. Bóia da pesca com ondas concêntricas na água
@@ -2317,17 +3016,11 @@
 
   function getTargetTileForHighlight() {
     if (renderer3d && runtime.cam.mode !== '2d') {
-      const sx = runtime.cam.mode === 'first' && document.pointerLockElement === canvas
-        ? runtime.viewW / 2
-        : (runtime.mouse.active ? runtime.mouse.screenX : runtime.viewW / 2);
-      const sy = runtime.cam.mode === 'first' && document.pointerLockElement === canvas
-        ? runtime.viewH / 2
-        : (runtime.mouse.active ? runtime.mouse.screenY : runtime.viewH / 2);
-      const hit = renderer3d.screenToTile(sx, sy);
-      if (hit && inBounds(hit.x, hit.y) && isWithinReach(hit.x, hit.y, 2.2)) {
-        return { x: hit.x, y: hit.y };
+      const hit = renderer3d.raycastTarget(runtime.viewW / 2, runtime.viewH / 2, state, 5.2);
+      if (hit && inBounds(hit.x, hit.y) && isWithinReach(hit.x, hit.y, 4.2)) {
+        return hit;
       }
-      return getFacingTile();
+      return null;
     }
     if (runtime.mouse.active) {
       const tx = Math.floor((runtime.mouse.screenX / RENDER_SCALE + runtime.camera.x) / TILE_SIZE);
@@ -2339,24 +3032,75 @@
     return getFacingTile();
   }
 
-  // -------------------- ENTRADAS (TECLADO, MOUSE, TOUCH) --------------------
+  // -------------------- POINTER LOCK & ENTRADAS (ESTILO MINECRAFT) --------------------
+
+  function onPointerLockChange() {
+    if (isPointerLocked()) {
+      runtime.unlockingForMenu = false;
+      runtime.pointerLockBlockedByHost = false;
+      runtime.gameplayEngaged = true;
+      runtime.lockAcquiredAt = performance.now();
+      syncCameraAngles();
+      if (runtime.activeModal === 'pause') {
+        runtime.activeModal = null;
+        elModalOverlay.classList.add('hidden');
+      }
+    } else {
+      runtime.gameplayEngaged = false;
+      clearControlInputs();
+      syncCameraAngles();
+      if (runtime.unlockingForMenu) {
+        runtime.unlockingForMenu = false;
+      } else if (!runtime.activeModal && !runtime.activeNpcId && !runtime.fishing && !runtime.passingOut) {
+        // ESC pressionado durante o gameplay: abre automaticamente o Menu de Pausa!
+        openPauseMenu();
+      }
+    }
+    updateCameraHud();
+  }
+
+  document.addEventListener('pointerlockchange', onPointerLockChange);
+  document.addEventListener('webkitpointerlockchange', onPointerLockChange);
+  document.addEventListener('mozpointerlockchange', onPointerLockChange);
+
+  function onPointerLockError() {
+    runtime.unlockingForMenu = false;
+    runtime.pointerLockBlockedByHost = true;
+  }
+  document.addEventListener('pointerlockerror', onPointerLockError);
+  document.addEventListener('webkitpointerlockerror', onPointerLockError);
+  document.addEventListener('mozpointerlockerror', onPointerLockError);
 
   window.addEventListener('keydown', (e) => {
     if (e.code === 'Escape') {
       if (runtime.fishing) {
         endFishing();
         showToast('Pesca cancelada.');
+        openPauseMenu();
       } else if (runtime.activeNpcId) {
-        closeDialogue();
+        closeDialogue(false);
+        openPauseMenu();
+      } else if (runtime.activeModal === 'pause') {
+        closeModal(true);
       } else if (runtime.activeModal) {
-        closeModal();
+        closeModal(true);
+      } else {
+        openPauseMenu();
       }
       return;
     }
 
+    if (e.metaKey || e.ctrlKey) return;
+
     if (runtime.fishing && runtime.fishing.phase === 'catching' && e.code === 'Space') {
       e.preventDefault();
       runtime.fishing.holding = true;
+      return;
+    }
+
+    if (e.code === 'F3') {
+      e.preventDefault();
+      toggleFpsCounter();
       return;
     }
 
@@ -2367,51 +3111,55 @@
     }
 
     if (e.code === 'KeyH') {
-      if (runtime.activeModal === 'help') closeModal();
-      else if (!isUiBlocked()) openHelpModal();
+      if (runtime.activeModal === 'help') closeModal(true);
+      else if (!runtime.fishing && !runtime.passingOut) openHelpModal();
       return;
     }
 
     if (e.code === 'KeyI') {
-      if (runtime.activeModal === 'bag') closeModal();
-      else if (!isUiBlocked()) openBagModal();
+      if (runtime.activeModal === 'bag') closeModal(true);
+      else if (!runtime.fishing && !runtime.passingOut) openBagModal();
       return;
     }
 
     if (e.code === 'KeyC') {
-      if (runtime.activeModal === 'craft') closeModal();
-      else if (!isUiBlocked()) openCraftModal();
+      if (runtime.activeModal === 'craft') closeModal(true);
+      else if (!runtime.fishing && !runtime.passingOut) openCraftModal();
       return;
     }
 
-    if (e.code === 'KeyV') {
+    if (e.code === 'F5' || e.code === 'KeyV') {
+      e.preventDefault();
       if (!isUiBlocked()) cycleCameraMode();
       return;
     }
 
-    if (e.code === 'KeyL') {
-      if (!isUiBlocked()) togglePointerLook();
-      return;
-    }
-
     if (e.code === 'KeyG') {
-      if (runtime.activeModal === 'studio') closeModal();
-      else if (!isUiBlocked()) openStudioModal();
+      if (runtime.activeModal === 'studio') closeModal(true);
+      else if (!runtime.fishing && !runtime.passingOut) openStudioModal();
       return;
     }
 
     if (e.code === 'Tab') {
       e.preventDefault();
-      if (runtime.activeModal === 'journal') closeModal();
-      else if (!isUiBlocked()) openJournalModal();
+      if (runtime.activeModal === 'journal') closeModal(true);
+      else if (!runtime.fishing && !runtime.passingOut) openJournalModal();
       return;
+    }
+
+    if (!isGameplayActive()) return;
+
+    // Impede menu de acentuação por segurar tecla no macOS (ex: segurar A/S/E/W) e rolagem por setas/espaço
+    if (
+      e.code === 'KeyW' || e.code === 'KeyA' || e.code === 'KeyS' || e.code === 'KeyD' ||
+      e.code === 'ArrowUp' || e.code === 'ArrowDown' || e.code === 'ArrowLeft' || e.code === 'ArrowRight' ||
+      e.code === 'Space' || e.code === 'KeyE'
+    ) {
+      e.preventDefault();
     }
 
     runtime.keys.add(e.code);
 
-    if (isUiBlocked()) return;
-
-    // Seleção de hotbar 1..9, 0, -, =
     const slotKeys = {
       Digit1: 0, Digit2: 1, Digit3: 2, Digit4: 3, Digit5: 4,
       Digit6: 5, Digit7: 6, Digit8: 7, Digit9: 8, Digit0: 9,
@@ -2424,11 +3172,9 @@
 
     if (e.code === 'Space') {
       e.preventDefault();
-      const facing = getFacingTile();
-      triggerUseAction(facing.x, facing.y, true);
     } else if (e.code === 'KeyE') {
       e.preventDefault();
-      triggerInteractKey();
+      performSecondaryAction();
     }
   });
 
@@ -2440,40 +3186,51 @@
   });
 
   window.addEventListener('blur', () => {
-    runtime.keys.clear();
-    runtime.touchDir.x = 0;
-    runtime.touchDir.y = 0;
+    clearControlInputs();
   });
 
-  canvas.addEventListener('mousemove', (e) => {
-    if (document.pointerLockElement === canvas && runtime.cam.mode !== '2d' && !isUiBlocked()) {
-      runtime.cam.yaw += (e.movementX || 0) * 0.0045;
-      const minP = runtime.cam.mode === 'first' ? -0.85 : -1.28;
-      const maxP = runtime.cam.mode === 'first' ? 0.85 : -0.18;
-      runtime.cam.pitch = Math.max(minP, Math.min(maxP, runtime.cam.pitch - (e.movementY || 0) * 0.004));
-      updateCameraHud();
-      return;
-    }
+  window.addEventListener('mousemove', (e) => {
+    if (!isGameplayActive()) return;
 
-    const rect = canvas.getBoundingClientRect();
-    runtime.mouse.screenX = e.clientX - rect.left;
-    runtime.mouse.screenY = e.clientY - rect.top;
-    runtime.mouse.active = true;
+    let rawX = 0;
+    let rawY = 0;
 
-    if (runtime.cam.dragging && runtime.cam.mode !== '2d') {
-      const dx = e.clientX - runtime.cam.lastX;
-      const dy = e.clientY - runtime.cam.lastY;
-      if (Math.hypot(e.clientX - runtime.cam.downX, e.clientY - runtime.cam.downY) > 5) {
-        runtime.cam.dragMoved = true;
+    if (isPointerLocked()) {
+      rawX = e.movementX ?? e.webkitMovementX ?? e.mozMovementX ?? 0;
+      rawY = e.movementY ?? e.webkitMovementY ?? e.mozMovementY ?? 0;
+      // Filtra apenas saltos bruscos de centralização do SO nos primeiros 55ms após travar o cursor
+      if (performance.now() - runtime.lockAcquiredAt < 55 && Math.hypot(rawX, rawY) > 95) {
+        return;
       }
-      runtime.cam.yaw += dx * 0.0075;
-      const minP = runtime.cam.mode === 'first' ? -0.85 : -1.28;
-      const maxP = runtime.cam.mode === 'first' ? 0.85 : -0.18;
-      runtime.cam.pitch = Math.max(minP, Math.min(maxP, runtime.cam.pitch - dy * 0.006));
-      runtime.cam.lastX = e.clientX;
-      runtime.cam.lastY = e.clientY;
-      updateCameraHud();
+    } else if (runtime.pointerLockBlockedByHost && typeof e.clientX === 'number' && typeof e.clientY === 'number') {
+      // Fallback caso aberto em um painel/iframe de IDE que bloqueie Pointer Lock
+      if (runtime.lastFallbackMouseX !== null && runtime.lastFallbackMouseY !== null) {
+        rawX = e.clientX - runtime.lastFallbackMouseX;
+        rawY = e.clientY - runtime.lastFallbackMouseY;
+      }
+      runtime.lastFallbackMouseX = e.clientX;
+      runtime.lastFallbackMouseY = e.clientY;
     }
+
+    if (rawX === 0 && rawY === 0) return;
+
+    const dx = Math.max(-180, Math.min(180, rawX));
+    const dy = Math.max(-180, Math.min(180, rawY));
+    const sens = 0.0024 * settings.mouseSensitivity;
+
+    // Rotação horizontal 360° contínua sem limites + inclinação vertical completa
+    runtime.cam.yaw += dx * sens;
+    const minP = runtime.cam.mode === 'first' ? -1.52 : -1.28;
+    const maxP = runtime.cam.mode === 'first' ? 1.52 : -0.18;
+    runtime.cam.pitch = Math.max(minP, Math.min(maxP, runtime.cam.pitch - dy * sens));
+
+    runtime.cam.swayX = Math.max(-0.04, Math.min(0.04, (runtime.cam.swayX || 0) - dx * 0.00028 * settings.mouseSensitivity));
+    runtime.cam.swayY = Math.max(-0.032, Math.min(0.032, (runtime.cam.swayY || 0) + dy * 0.00024 * settings.mouseSensitivity));
+
+    if (runtime.cam.mode === 'first') {
+      syncPlayerDirFromYaw();
+    }
+    updateCameraHud();
   });
 
   canvas.addEventListener('mousedown', (e) => {
@@ -2484,56 +3241,29 @@
     }
     if (isUiBlocked()) return;
 
-    if (runtime.cam.mode !== '2d') {
-      runtime.cam.dragging = true;
-      runtime.cam.dragMoved = false;
-      runtime.cam.downX = e.clientX;
-      runtime.cam.downY = e.clientY;
-      runtime.cam.lastX = e.clientX;
-      runtime.cam.lastY = e.clientY;
+    // Se ainda não estiver em gameplay ativo, captura o Pointer Lock sem ação acidental!
+    if (renderer3d && runtime.cam.mode !== '2d' && !isGameplayActive()) {
+      requestGameplayPointerLock();
       return;
     }
-
-    const rect = canvas.getBoundingClientRect();
-    const sx = e.clientX - rect.left;
-    const sy = e.clientY - rect.top;
-    const tx = Math.floor((sx / RENDER_SCALE + runtime.camera.x) / TILE_SIZE);
-    const ty = Math.floor((sy / RENDER_SCALE + runtime.camera.y) / TILE_SIZE);
-
-    if (!isWithinReach(tx, ty, 1.95)) {
-      const facing = getFacingTile();
-      if (e.button === 0) triggerUseAction(facing.x, facing.y, true);
-      return;
+    if (renderer3d && runtime.cam.mode !== '2d' && !isPointerLocked()) {
+      // Tenta promover para Pointer Lock nativo se o cooldown do navegador já tiver passado
+      requestGameplayPointerLock();
     }
 
-    if (e.button === 2) {
-      tryInteractAt(tx, ty);
-      return;
+    if (e.button === 0) {
+      runtime.mouseHeldLeft = true;
+      runtime.holdActionCooldown = 0.28;
+      performPrimaryAction();
+    } else if (e.button === 2) {
+      performSecondaryAction();
     }
-
-    // Clique esquerdo: se for algo interativo (NPC, loja, porta, caixa, coleta ou colheita madura), prioriza interação!
-    if (tryInteractAt(tx, ty)) return;
-    triggerUseAction(tx, ty, tx === Math.round(state.player.x) && ty === Math.round(state.player.y));
   });
 
   window.addEventListener('mouseup', (e) => {
     if (runtime.fishing) runtime.fishing.holding = false;
-    if (runtime.cam.dragging) {
-      const wasDrag = runtime.cam.dragMoved;
-      runtime.cam.dragging = false;
-      if (!wasDrag && !isUiBlocked() && runtime.cam.mode !== '2d') {
-        const hit = getTargetTileForHighlight();
-        if (hit && isWithinReach(hit.x, hit.y, 2.2)) {
-          if (e.button === 2) {
-            tryInteractAt(hit.x, hit.y);
-          } else if (!tryInteractAt(hit.x, hit.y)) {
-            triggerUseAction(hit.x, hit.y, hit.x === Math.round(state.player.x) && hit.y === Math.round(state.player.y));
-          }
-        } else if (e.button === 0) {
-          const facing = getFacingTile();
-          triggerUseAction(facing.x, facing.y, true);
-        }
-      }
+    if (e.button === 0) {
+      runtime.mouseHeldLeft = false;
     }
   });
 
@@ -2541,7 +3271,7 @@
 
   canvas.addEventListener('wheel', (e) => {
     if (isUiBlocked()) return;
-    if (runtime.cam.mode === 'orbit' && !e.shiftKey) {
+    if (runtime.cam.mode === 'orbit' && e.ctrlKey) {
       runtime.cam.dist = Math.max(4.2, Math.min(18.0, runtime.cam.dist + (e.deltaY > 0 ? 0.85 : -0.85)));
       return;
     }
@@ -2551,42 +3281,43 @@
   }, { passive: true });
 
   // Botões da HUD
-  if (btnCamMode) btnCamMode.addEventListener('click', () => { AUDIO.playClick(); cycleCameraMode(); });
-  if (btnCamLook) btnCamLook.addEventListener('click', () => { AUDIO.playClick(); togglePointerLook(); });
-  if (btnCamReset) btnCamReset.addEventListener('click', () => { AUDIO.playClick(); resetCamera360(); });
+  if (btnPause) {
+    btnPause.addEventListener('click', () => {
+      AUDIO.playClick();
+      if (runtime.activeModal === 'pause') closeModal(true);
+      else openPauseMenu();
+    });
+  }
   if (btnStudio) btnStudio.addEventListener('click', () => {
     AUDIO.playClick();
-    if (runtime.activeModal === 'studio') closeModal();
+    if (runtime.activeModal === 'studio') closeModal(true);
     else if (!isUiBlocked()) openStudioModal();
   });
   btnBag.addEventListener('click', () => {
     AUDIO.playClick();
-    if (runtime.activeModal === 'bag') closeModal();
+    if (runtime.activeModal === 'bag') closeModal(true);
     else if (!isUiBlocked()) openBagModal();
   });
   btnCraft.addEventListener('click', () => {
     AUDIO.playClick();
-    if (runtime.activeModal === 'craft') closeModal();
+    if (runtime.activeModal === 'craft') closeModal(true);
     else if (!isUiBlocked()) openCraftModal();
   });
   btnMapInfo.addEventListener('click', () => {
     AUDIO.playClick();
-    if (runtime.activeModal === 'journal') closeModal();
+    if (runtime.activeModal === 'journal') closeModal(true);
     else if (!isUiBlocked()) openJournalModal();
   });
-  btnAudio.addEventListener('click', () => {
-    AUDIO.toggleMute();
-    renderHud();
-  });
-  btnHelp.addEventListener('click', () => {
-    AUDIO.playClick();
-    if (runtime.activeModal === 'help') closeModal();
-    else if (!isUiBlocked()) openHelpModal();
-  });
 
-  btnModalClose.addEventListener('click', closeModal);
+  btnModalClose.addEventListener('click', () => {
+    AUDIO.playClick();
+    closeModal(true);
+  });
   elModalOverlay.addEventListener('click', (e) => {
-    if (e.target === elModalOverlay) closeModal();
+    if (e.target === elModalOverlay) {
+      AUDIO.playClick();
+      closeModal(true);
+    }
   });
 
   // Controles touch
@@ -2640,11 +3371,57 @@
   if (state.dayTotal === 1 && state.timeMinutes === 360) {
     showToast('Bem-vindo a Vale Dourado! Pressione H para ver o guia.');
   }
+  // Avisos da atualização do mundo (itens devolvidos ao baú etc.)
+  if (Array.isArray(state.migrationNotes) && state.migrationNotes.length) {
+    for (const note of state.migrationNotes) showToast(note);
+    delete state.migrationNotes;
+  }
 
-  let lastTs = performance.now();
+  // -------------------- LOOP COM LIMITE DE FPS + CONTADOR --------------------
+  const elFps = document.getElementById('hud-fps');
+  const fpsMeter = { frames: 0, since: performance.now(), workMs: 0 };
+
+  function applyFpsCounterVisibility() {
+    if (elFps) elFps.classList.toggle('hidden', !settings.showFps);
+  }
+
+  function toggleFpsCounter() {
+    settings.showFps = !settings.showFps;
+    applyFpsCounterVisibility();
+    saveSettings();
+  }
+  applyFpsCounterVisibility();
+
+  function updateFpsCounter(now, workMs) {
+    fpsMeter.frames++;
+    fpsMeter.workMs += workMs;
+    const elapsed = now - fpsMeter.since;
+    if (elapsed < 500) return;
+    const fps = (fpsMeter.frames * 1000) / elapsed;
+    const ms = fpsMeter.workMs / fpsMeter.frames;
+    if (elFps && settings.showFps) {
+      elFps.textContent = `${Math.round(fps)} FPS`;
+      elFps.title = `Quadros por segundo (F3) • ${ms.toFixed(1)} ms de CPU por quadro • limite ${settings.fpsLimit}`;
+      elFps.classList.toggle('fps-low', fps < 40);
+      elFps.classList.toggle('fps-mid', fps >= 40 && fps < 55);
+    }
+    fpsMeter.frames = 0;
+    fpsMeter.workMs = 0;
+    fpsMeter.since = now;
+  }
+
+  let lastTs = performance.now();   // último quadro realmente desenhado (dt real)
+  let pacingTs = lastTs;            // relógio de ritmo do limitador de FPS
   function frame(ts) {
-    const dt = Math.min(0.05, (ts - lastTs) / 1000);
+    requestAnimationFrame(frame);
+    // Pula quadros acima do limite escolhido (compensa o resto para manter o ritmo exato, ex.: 180 em monitor 240Hz)
+    const interval = 1000 / (settings.fpsLimit || DEFAULT_FPS_LIMIT);
+    const sincePace = ts - pacingTs;
+    if (sincePace < interval - 1.0) return;
+    pacingTs = sincePace >= interval && sincePace < interval * 3 ? ts - (sincePace % interval) : ts;
+    const dt = Math.min(0.05, Math.max(0.001, (ts - lastTs) / 1000));
     lastTs = ts;
+    const workStart = performance.now();
     update(dt);
     render();
     if (runtime.activeModal === 'studio' && runtime.studioState && runtime.studioState.turntable) {
@@ -2652,7 +3429,7 @@
       if (st.autoSpin) st.yaw += dt * 0.65;
       st.turntable.renderAsset(st.assetId, st.yaw, st.pitch, st.dist, st.matOverride, st.sunAzimuth);
     }
-    requestAnimationFrame(frame);
+    updateFpsCounter(ts, performance.now() - workStart);
   }
   requestAnimationFrame(frame);
 })(window);

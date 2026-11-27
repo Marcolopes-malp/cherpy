@@ -83,7 +83,12 @@ function makeMockElement(id) {
     classList: {
       add: (c) => classes.add(c),
       remove: (c) => classes.delete(c),
-      contains: (c) => classes.has(c)
+      contains: (c) => classes.has(c),
+      toggle: (c, force) => {
+        const on = force === undefined ? !classes.has(c) : !!force;
+        if (on) classes.add(c); else classes.delete(c);
+        return on;
+      }
     },
     appendChild: () => {},
     remove: () => {},
@@ -105,6 +110,77 @@ for (const id of htmlIds) {
   }
 }
 
+let simNow = 1000;
+const docListeners = {};
+const winListeners = {};
+const canvasListeners = {};
+
+function addListener(map, type, fn) {
+  if (!map[type]) map[type] = [];
+  map[type].push(fn);
+}
+function dispatch(map, type, ev = {}) {
+  for (const fn of map[type] || []) fn(ev);
+}
+
+let bootDrawCalls = 0;
+let bootActiveTex = 13;
+const bootBoundTex = new Map();
+let bootBoundFbo = null;
+const bootFboAtt = new Map();
+let bootAttrIdx = 0;
+const bootAttrMap = new Map();
+const bootEnabledAttrs = new Set();
+
+const bootGlMock = {
+  VERTEX_SHADER: 1, FRAGMENT_SHADER: 2, COMPILE_STATUS: 3, LINK_STATUS: 4,
+  DEPTH_TEST: 5, CULL_FACE: 6, BLEND: 7, SRC_ALPHA: 8, ONE_MINUS_SRC_ALPHA: 9,
+  ARRAY_BUFFER: 10, STATIC_DRAW: 11, TEXTURE_2D: 12, TEXTURE0: 13, TEXTURE1: 27, RGBA: 14,
+  UNSIGNED_BYTE: 15, TEXTURE_MIN_FILTER: 16, TEXTURE_MAG_FILTER: 17,
+  TEXTURE_WRAP_S: 18, TEXTURE_WRAP_T: 19, LINEAR_MIPMAP_LINEAR: 20, LINEAR: 21, NEAREST: 28,
+  CLAMP_TO_EDGE: 22, COLOR_BUFFER_BIT: 23, DEPTH_BUFFER_BIT: 24, FLOAT: 25, TRIANGLES: 26,
+  FRAMEBUFFER: 29, RENDERBUFFER: 30, DEPTH_COMPONENT16: 31, COLOR_ATTACHMENT0: 32,
+  DEPTH_ATTACHMENT: 33, FRAMEBUFFER_COMPLETE: 34,
+  createShader: () => ({}), shaderSource: () => {}, compileShader: () => {},
+  getShaderParameter: () => true, getShaderInfoLog: () => '',
+  createProgram: () => ({ id: Math.random() }), attachShader: () => {}, linkProgram: () => {},
+  getProgramParameter: () => true, getProgramInfoLog: () => '', useProgram: () => {},
+  getAttribLocation: (p, n) => { const k = `${p.id}:${n}`; if (!bootAttrMap.has(k)) bootAttrMap.set(k, bootAttrIdx++); return bootAttrMap.get(k); },
+  getUniformLocation: () => ({}),
+  enable: () => {}, disable: () => {}, blendFunc: () => {}, depthMask: () => {},
+  createBuffer: () => ({}), bindBuffer: () => {}, bufferData: () => {}, bufferSubData: () => {}, deleteBuffer: () => {},
+  createTexture: () => ({ texId: Math.random() }),
+  bindTexture: (_t, tex) => { bootBoundTex.set(bootActiveTex, tex); },
+  texImage2D: () => {}, generateMipmap: () => {},
+  texParameteri: () => {}, deleteTexture: () => {},
+  activeTexture: (u) => { bootActiveTex = u; },
+  createFramebuffer: () => ({ fboId: Math.random() }),
+  bindFramebuffer: (_t, fbo) => { bootBoundFbo = fbo; },
+  createRenderbuffer: () => ({}), bindRenderbuffer: () => {}, renderbufferStorage: () => {},
+  framebufferTexture2D: (_t, _a, _tt, tex) => { if (bootBoundFbo) bootFboAtt.set(bootBoundFbo, tex); },
+  framebufferRenderbuffer: () => {},
+  checkFramebufferStatus: () => 34,
+  deleteFramebuffer: () => {}, deleteRenderbuffer: () => {},
+  viewport: () => {}, clearColor: () => {}, clear: () => {},
+  enableVertexAttribArray: (i) => { bootEnabledAttrs.add(i); },
+  disableVertexAttribArray: (i) => { bootEnabledAttrs.delete(i); },
+  vertexAttribPointer: () => {},
+  uniform1i: () => {}, uniform1f: () => {}, uniform3fv: () => {}, uniform4fv: () => {}, uniformMatrix4fv: () => {},
+  drawArrays: () => { bootDrawCalls++; }
+};
+
+elements['gl-canvas'].getContext = () => bootGlMock;
+elements['game-canvas'].addEventListener = (t, fn) => addListener(canvasListeners, t, fn);
+let pointerLockLastOptions = undefined;
+elements['game-canvas'].requestPointerLock = (opts) => {
+  // Garantir compatibilidade macOS: nunca passar { unadjustedMovement: true }!
+  pointerLockLastOptions = opts;
+  assert.strictEqual(opts, undefined, 'requestPointerLock must be called without options on macOS to avoid NotSupportedError');
+  sandbox.document.pointerLockElement = elements['game-canvas'];
+  dispatch(docListeners, 'pointerlockchange');
+  return Promise.resolve();
+};
+
 const sandbox = {
   console,
   Math,
@@ -118,6 +194,7 @@ const sandbox = {
   String,
   Boolean,
   Error,
+  Promise,
   Float32Array,
   Uint8Array,
   ArrayBuffer,
@@ -125,21 +202,29 @@ const sandbox = {
   TextEncoder,
   setTimeout: () => 0,
   clearTimeout: () => {},
-  performance: { now: () => 1000 },
-  requestAnimationFrame: () => 1,
+  performance: { now: () => simNow },
+  requestAnimationFrame: (cb) => { sandbox._rafCb = cb; return 1; },
   localStorage: {
     _data: {},
     getItem(k) { return this._data[k] ?? null; },
     setItem(k, v) { this._data[k] = String(v); }
   },
   document: {
+    pointerLockElement: null,
+    exitPointerLock: () => {
+      if (sandbox.document.pointerLockElement) {
+        sandbox.document.pointerLockElement = null;
+        dispatch(docListeners, 'pointerlockchange');
+      }
+    },
+    addEventListener: (t, fn) => addListener(docListeners, t, fn),
     getElementById: (id) => elements[id] || makeMockElement(id),
     createElement: (tag) => (tag === 'canvas' ? makeMockCanvas() : makeMockElement(tag)),
     querySelectorAll: () => []
   },
   innerWidth: 960,
   innerHeight: 600,
-  addEventListener: () => {}
+  addEventListener: (t, fn) => addListener(winListeners, t, fn)
 };
 sandbox.window = sandbox;
 sandbox.globalThis = sandbox;
@@ -236,7 +321,7 @@ const glMock = {
   },
   getUniformLocation: () => ({}),
   enable: () => {}, disable: () => {}, blendFunc: () => {}, depthMask: () => {},
-  createBuffer: () => ({}), bindBuffer: () => {}, bufferData: () => {}, deleteBuffer: () => {},
+  createBuffer: () => ({}), bindBuffer: () => {}, bufferData: () => {}, bufferSubData: () => {}, deleteBuffer: () => {},
   createTexture: () => ({ texId: Math.random() }),
   bindTexture: (_target, tex) => { boundTex.set(activeTexUnit, tex); },
   texImage2D: () => {}, generateMipmap: () => {},
@@ -253,7 +338,7 @@ const glMock = {
   enableVertexAttribArray: (idx) => { enabledAttrs.add(idx); },
   disableVertexAttribArray: (idx) => { enabledAttrs.delete(idx); },
   vertexAttribPointer: () => {},
-  uniform1i: () => {}, uniform1f: () => {}, uniform3fv: () => {}, uniformMatrix4fv: () => {},
+  uniform1i: () => {}, uniform1f: () => {}, uniform3fv: () => {}, uniform4fv: () => {}, uniformMatrix4fv: () => {},
   drawArrays: () => {
     if (boundFbo) {
       const fboTex = fboAttachments.get(boundFbo);
@@ -280,6 +365,33 @@ r3.renderScene(testState, testRuntime, { mode: 'orbit', yaw: -0.28, pitch: -0.46
 testRuntime.animTick = 26;
 r3.renderScene(testState, testRuntime, { mode: 'orbit', yaw: -0.28, pitch: -0.46, dist: 10.6 });
 assert.ok(drawCalls > 10, '3D orbit scene should emit draw calls');
+// Colinas/montanhas/bosques do horizonte nunca podem invadir o mapa jogável (bug: jogador "dentro" de colina)
+{
+  const hv = r3.debugHorizonVerts();
+  assert.ok(hv && hv.length > 0, 'Horizon mesh should be built');
+  let intrusions = 0;
+  for (let i = 0; i < hv.length; i += 13) {
+    const x = hv[i], y = hv[i + 1], z = hv[i + 2];
+    if (y > 0.05 && x > 0.5 && x < sandbox.ValeDourado.DATA.MAP_WIDTH - 0.5 && z > 0.5 && z < sandbox.ValeDourado.DATA.MAP_HEIGHT - 0.5) intrusions++;
+  }
+  assert.strictEqual(intrusions, 0, `Horizon geometry intrudes into the playable map (${intrusions} vertices)`);
+}
+// Câmera de 3ª pessoa ao lado do paredão da cachoeira não pode colapsar para dentro da cabeça do personagem
+{
+  const camState = sandbox.ValeDourado.STATE.createNewGameState();
+  camState.player.x = 14;
+  camState.player.y = 2;
+  for (const yaw of [0, Math.PI / 2]) {
+    const v = r3.debugCameraVectors(camState, { mode: 'orbit', yaw, pitch: -0.46, dist: 10.6 });
+    const d = Math.hypot(v.eye[0] - v.target[0], v.eye[1] - v.target[1], v.eye[2] - v.target[2]);
+    assert.ok(d > 5, `Orbit camera collapsed next to the cliff (yaw ${yaw.toFixed(2)}, dist ${d.toFixed(2)})`);
+  }
+  // Atrás do paredão a câmera é puxada para fora da pedra (não atravessa)
+  camState.player.x = 20;
+  camState.player.y = 4;
+  const vb = r3.debugCameraVectors(camState, { mode: 'orbit', yaw: Math.PI, pitch: -0.3, dist: 10.6 });
+  assert.ok(vb.eye[2] > 2.0 || vb.eye[1] > 4.9, 'Camera must not sit inside the cliff rock');
+}
 const rayHit = r3.screenToTile(480, 300);
 assert.ok(rayHit && Number.isFinite(rayHit.x) && Number.isFinite(rayHit.y), '3D raycast should hit ground');
 const projected = r3.projectToScreen(testState.player.x + 0.5, 1.0, testState.player.y + 0.5);
@@ -287,7 +399,18 @@ assert.ok(projected && Number.isFinite(projected.x) && Number.isFinite(projected
 
 testState.timeMinutes = 1260; // noite com estrelas
 testState.weather = 'rainy';
-r3.renderScene(testState, testRuntime, { mode: 'first', yaw: 3.14, pitch: 0.15, dist: 9.5 });
+r3.renderScene(testState, testRuntime, { mode: 'first', yaw: 2.68, pitch: -0.25, dist: 9.5, jumpY: 0.2, fovBoost: 0.08 });
+const fpHit = r3.raycastTarget(480, 300, testState, 5.2);
+assert.ok(fpHit && Number.isFinite(fpHit.x) && Number.isFinite(fpHit.y), 'First-person 3D raycastTarget should hit terrain/object');
+
+// Testar Viewmodel em 1ª pessoa com semente, recurso, consumível e mão vazia
+testState.inventory[0] = { id: 'parsnip_seed', qty: 5, quality: 0 };
+testState.selectedSlot = 0;
+r3.renderScene(testState, testRuntime, { mode: 'first', yaw: 2.68, pitch: -0.1, dist: 9.5 });
+testState.inventory[0] = { id: 'coffee', qty: 1, quality: 0 };
+r3.renderScene(testState, testRuntime, { mode: 'first', yaw: 2.68, pitch: -0.1, dist: 9.5 });
+testState.inventory[0] = null;
+r3.renderScene(testState, testRuntime, { mode: 'first', yaw: 2.68, pitch: -0.1, dist: 9.5 });
 
 // Testar reconstrução de terreno, céu e vegetações nas 4 estações
 for (let sIdx = 0; sIdx < 4; sIdx++) {
@@ -316,4 +439,56 @@ for (const spec of A3D.ASSET_SPECS) {
   assert.strictEqual(dv.getUint32(8, true), glb.byteLength, `GLB total length mismatch for ${spec.id}`);
 }
 
-console.log(`Browser + PBR V2Fun 3D/360 + GLB test OK: ${Object.keys(ITEMS).length} itens, ${A3D.ASSET_SPECS.length} ativos GLB e ${drawCalls} draw calls!`);
+// Validar máquina de estados de Pointer Lock estilo Minecraft (Captura, Rotação 360°, Anti-Jump, ESC -> Pausa, Inventário -> Libera e Retoma!)
+assert.strictEqual(sandbox.document.pointerLockElement, null, 'Pointer should start unlocked before user gesture');
+dispatch(canvasListeners, 'mousedown', { button: 0 });
+assert.strictEqual(sandbox.document.pointerLockElement, elements['game-canvas'], 'Clicking canvas should acquire Pointer Lock');
+
+// Verificar proteção contra saltos bruscos nos primeiros 55ms após travar o cursor e rotação fluida imediata
+const compassBefore = elements['hud-compass'].textContent;
+dispatch(winListeners, 'mousemove', { movementX: 500, movementY: -400 }); // spike > 95px nos primeiros 55ms ignorado!
+assert.strictEqual(elements['hud-compass'].textContent, compassBefore, 'Initial warp spike must not jump camera');
+dispatch(winListeners, 'mousemove', { movementX: 35, movementY: -10 }); // movimento legítimo funciona imediatamente mesmo no 1º instante!
+assert.notStrictEqual(elements['hud-compass'].textContent, compassBefore, 'Valid mouse movement should rotate 1st-person camera immediately');
+
+// Simular ESC nativo liberando o Pointer Lock -> deve abrir automaticamente o Menu de Pausa!
+sandbox.document.pointerLockElement = null;
+dispatch(docListeners, 'pointerlockchange');
+assert.strictEqual(elements['modal-overlay'].classList.contains('hidden'), false, 'Releasing Pointer Lock via ESC must open Pause Menu');
+assert.ok(elements['modal-title'].textContent.includes('Pausado'), 'Modal title must indicate Pause Menu');
+
+// Fechar pausa e abrir Inventário (I) -> deve liberar cursor sem cair na tela de pausa por cima!
+dispatch(winListeners, 'keydown', { code: 'Escape', preventDefault: () => {} });
+assert.strictEqual(sandbox.document.pointerLockElement, elements['game-canvas'], 'Closing Pause Menu should recapture Pointer Lock');
+dispatch(winListeners, 'keydown', { code: 'KeyI', preventDefault: () => {} });
+assert.strictEqual(sandbox.document.pointerLockElement, null, 'Opening Inventory must release Pointer Lock');
+assert.ok(elements['modal-title'].textContent.includes('Mochila'), 'Inventory modal should remain active without Pause override');
+dispatch(winListeners, 'keydown', { code: 'KeyI', preventDefault: () => {} });
+assert.strictEqual(sandbox.document.pointerLockElement, elements['game-canvas'], 'Closing Inventory should recapture Pointer Lock');
+
+// Simular frames reais do loop principal com WASD + Shift + Espaço + troca de hotbar pressionados!
+assert.strictEqual(typeof sandbox._rafCb, 'function', 'Game loop requestAnimationFrame should be registered');
+dispatch(winListeners, 'keydown', { code: 'KeyW', preventDefault: () => {} });
+dispatch(winListeners, 'keydown', { code: 'KeyD', preventDefault: () => {} });
+dispatch(winListeners, 'keydown', { code: 'ShiftLeft', preventDefault: () => {} });
+dispatch(winListeners, 'keydown', { code: 'Space', preventDefault: () => {} });
+dispatch(winListeners, 'keydown', { code: 'Digit2', preventDefault: () => {} });
+for (let f = 1; f <= 15; f++) {
+  simNow += 32;
+  sandbox._rafCb(simNow);
+}
+dispatch(winListeners, 'keyup', { code: 'KeyW' });
+dispatch(winListeners, 'keyup', { code: 'KeyD' });
+dispatch(winListeners, 'keyup', { code: 'ShiftLeft' });
+dispatch(winListeners, 'keyup', { code: 'Space' });
+assert.strictEqual(sandbox.document.pointerLockElement, elements['game-canvas'], 'WASD + Jump + Sprint frames must keep Pointer Lock active without errors');
+
+// Limite de FPS: quadros mais rápidos que 180 FPS (monitor 240Hz) não devem rodar update/render
+const drawsBefore = bootDrawCalls;
+sandbox._rafCb(simNow + 1.0);
+assert.strictEqual(bootDrawCalls, drawsBefore, 'Frames above the FPS limit must be skipped');
+simNow += 6;
+sandbox._rafCb(simNow);
+assert.ok(bootDrawCalls > drawsBefore, 'Frames within the FPS limit must render');
+
+console.log(`Browser + 1st-Person Pointer Lock + PBR V2Fun 3D/360 + GLB test OK: ${Object.keys(ITEMS).length} itens, ${A3D.ASSET_SPECS.length} ativos GLB e ${drawCalls} draw calls!`);

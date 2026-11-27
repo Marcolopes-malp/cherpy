@@ -11,6 +11,10 @@
   const {
     MAP_WIDTH,
     MAP_HEIGHT,
+    LEGACY_MAP_WIDTH,
+    LEGACY_MAP_HEIGHT,
+    VILLAGE_OFFSET_X,
+    VILLAGE_OFFSET_Y,
     DAYS_PER_SEASON,
     INVENTORY_SIZE,
     SEASONS,
@@ -20,6 +24,8 @@
     CROPS,
     ITEMS,
     CRAFTING_RECIPES,
+    COOKING_RECIPES,
+    SHIRT_COLORS,
     SHOP_UPGRADES,
     NPCS,
     getMixedCropForSeason
@@ -28,13 +34,24 @@
   const {
     tileKey,
     inBounds,
-    isFarmArea,
     createBaseMap,
     generateInitialObjects,
+    getForageSpots,
+    isInLegacyValley,
+    isInsideHouse,
+    isNearRiver,
+    isNearWaterfall,
     isAdjacentToWater
   } = WORLD;
 
   const SAVE_KEY = 'vale_dourado_save_v1';
+  const SAVE_VERSION = 2;
+  // Revisão do layout do mundo (2 = natureza sem estradas de pedra; 3 = casa ampliada com interior;
+  // 4 = rio nascendo na cachoeira e fazendo curvas pelo vale)
+  const WORLD_VERSION = 4;
+  const STORAGE_SIZE = 36;
+  // Ponto de despertar: dentro de casa, ao lado da cama
+  const PLAYER_SPAWN = { x: VILLAGE_OFFSET_X + 5, y: VILLAGE_OFFSET_Y + 2 };
 
   function createEmptyInventory() {
     return new Array(INVENTORY_SIZE).fill(null);
@@ -66,7 +83,8 @@
     }
 
     return {
-      version: 1,
+      version: SAVE_VERSION,
+      worldVersion: WORLD_VERSION,
       dayTotal: 1,
       dayOfSeason: 1,
       seasonIndex: 0,
@@ -85,10 +103,11 @@
       },
       upgradesPurchased: [],
       player: {
-        x: 7,
-        y: 8.2,
+        x: PLAYER_SPAWN.x,
+        y: PLAYER_SPAWN.y,
         dir: 'down',
-        speedBoostUntil: 0
+        speedBoostUntil: 0,
+        shirtColor: SHIRT_COLORS[0]
       },
       tiles,
       tilled: {}, // key -> { watered: bool, crop: { id, stageDays, ready, isRegrow } | null }
@@ -101,7 +120,9 @@
         fishCaught: 0,
         daysPlayed: 1
       },
-      lastDaySummary: null
+      lastDaySummary: null,
+      storage: new Array(STORAGE_SIZE).fill(null), // Baú da casa
+      house: { fireOn: true, warmedToday: false }
     };
   }
 
@@ -193,9 +214,13 @@
     return true;
   }
 
-  function isTileBlockedForMovement(state, tx, ty) {
+  // opts.npc: moradores não entram na água (o jogador entra e atravessa nadando)
+  function isTileBlockedForMovement(state, tx, ty, opts = null) {
     if (!inBounds(tx, ty)) return true;
+    // Borda do mundo nunca é atravessável (inclusive onde o rio sai do mapa)
+    if (tx === 0 || ty === 0 || tx === MAP_WIDTH - 1 || ty === MAP_HEIGHT - 1) return true;
     const tile = state.tiles[ty][tx];
+    if (tile === TILES.WATER) return !!(opts && opts.npc);
     if (SOLID_TILES.has(tile)) return true;
     const obj = state.objects[tileKey(tx, ty)];
     if (obj && (obj.type === 'tree' || obj.type === 'rock' || obj.type === 'wood_fence' || obj.type === 'sprinkler' || obj.type === 'scarecrow')) {
@@ -230,7 +255,8 @@
   }
 
   function canTillTile(state, tx, ty) {
-    if (!inBounds(tx, ty) || !isFarmArea(tx, ty)) return false;
+    // Mundo aberto: dá para arar qualquer grama ou terra livre do mapa (não só a fazenda original)
+    if (!inBounds(tx, ty)) return false;
     const t = state.tiles[ty][tx];
     if (t !== TILES.DIRT && t !== TILES.GRASS && t !== TILES.GRASS_FLOWER) return false;
     const key = tileKey(tx, ty);
@@ -320,11 +346,14 @@
 
     // Colocar objetos (Aspersor, Espantalho, Cerca)
     if (def.category === 'placeable') {
+      if (inBounds(tx, ty) && state.tiles[ty][tx] === TILES.WATER) {
+        return { ok: false, message: 'Não dá para construir na água.' };
+      }
+      if (inBounds(tx, ty) && (state.tiles[ty][tx] === TILES.HOUSE_FLOOR || state.tiles[ty][tx] === TILES.DOOR)) {
+        return { ok: false, message: 'Não dá para construir dentro de casa.' };
+      }
       if (!inBounds(tx, ty) || isTileBlockedForMovement(state, tx, ty) || isTileOccupiedByEntity(state, tx, ty)) {
         return { ok: false, message: 'Não é possível colocar aqui.' };
-      }
-      if (!isFarmArea(tx, ty)) {
-        return { ok: false, message: 'Só é possível construir na fazenda.' };
       }
       const existingPlot = state.tilled[key];
       if (existingPlot && existingPlot.crop) {
@@ -476,10 +505,14 @@
             const stoneQty = 2 + Math.floor(rng() * 2);
             addItem(state, 'stone', stoneQty);
             const bonus = [];
-            if (rng() < 0.38) {
-              addItem(state, 'copper_ore', 1);
+            // Pedras da Pedreira da Montanha são ricas em minério
+            const copperChance = obj.rich ? 0.68 : 0.38;
+            const quartzChance = obj.rich ? 0.30 : 0.14;
+            if (rng() < copperChance) {
+              const copperQty = obj.rich && rng() < 0.35 ? 2 : 1;
+              addItem(state, 'copper_ore', copperQty);
               bonus.push('copper_ore');
-            } else if (rng() < 0.14) {
+            } else if (rng() < quartzChance) {
               addItem(state, 'quartz', 1);
               bonus.push('quartz');
             }
@@ -635,6 +668,76 @@
     return { ok: true, itemId: recipe.outputId, qty: recipe.outputQty };
   }
 
+  // -------------------- CASA: FOGÃO, BAÚ, LAREIRA, GUARDA-ROUPA --------------------
+
+  function cookRecipe(state, recipeId) {
+    const recipe = COOKING_RECIPES.find((r) => r.id === recipeId);
+    if (!recipe) return { ok: false, message: 'Receita desconhecida.' };
+    for (const ing of recipe.ingredients) {
+      if (getItemCount(state, ing.id) < ing.qty) {
+        return { ok: false, message: 'Faltam ingredientes!' };
+      }
+    }
+    for (const ing of recipe.ingredients) removeItemById(state, ing.id, ing.qty);
+    if (!addItem(state, recipe.outputId, recipe.outputQty, 0)) {
+      // Devolve os ingredientes se não couber o prato
+      for (const ing of recipe.ingredients) addItem(state, ing.id, ing.qty, 0);
+      return { ok: false, message: 'Mochila cheia!' };
+    }
+    return { ok: true, itemId: recipe.outputId, qty: recipe.outputQty };
+  }
+
+  function ensureStorage(state) {
+    if (!Array.isArray(state.storage)) state.storage = [];
+    while (state.storage.length < STORAGE_SIZE) state.storage.push(null);
+    return state.storage;
+  }
+
+  // Mochila -> Baú (pilha inteira; junta com pilhas iguais)
+  function moveToStorage(state, slotIndex) {
+    const slot = state.inventory[slotIndex];
+    if (!slot) return { ok: false };
+    const def = ITEMS[slot.id];
+    if (def && def.category === 'tool') return { ok: false, message: 'Ferramentas ficam com você!' };
+    const storage = ensureStorage(state);
+    const quality = slot.quality || 0;
+    let target = storage.findIndex((st) => st && st.id === slot.id && (st.quality || 0) === quality);
+    if (target < 0) target = storage.findIndex((st) => !st);
+    if (target < 0) return { ok: false, message: 'O baú está cheio!' };
+    if (storage[target]) storage[target].qty += slot.qty;
+    else storage[target] = { id: slot.id, qty: slot.qty, quality };
+    state.inventory[slotIndex] = null;
+    return { ok: true, itemId: slot.id, qty: slot.qty };
+  }
+
+  // Baú -> Mochila
+  function moveFromStorage(state, storageIndex) {
+    const storage = ensureStorage(state);
+    const st = storage[storageIndex];
+    if (!st) return { ok: false };
+    if (!addItem(state, st.id, st.qty, st.quality || 0)) return { ok: false, message: 'Mochila cheia!' };
+    storage[storageIndex] = null;
+    return { ok: true, itemId: st.id, qty: st.qty };
+  }
+
+  function toggleFireplace(state) {
+    state.house = state.house || { fireOn: true, warmedToday: false };
+    state.house.fireOn = !state.house.fireOn;
+    let energyGain = 0;
+    if (state.house.fireOn && !state.house.warmedToday) {
+      state.house.warmedToday = true;
+      energyGain = Math.min(15, state.maxEnergy - state.energy);
+      state.energy += energyGain;
+    }
+    return { ok: true, fireOn: state.house.fireOn, energyGain };
+  }
+
+  function setShirtColor(state, color) {
+    if (!SHIRT_COLORS.includes(color)) return { ok: false };
+    state.player.shirtColor = color;
+    return { ok: true, color };
+  }
+
   function giveGiftToNpc(state, npcId, slotIndex) {
     const npc = NPCS[npcId];
     const rel = state.relationships[npcId];
@@ -785,15 +888,14 @@
       }
     }
 
-    // 6. Respawn leve de coleta silvestre no bosque sul & ocasional mato
-    const forageSpots = [
-      [28, 19], [34, 20], [26, 22], [36, 23], [32, 24], [29, 24], [37, 19]
-    ];
-    const foragePool = ['wild_berry', 'golden_flower', 'mushroom'];
-    for (const [fx, fy] of forageSpots) {
-      const k = tileKey(fx, fy);
-      if (!state.objects[k] && rng() < 0.35) {
-        const picked = foragePool[Math.floor(rng() * foragePool.length)];
+    // 6. Respawn de coleta silvestre pelas florestas, bosque e prado do mundo aberto
+    for (const spot of getForageSpots()) {
+      const k = tileKey(spot.x, spot.y);
+      const t = state.tiles[spot.y] && state.tiles[spot.y][spot.x];
+      if (t !== TILES.GRASS && t !== TILES.GRASS_FLOWER) continue;
+      if (state.objects[k] || state.tilled[k]) continue;
+      if (rng() < 0.35) {
+        const picked = spot.pool[Math.floor(rng() * spot.pool.length) % spot.pool.length];
         state.objects[k] = { type: 'forage', itemId: picked };
       }
     }
@@ -801,11 +903,12 @@
     // 7. Reset diário do jogador e NPCs
     state.timeMinutes = 360;
     state.energy = passedOut ? Math.round(state.maxEnergy * 0.7) : state.maxEnergy;
-    state.player.x = 7;
-    state.player.y = 8.2;
+    state.player.x = PLAYER_SPAWN.x;
+    state.player.y = PLAYER_SPAWN.y;
     state.player.dir = 'down';
     state.stats.daysPlayed += 1;
 
+    if (state.house) state.house.warmedToday = false;
     for (const rel of Object.values(state.relationships)) {
       rel.talkedToday = false;
       rel.giftedToday = false;
@@ -831,14 +934,189 @@
     return JSON.stringify(state);
   }
 
+  function shiftKeyedMap(map, dx, dy) {
+    const out = {};
+    for (const [k, v] of Object.entries(map || {})) {
+      const [x, y] = k.split(',').map(Number);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+      out[tileKey(x + dx, y + dy)] = v;
+    }
+    return out;
+  }
+
+  // Converte saves do vale antigo (42x28) para o mundo aberto (vila deslocada para o centro)
+  function migrateLegacySave(parsed) {
+    const dx = VILLAGE_OFFSET_X;
+    const dy = VILLAGE_OFFSET_Y;
+    const tiles = createBaseMap();
+    const isOpen = (x, y) => {
+      const t = tiles[y] && tiles[y][x];
+      return t === TILES.GRASS || t === TILES.GRASS_FLOWER || t === TILES.DIRT;
+    };
+
+    const objects = {};
+    for (const [k, obj] of Object.entries(shiftKeyedMap(parsed.objects, dx, dy))) {
+      const [x, y] = k.split(',').map(Number);
+      if (isOpen(x, y)) objects[k] = obj;
+    }
+    // Regiões novas do mundo recebem árvores, pedras e coletas próprias
+    for (const [k, obj] of Object.entries(generateInitialObjects(tiles))) {
+      const [x, y] = k.split(',').map(Number);
+      if (!isInLegacyValley(x, y) && !objects[k]) objects[k] = obj;
+    }
+
+    const tilled = {};
+    for (const [k, plot] of Object.entries(shiftKeyedMap(parsed.tilled, dx, dy))) {
+      const [x, y] = k.split(',').map(Number);
+      if (isOpen(x, y) && !objects[k]) tilled[k] = plot;
+    }
+
+    parsed.tiles = tiles;
+    parsed.objects = objects;
+    parsed.tilled = tilled;
+    if (parsed.player) {
+      parsed.player.x = (Number(parsed.player.x) || 7) + dx;
+      parsed.player.y = (Number(parsed.player.y) || 8.2) + dy;
+    }
+    for (const [id, npc] of Object.entries(NPCS)) {
+      const pos = parsed.npcStates && parsed.npcStates[id];
+      if (pos) {
+        pos.x = (Number(pos.x) || npc.homeX - dx) + dx;
+        pos.y = (Number(pos.y) || npc.homeY - dy) + dy;
+      }
+    }
+    parsed.version = SAVE_VERSION;
+    parsed.worldVersion = WORLD_VERSION;
+    return parsed;
+  }
+
+  // Atualiza saves feitos com um layout de mundo antigo (ex.: com estradas de pedra nas regiões novas):
+  // as estradas somem e a natureza (árvores, pedras, mato) volta a ocupar os corredores onde elas passavam.
+  // Objetos feitos pelo jogador (devolvidos ao baú se o lugar deixar de existir) e objetos da natureza
+  const PLAYER_PLACED_TYPES = new Set(['sprinkler', 'scarecrow', 'wood_fence']);
+  const NATURAL_TYPES = new Set(['tree', 'rock', 'weed', 'forage']);
+
+  // Guarda no baú da casa (ou na mochila, se o baú estiver cheio)
+  function stashForPlayer(state, itemId, qty) {
+    const storage = ensureStorage(state);
+    let idx = storage.findIndex((st) => st && st.id === itemId && (st.quality || 0) === 0);
+    if (idx < 0) idx = storage.findIndex((st) => !st);
+    if (idx >= 0) {
+      if (storage[idx]) storage[idx].qty += qty;
+      else storage[idx] = { id: itemId, qty, quality: 0 };
+      return true;
+    }
+    return addItem(state, itemId, qty, 0);
+  }
+
+  function refreshWorldLayout(parsed, oldTiles, newTiles) {
+    const fromVersion = parsed.worldVersion || 1;
+    const isOpen = (t) => t === TILES.GRASS || t === TILES.GRASS_FLOWER || t === TILES.DIRT;
+    // Onde nenhum objeto pode ficar: água, pedra/paredes/móveis (sólidos) e o interior da casa
+    const blocksObjects = (t) => t === undefined || t === TILES.WATER || SOLID_TILES.has(t) ||
+      t === TILES.HOUSE_FLOOR || t === TILES.DOOR;
+    // Estradas, pontes e trechos de rio antigo que viraram terra recebem natureza de volta
+    const wasRoad = (t) => t === TILES.PATH || t === TILES.BRIDGE || t === TILES.LAMP || t === TILES.FLOWER_BED || t === TILES.WATER;
+    const sameSize = Array.isArray(oldTiles) && oldTiles.length === MAP_HEIGHT &&
+      Array.isArray(oldTiles[0]) && oldTiles[0].length === MAP_WIDTH;
+    parsed.objects = parsed.objects || {};
+    parsed.tilled = parsed.tilled || {};
+    const refunds = {};
+    const refund = (id) => { refunds[id] = (refunds[id] || 0) + 1; };
+
+    // Só sai o que ficou em cima de água/pedra/parede (cercas em caminho, ponte e píer continuam no lugar)
+    for (const k of Object.keys(parsed.objects)) {
+      const [x, y] = k.split(',').map(Number);
+      const nt = newTiles[y] ? newTiles[y][x] : undefined;
+      if (!blocksObjects(nt)) continue;
+      const obj = parsed.objects[k];
+      if (obj && PLAYER_PLACED_TYPES.has(obj.type) && ITEMS[obj.type]) refund(obj.type);
+      delete parsed.objects[k];
+    }
+    // Canteiros só existem em terra arável; a planta que estava lá volta como colheita (se pronta) ou semente
+    for (const k of Object.keys(parsed.tilled)) {
+      const [x, y] = k.split(',').map(Number);
+      const nt = newTiles[y] ? newTiles[y][x] : undefined;
+      if (nt !== undefined && isOpen(nt)) continue;
+      const plot = parsed.tilled[k];
+      const cropDef = plot && plot.crop ? CROPS[plot.crop.id] : null;
+      if (cropDef) refund(plot.crop.ready && ITEMS[plot.crop.id] ? plot.crop.id : cropDef.seedId);
+      delete parsed.tilled[k];
+    }
+    // Rio novo (v4): clareira da cachoeira e margens livres, igual a um mundo novo (só objetos da natureza)
+    if (fromVersion < 4) {
+      for (const k of Object.keys(parsed.objects)) {
+        const [x, y] = k.split(',').map(Number);
+        if (isInLegacyValley(x, y)) continue;
+        const obj = parsed.objects[k];
+        if (!obj || !NATURAL_TYPES.has(obj.type)) continue;
+        if (isNearWaterfall(x, y) || isNearRiver(x, y, 1)) delete parsed.objects[k];
+      }
+    }
+    const refundIds = Object.keys(refunds);
+    if (refundIds.length) {
+      for (const id of refundIds) stashForPlayer(parsed, id, refunds[id]);
+      const list = refundIds.map((id) => `${refunds[id]}x ${ITEMS[id] ? ITEMS[id].name : id}`).join(', ');
+      parsed.migrationNotes = (parsed.migrationNotes || []).concat([
+        `O vale mudou! O que ficava onde agora passa o rio ou a casa foi guardado no baú: ${list}.`
+      ]);
+    }
+    if (!sameSize) return;
+
+    const keepClear = [[Math.round(parsed.player ? parsed.player.x : 0), Math.round(parsed.player ? parsed.player.y : 0)]];
+    for (const pos of Object.values(parsed.npcStates || {})) keepClear.push([Math.round(pos.x), Math.round(pos.y)]);
+
+    const fresh = generateInitialObjects(newTiles);
+    for (const [k, obj] of Object.entries(fresh)) {
+      const [x, y] = k.split(',').map(Number);
+      if (isInLegacyValley(x, y)) continue; // fazenda e vila originais ficam intocadas
+      if (parsed.objects[k] || parsed.tilled[k]) continue;
+      if (keepClear.some(([cx, cy]) => Math.abs(cx - x) <= 1 && Math.abs(cy - y) <= 1)) continue;
+      let nearRemovedRoad = false;
+      for (let dy = -1; dy <= 1 && !nearRemovedRoad; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const ox = x + dx, oy = y + dy;
+          if (!inBounds(ox, oy)) continue;
+          if (wasRoad(oldTiles[oy][ox]) && isOpen(newTiles[oy][ox])) { nearRemovedRoad = true; break; }
+        }
+      }
+      if (nearRemovedRoad) parsed.objects[k] = obj;
+    }
+  }
+
   function deserializeState(raw) {
     if (!raw) return null;
     try {
       const parsed = JSON.parse(raw);
-      if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.inventory)) return null;
-      // Garantir que o mapa base e objetos existam intactos
-      if (!Array.isArray(parsed.tiles) || parsed.tiles.length !== MAP_HEIGHT) {
-        parsed.tiles = createBaseMap();
+      if (!parsed || !Array.isArray(parsed.inventory)) return null;
+      if (parsed.version === 1) {
+        const legacySize = Array.isArray(parsed.tiles) &&
+          parsed.tiles.length === LEGACY_MAP_HEIGHT &&
+          Array.isArray(parsed.tiles[0]) && parsed.tiles[0].length === LEGACY_MAP_WIDTH;
+        if (legacySize || !Array.isArray(parsed.tiles)) migrateLegacySave(parsed);
+        else parsed.version = SAVE_VERSION;
+      }
+      if (parsed.version !== SAVE_VERSION) return null;
+      // O mapa base nunca muda durante o jogo: sempre regenerado do layout atual
+      const freshTiles = createBaseMap();
+      if ((parsed.worldVersion || 1) < WORLD_VERSION) refreshWorldLayout(parsed, parsed.tiles, freshTiles);
+      parsed.tiles = freshTiles;
+      parsed.worldVersion = WORLD_VERSION;
+      // Campos novos (saves antigos)
+      ensureStorage(parsed);
+      if (!parsed.house) parsed.house = { fireOn: true, warmedToday: false };
+      if (parsed.player && !SHIRT_COLORS.includes(parsed.player.shirtColor)) parsed.player.shirtColor = SHIRT_COLORS[0];
+      // Jogador nunca carrega preso dentro de parede/móvel
+      if (parsed.player && isTileBlockedForMovement(parsed, Math.round(parsed.player.x), Math.round(parsed.player.y))) {
+        parsed.player.x = PLAYER_SPAWN.x;
+        parsed.player.y = PLAYER_SPAWN.y;
+      }
+      if (!parsed.npcStates) parsed.npcStates = {};
+      for (const npc of Object.values(NPCS)) {
+        if (!parsed.npcStates[npc.id]) parsed.npcStates[npc.id] = { x: npc.homeX, y: npc.homeY, dir: 'down' };
+        if (parsed.relationships && !parsed.relationships[npc.id]) {
+          parsed.relationships[npc.id] = { points: 0, talkedToday: false, giftedToday: false };
+        }
       }
       return parsed;
     } catch (_) {
@@ -848,6 +1126,17 @@
 
   const exportsObj = {
     SAVE_KEY,
+    SAVE_VERSION,
+    WORLD_VERSION,
+    PLAYER_SPAWN,
+    STORAGE_SIZE,
+    cookRecipe,
+    moveToStorage,
+    moveFromStorage,
+    toggleFireplace,
+    setShirtColor,
+    isInsideHouse,
+    migrateLegacySave,
     createNewGameState,
     getSeasonName,
     getWeekdayName,

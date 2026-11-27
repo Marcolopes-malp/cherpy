@@ -1,8 +1,10 @@
 (function (root) {
   'use strict';
 
-  const { DATA, STATE, SPRITES, ASSETS3D } = root.ValeDourado;
+  const { DATA, STATE, SPRITES, ASSETS3D, WORLD } = root.ValeDourado;
   const { MAP_WIDTH, MAP_HEIGHT, TILES, ITEMS, CROPS, NPCS } = DATA;
+  const VX = DATA.VILLAGE_OFFSET_X || 0;
+  const VY = DATA.VILLAGE_OFFSET_Y || 0;
   const MAT = ASSETS3D ? ASSETS3D.PBR_MATERIALS : {
     MATTE_FABRIC:   { roughness: 0.92, metallic: 0.00 },
     ROUGH_WOOD:     { roughness: 0.88, metallic: 0.00 },
@@ -236,6 +238,7 @@
     uniform float uRotX;
     uniform float uWindStrength;
     uniform float uTime;
+    uniform float uIsWater;
 
     varying vec3 vWorldPos;
     varying vec3 vNorm;
@@ -266,6 +269,12 @@
                    + 0.4 * cos(uTime * 3.4 + rp.z * 1.15);
         rp.x += gust * hFactor * uWindStrength;
         rp.z += gust * hFactor * uWindStrength * 0.45;
+      }
+
+      // Marolinhas na superfície da água (mais fortes no fundo, quase paradas na margem)
+      if (uIsWater > 0.5) {
+        float amp = 0.004 + 0.009 * clamp(aColor.r, 0.0, 1.0);
+        rp.y += (sin(rp.x * 1.35 + rp.z * 0.42 + uTime * 1.5) + sin(rp.z * 1.9 + rp.x * 0.3 - uTime * 1.2)) * amp;
       }
 
       vWorldPos = rp;
@@ -304,6 +313,9 @@
     uniform float uIsWater;
     uniform float uTime;
     uniform float uAlpha;
+    uniform float uNearFade;
+    uniform vec3 uFallFoam; // (x, z, raio) do ponto onde a cachoeira bate no poço
+    uniform vec4 uNearTrees[4]; // (x, z, raio da copa, intensidade) das árvores encostadas na câmera
     uniform vec3 uTint;
     uniform vec3 uMatOverride;
     uniform vec3 uGrassColorA;
@@ -359,7 +371,45 @@
       return mix(1.0, rawShadow, fadeEdge);
     }
 
+    // Padrão Bayer 4x4 (transparência por dithering ordenado, sem ruído)
+    float bayer2(vec2 a) {
+      a = floor(a);
+      return fract(dot(a, vec2(0.5, a.y * 0.75)));
+    }
+    float bayer4(vec2 a) {
+      return bayer2(0.5 * a) * 0.25 + bayer2(a);
+    }
+
+    // Gradiente de ondulação (normal da água) por diferenças finitas do ruído
+    vec2 rippleGrad(vec2 p, float e) {
+      float c = noise2(p);
+      return vec2(noise2(p + vec2(e, 0.0)) - c, noise2(p + vec2(0.0, e)) - c) / e;
+    }
+
+    // Cáusticas: a luz do sol dançando no fundo do rio/lago
+    float caustic(vec2 p, float t) {
+      vec2 q = p * 2.6;
+      float a = sin(q.x + sin(q.y * 1.3 + t * 1.1) * 1.2 + t * 0.9);
+      float b = sin(q.y * 1.1 + sin(q.x * 1.7 - t * 0.8) * 1.1 - t * 0.7);
+      return pow(1.0 - abs(a * b), 6.0);
+    }
+
     void main() {
+      // Folhagem colada na câmera some com dithering em vez de encher a tela de verde:
+      // 1) folhas a menos de ~1 bloco da câmera; 2) a copa inteira da árvore em que a câmera está encostada
+      if (uNearFade > 0.5 && vMat.y > 1.2) {
+        float dither = bayer4(gl_FragCoord.xy);
+        if (vWorldPos.y > uCamPos.y - 0.45) {
+          float fade = smoothstep(0.42, 0.95, length(vWorldPos - uCamPos));
+          if (dither >= fade) discard;
+        }
+        if (vWorldPos.y > 0.35) {
+          for (int i = 0; i < 4; i++) {
+            vec4 nt = uNearTrees[i];
+            if (nt.w > 0.001 && dither < nt.w && length(vWorldPos.xz - nt.xy) < nt.z) discard;
+          }
+        }
+      }
       if (uIsSky > 0.5) {
         vec3 dir = normalize(vWorldPos - uCamPos);
         float h = clamp(dir.y, 0.001, 1.0);
@@ -376,11 +426,117 @@
         return;
       }
 
-      vec2 uv = vUv;
+      // ÁGUA REALISTA: vColor.r = profundidade (0 margem .. 1 fundo), vUv = direção da correnteza
       if (uIsWater > 0.5) {
-        uv.x += sin(vWorldPos.z * 2.4 + uTime * 1.8) * 0.006;
-        uv.y += cos(vWorldPos.x * 2.4 + uTime * 1.5) * 0.006;
+        float t = uTime;
+        vec3 V = normalize(uCamPos - vWorldPos);
+        vec3 L = normalize(uSunDir);
+
+        // CACHOEIRA: cortina d'água com filetes descendo rápido e espuma branca na base (vColor.g = 1, vColor.b = altura 0..1)
+        if (vColor.g > 0.5) {
+          float fallT = clamp(vColor.b, 0.0, 1.0);
+          float st1 = noise2(vec2(vUv.x * 11.0, vUv.y * 2.4 - t * 2.7));
+          float st2 = noise2(vec2(vUv.x * 23.0 + 3.1, vUv.y * 3.8 - t * 4.1));
+          float sMix = smoothstep(0.32, 0.86, st1 * 0.62 + st2 * 0.48);
+          vec3 fallCol = mix(vec3(0.38, 0.62, 0.72), vec3(0.95, 0.98, 1.0), sMix);
+          fallCol = mix(fallCol, vec3(1.0), smoothstep(0.7, 1.0, fallT) * 0.75);
+          float fShadow = computeSoftShadow(normalize(vNorm), L);
+          vec3 fLit = fallCol * (uSkyAmbient * 1.15 + uSunColor * 0.6 * mix(0.45, 1.0, fShadow));
+          float edge = smoothstep(0.0, 0.14, vUv.x) * smoothstep(1.0, 0.86, vUv.x);
+          float fa = clamp(0.5 + sMix * 0.42 + smoothstep(0.78, 1.0, fallT) * 0.35, 0.0, 0.97) * mix(0.3, 1.0, edge);
+          float fDist = length(uCamPos - vWorldPos);
+          float fFog = clamp((fDist - uFogNear) / max(0.01, (uFogFar - uFogNear)), 0.0, 1.0);
+          vec3 fCol = mix(fLit, uFogColor, fFog * fFog * (3.0 - 2.0 * fFog));
+          fCol = fCol / (1.0 + fCol * 0.16);
+          fCol = pow(clamp(fCol, 0.0001, 1.0), vec3(0.95));
+          gl_FragColor = vec4(fCol, fa * uAlpha);
+          return;
+        }
+
+        float depth = clamp(vColor.r, 0.0, 1.0);
+        vec2 flow = vUv;
+        vec2 wp = vWorldPos.xz;
+        // Flow map em duas fases que se alternam (a correnteza segue as curvas do rio sem esticar as ondas com o tempo)
+        float FT = 5.0;
+        float ph0 = fract(t / FT);
+        float ph1 = fract(t / FT + 0.5);
+        float wA = 1.0 - abs(ph0 * 2.0 - 1.0);
+        vec2 drift1 = vec2(t * 0.05, -t * 0.04);
+        vec2 drift2 = vec2(-t * 0.11, t * 0.08);
+        vec2 gA = rippleGrad(wp * 1.6 - flow * ph0 * FT * 0.9 + drift1, 0.07) * 0.15
+                + rippleGrad(wp * 3.7 - flow * ph0 * FT * 1.7 + drift2, 0.07) * 0.065;
+        vec2 gB = rippleGrad(wp * 1.6 - flow * ph1 * FT * 0.9 + drift1 + vec2(7.3, 2.9), 0.07) * 0.15
+                + rippleGrad(wp * 3.7 - flow * ph1 * FT * 1.7 + drift2 + vec2(13.1, 5.7), 0.07) * 0.065;
+        vec2 grad = mix(gB, gA, wA);
+        // Água agitada onde a cachoeira bate
+        float fallD = length(wp - uFallFoam.xy);
+        float nearFall = uFallFoam.z > 0.0 ? smoothstep(uFallFoam.z * 1.8, 0.0, fallD) : 0.0;
+        grad *= 1.0 + nearFall * 2.6;
+        vec3 N = normalize(vec3(-grad.x, 1.0, -grad.y));
+        vec3 H = normalize(L + V);
+        float shadow = computeSoftShadow(N, L);
+        float NdotV = clamp(dot(N, V), 0.0, 1.0);
+
+        // Corpo d'água: turquesa clarinho no raso -> azul petróleo no fundo
+        vec3 shallowCol = vec3(0.34, 0.70, 0.68);
+        vec3 deepCol = vec3(0.04, 0.22, 0.34);
+        vec3 body = mix(shallowCol, deepCol, smoothstep(0.0, 0.9, depth));
+        vec3 lightCol = uSkyAmbient * 0.95 + uSunColor * clamp(L.y + 0.15, 0.0, 1.0) * mix(0.35, 0.8, shadow);
+        vec3 col = body * lightCol;
+
+        // Reflexo do céu (Fresnel): olhando de lado a água vira espelho, olhando de cima fica transparente
+        vec3 R = reflect(-V, N);
+        vec3 skyRefl = mix(uHorizonColor, uZenithColor, pow(clamp(R.y, 0.0, 1.0), 0.52));
+        // À noite o espelho d'água fica azul profundo (sem o cinza do horizonte noturno)
+        // (os lampiões só acendem no fim da tarde: é o melhor sinal de noite, a "lua" usa uSunDir)
+        float dayK = 1.0 - smoothstep(0.15, 0.95, uPointStrength);
+        skyRefl = mix(skyRefl * vec3(0.30, 0.42, 0.70), skyRefl, dayK);
+        float fres = clamp((0.04 + 0.96 * pow(1.0 - NdotV, 5.0)) * 1.3, 0.0, 0.9) * mix(0.75, 1.0, dayK);
+        col = mix(col, skyRefl, fres);
+
+        // Brilhos do sol nas marolas
+        float nh = max(dot(N, H), 0.0);
+        col += uSunColor * (pow(nh, 260.0) * 2.4 + pow(nh, 42.0) * 0.16) * shadow;
+
+        // Espuma suave na beira
+        float foamMask = smoothstep(0.28, 0.0, depth);
+        vec2 foamDrift = vec2(t * 0.25, -t * 0.1);
+        float foamNoise = mix(noise2(wp * 4.4 - flow * ph1 * FT * 1.3 + foamDrift + vec2(3.7, 1.1)),
+                              noise2(wp * 4.4 - flow * ph0 * FT * 1.3 + foamDrift), wA);
+        float foam = foamMask * smoothstep(0.42, 0.72, foamNoise + foamMask * 0.3);
+        // Espuma branca e borbulhante no poço da cachoeira
+        float splash = smoothstep(uFallFoam.z, 0.0, fallD) * (0.55 + 0.45 * noise2(wp * 5.2 + vec2(t * 1.7, -t * 2.3)));
+        foam = max(foam, uFallFoam.z > 0.0 ? splash : 0.0);
+        col = mix(col, vec3(0.95, 0.98, 1.0) * max(lightCol, vec3(0.3)), foam * 0.7);
+
+        // Lampiões refletidos na água à noite: brilho só onde o reflexo aponta para a luz (como num rio de verdade)
+        if (uPointStrength > 0.01) {
+          vec3 lampGlow = vec3(0.0);
+          for (int i = 0; i < 6; i++) {
+            vec3 d = uPointPos[i] - vWorldPos;
+            float d2 = dot(d, d);
+            vec3 ld = d * inversesqrt(max(d2, 0.0001));
+            float refl = pow(max(dot(R, ld), 0.0), 36.0) * 2.2 / (1.0 + d2 * 0.035);
+            float nearPool = 0.35 / (1.0 + d2 * 0.9);
+            lampGlow += vec3(1.0, 0.74, 0.38) * (refl + nearPool);
+          }
+          col += lampGlow * uPointStrength * 0.6;
+        }
+
+        float alpha = mix(0.38, 0.9, smoothstep(0.0, 0.75, depth));
+        alpha = max(alpha, fres * 0.95);
+        alpha = max(alpha, foam * 0.85);
+
+        float wDist = length(uCamPos - vWorldPos);
+        float wFog = clamp((wDist - uFogNear) / max(0.01, (uFogFar - uFogNear)), 0.0, 1.0);
+        vec3 wCol = mix(col, uFogColor, wFog * wFog * (3.0 - 2.0 * wFog));
+        wCol = wCol / (1.0 + wCol * 0.16);
+        wCol = pow(clamp(wCol, 0.0001, 1.0), vec3(0.95));
+        gl_FragColor = vec4(wCol, alpha * uAlpha);
+        return;
       }
+
+      vec2 uv = vUv;
 
       // Textura artesanal pintada à mão / Terreno contínuo orgânico sem costura!
       float nMacro = noise2(vWorldPos.xz * 0.42);
@@ -388,6 +544,7 @@
       float brushGrain = (nDetail - 0.5) * 0.085 + (nMacro - 0.5) * 0.075;
 
       vec3 albedo;
+      float underwater = 0.0;
       if (vMat.y < -0.5) {
         // Modo Terreno Contínuo Cozy Fantasy: vUv.x = peso Terra, vUv.y = peso Estrada de Pedra
         float organicNoise = (noise2(vWorldPos.xz * 2.3) - 0.5) * 0.38
@@ -412,6 +569,16 @@
 
         albedo = mix(grassCol, dirtCol, wDirt);
         albedo = mix(albedo, pathCol, wPath);
+
+        // Margem de areia molhada + leito de areia e pedrinhas embaixo d'água
+        float wetSand = smoothstep(-0.07, -0.125, vWorldPos.y);
+        underwater = smoothstep(-0.125, -0.20, vWorldPos.y);
+        vec3 sandCol = mix(vec3(0.62, 0.55, 0.40), vec3(0.50, 0.46, 0.36), smoothstep(0.3, 0.7, nDetail));
+        albedo = mix(albedo, sandCol * 0.82, wetSand * (1.0 - underwater) * 0.85);
+        vec3 bedCol = mix(vec3(0.52, 0.48, 0.36), vec3(0.34, 0.37, 0.33), smoothstep(0.35, 0.75, nMacro));
+        float pebble = smoothstep(0.60, 0.70, noise2(vWorldPos.xz * 8.5));
+        bedCol = mix(bedCol, vec3(0.64, 0.62, 0.57), pebble * 0.65);
+        albedo = mix(albedo, bedCol, underwater);
         albedo *= vColor * uTint;
       } else {
         vec4 tex = texture2D(uAtlas, uv);
@@ -431,13 +598,6 @@
       metal = clamp(metal, 0.0, 1.0);
 
       vec3 N = normalize(vNorm);
-      if (uIsWater > 0.5) {
-        N = normalize(vec3(
-          sin(vWorldPos.x * 3.4 + uTime * 2.2) * 0.11 + cos(vWorldPos.z * 2.1 - uTime * 1.6) * 0.06,
-          1.0,
-          cos(vWorldPos.z * 3.2 + uTime * 1.9) * 0.11
-        ));
-      }
 
       vec3 V = normalize(uCamPos - vWorldPos);
       vec3 L = normalize(uSunDir);
@@ -466,16 +626,17 @@
       }
 
       // Acabamento fosco artesanal: brilho especular contido apenas na água ou metais forjados
-      if (uIsWater > 0.5) {
-        float specW = pow(max(dot(N, H), 0.0001), 64.0) * shadow;
-        float fresW = pow(clamp(1.0 - max(dot(N, V), 0.0), 0.0001, 1.0), 3.0);
-        lit = mix(lit, uHorizonColor * 0.90, fresW * 0.42);
-        lit += uSunColor * specW * 0.78;
-      } else if (metal > 0.12) {
+      if (metal > 0.12) {
         vec3 specCol = mix(vec3(0.04), albedo, metal);
         float shininess = mix(48.0, 8.0, rough);
         float specM = pow(max(dot(N, H), 0.0001), shininess) * (1.0 - rough * 0.75) * shadow;
         lit += specCol * uSunColor * specM * 0.85;
+      }
+
+      // Fundo do rio/lago: cáusticas dançando e luz filtrada azulada pela água
+      if (underwater > 0.01) {
+        lit += uSunColor * caustic(vWorldPos.xz, uTime) * underwater * (0.25 + 0.55 * shadow) * 0.34;
+        lit = mix(lit, lit * vec3(0.60, 0.84, 0.90), underwater * 0.55);
       }
 
       // Luz de contorno sutil quente (rim light) para destacar volumes artesanais
@@ -484,13 +645,16 @@
 
       // Luzes quentes das janelas medievais e lampiões
       if (uPointStrength > 0.01) {
+        float sumAtten = 0.0;
         for (int i = 0; i < 6; i++) {
           vec3 lp = uPointPos[i];
           vec3 d = lp - vWorldPos;
           float dist2 = dot(d, d);
-          float atten = 1.0 / (1.0 + dist2 * 0.13);
-          lit += albedo * vec3(1.0, 0.73, 0.36) * atten * uPointStrength * 1.55;
+          sumAtten += 1.0 / (1.0 + dist2 * 0.13);
         }
+        // Teto suave: vários lampiões juntos (praça) não estouram a cena
+        float pointLight = min(sumAtten, 0.85) + max(sumAtten - 0.85, 0.0) * 0.18;
+        lit += albedo * vec3(1.0, 0.73, 0.36) * pointLight * uPointStrength * 1.55;
       }
 
       // Profundidade atmosférica dourada/azulada suave + Tone-mapping orgânico
@@ -752,6 +916,29 @@
       this.pushTriCustomNorms(m1, m2, p3, n, n, n, wUv, wUv, wUv, colMid, colMid, colTip);
     }
 
+    // Travessa (viga) orientada entre dois pontos 3D — acompanha o relevo do terreno (cercas estilo Minecraft)
+    addRail(p0, p1, thick, height, col) {
+      const dx = p1[0] - p0[0];
+      const dz = p1[2] - p0[2];
+      const len = Math.hypot(dx, dz) || 1;
+      const sx = (-dz / len) * thick * 0.5;
+      const sz = (dx / len) * thick * 0.5;
+      const hy = height * 0.5;
+      const botCol = [col[0] * 0.82, col[1] * 0.82, col[2] * 0.85];
+      const A = (p, side, up) => [p[0] + sx * side, p[1] + hy * up, p[2] + sz * side];
+      const a0t = A(p0, -1, 1), a1t = A(p0, 1, 1), b0t = A(p1, -1, 1), b1t = A(p1, 1, 1);
+      const a0b = A(p0, -1, -1), a1b = A(p0, 1, -1), b0b = A(p1, -1, -1), b1b = A(p1, 1, -1);
+      const nS = [sx / (thick * 0.5), 0, sz / (thick * 0.5)];
+      const nSn = [-nS[0], 0, -nS[2]];
+      const uv = [0.01, 0.01, 0.04, 0.04];
+      this.addQuad(a0t, b0t, b1t, a1t, [0, 1, 0], uv, col);
+      this.addQuad(a1b, b1b, b0b, a0b, [0, -1, 0], uv, botCol);
+      this.pushTri(a1t, b1t, b1b, nS, [0.01, 0.01], [0.04, 0.01], [0.04, 0.04], col, col, botCol);
+      this.pushTri(a1t, b1b, a1b, nS, [0.01, 0.01], [0.04, 0.04], [0.01, 0.04], col, botCol, botCol);
+      this.pushTri(b0t, a0t, a0b, nSn, [0.01, 0.01], [0.04, 0.01], [0.04, 0.04], col, col, botCol);
+      this.pushTri(b0t, a0b, b0b, nSn, [0.01, 0.01], [0.04, 0.04], [0.01, 0.04], col, botCol, botCol);
+    }
+
     appendBuilder(other, ox = 0, oy = 0, oz = 0, scale = 1, rotY = 0) {
       const v = other.verts;
       const c = Math.cos(rotY), s = Math.sin(rotY);
@@ -770,11 +957,21 @@
 
     build(gl) {
       const data = new Float32Array(this.verts);
-      if (!gl) return { buf: null, count: data.length / 13, rawVerts: data };
+      // Caixa delimitadora (AABB) para frustum culling dos chunks do mundo aberto
+      let minX = Infinity, minY = Infinity, minZ = Infinity;
+      let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+      for (let i = 0; i < data.length; i += 13) {
+        const x = data[i], y = data[i + 1], z = data[i + 2];
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (y < minY) minY = y; if (y > maxY) maxY = y;
+        if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+      }
+      const bounds = data.length ? [minX, minY, minZ, maxX, maxY, maxZ] : null;
+      if (!gl) return { buf: null, count: data.length / 13, rawVerts: data, bounds };
       const buf = gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, buf);
       gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
-      return { buf, count: data.length / 13, rawVerts: data };
+      return { buf, count: data.length / 13, rawVerts: data, bounds };
     }
   }
 
@@ -1096,7 +1293,12 @@
       drawCell(slot, (x) => {
         const tmp = document.createElement('canvas');
         tmp.width = 48; tmp.height = 48;
-        SPRITES.drawTile(tmp.getContext('2d'), tileType, slot === ATLAS_SLOTS.SHOP_ROOF_A ? 2 : 1, gy, season, 0);
+        const tctx = tmp.getContext('2d');
+        const gx = slot === ATLAS_SLOTS.SHOP_ROOF_A ? 2 : 1;
+        // drawTile desenha na posição do mapa (gx*48, gy*48): desloca para cair dentro desta telinha 48x48
+        // (antes caía fora e a textura ficava vazia/preta — telhado e porta da casa saíam pretos)
+        if (tctx.translate) tctx.translate(-gx * 48, -gy * 48);
+        SPRITES.drawTile(tctx, tileType, gx, gy, season, 0);
         x.drawImage(tmp, 0, 0, cell, cell);
       });
     }
@@ -1104,7 +1306,9 @@
     drawCell(ATLAS_SLOTS.SHOP_ROOF_B, (x) => {
       const tmp = document.createElement('canvas');
       tmp.width = 48; tmp.height = 48;
-      SPRITES.drawTile(tmp.getContext('2d'), TILES.SHOP_ROOF, 1, 4, season, 0);
+      const tctxB = tmp.getContext('2d');
+      if (tctxB.translate) tctxB.translate(-48, -4 * 48);
+      SPRITES.drawTile(tctxB, TILES.SHOP_ROOF, 1, 4, season, 0);
       x.drawImage(tmp, 0, 0, cell, cell);
     });
 
@@ -1233,6 +1437,9 @@
       uIsWater: gl.getUniformLocation(prog, 'uIsWater'),
       uTime: gl.getUniformLocation(prog, 'uTime'),
       uAlpha: gl.getUniformLocation(prog, 'uAlpha'),
+      uNearFade: gl.getUniformLocation(prog, 'uNearFade'),
+      uFallFoam: gl.getUniformLocation(prog, 'uFallFoam'),
+      uNearTrees: gl.getUniformLocation(prog, 'uNearTrees'),
       uTint: gl.getUniformLocation(prog, 'uTint'),
       uMatOverride: gl.getUniformLocation(prog, 'uMatOverride'),
       uGrassColorA: gl.getUniformLocation(prog, 'uGrassColorA'),
@@ -1293,105 +1500,343 @@
 
   // -------------------- CONSTRUÇÃO ARQUITETÔNICA MEDIEVAL COZY FANTASY --------------------
 
-  function buildCozyFarmhouse(mb, mbFol, season) {
-    const cx = 7.5, cz = 6.0; // Ocupa x:5..10, z:4..8 (porta em x=7.5, z=8.0)
+  // Casa da fazenda ampliada (8x8 blocos) com interior navegável.
+  // parts.base: piso, paredes até meia altura, móveis (sempre visível)
+  // parts.upper: metade de cima das paredes, forro e lustre (some na vista em corte, 3ª pessoa dentro de casa)
+  // parts.roof: telhado, mansarda e alpendre (também some na vista em corte); parts.fol: floreiras e vasos
+  // Coordenadas locais do vale original: tiles x 2..9, z 0..7; porta no tile (7,7).
+  const HOUSE_FLOOR_Y = 0.30;
+  // Caixas de mira dos móveis (altura acima do assoalho) -> tipo de interação
+  const FURNITURE_PICK = {
+    [TILES.BED]: { kind: 'bed', h: 0.62 },
+    [TILES.DESK]: { kind: 'desk', h: 0.9 },
+    [TILES.STORAGE]: { kind: 'storage', h: 0.72 },
+    [TILES.STOVE]: { kind: 'stove', h: 0.95 },
+    [TILES.KITCHEN]: { kind: 'stove', h: 0.95 },
+    [TILES.FIREPLACE]: { kind: 'fireplace', h: 1.25 },
+    [TILES.BOOKSHELF]: { kind: 'bookshelf', h: 1.6 },
+    [TILES.WARDROBE]: { kind: 'wardrobe', h: 1.72 },
+    [TILES.TABLE]: { kind: 'table', h: 0.75 }
+  };
+  function buildEnterableFarmhouse(parts, season) {
+    const { base, upper, roof, fol } = parts;
     const stone = [0.55, 0.53, 0.49];
     const stucco = [0.95, 0.89, 0.76];
     const oak = [0.35, 0.21, 0.11];
     const warmWood = [0.54, 0.33, 0.16];
+    const plank = [0.78, 0.56, 0.34];
+    const shutter = [0.28, 0.48, 0.34];
+    const glassWarm = [0.98, 0.86, 0.52];
     const roofCol = season === 'Inverno' ? [0.92, 0.96, 1.0] : [0.74, 0.31, 0.21];
+    const woodUv = slotUv(ATLAS_SLOTS.WOOD);
+    const roofUv = slotUv(ATLAS_SLOTS.HOUSE_ROOF);
 
-    // 1. Alicerce robusto de pedras arredondadas + pedras de canto (quoins)
-    mb.setMat(MAT.ROUGH_STONE);
-    mb.addBox(cx, 0.16, cz, 5.12, 0.32, 4.12, stone);
-    for (const qx of [5.0, 10.0]) {
-      for (const qz of [4.0, 8.0]) {
-        for (let h = 0; h < 4; h++) {
-          mb.addBox(qx, 0.42 + h * 0.32, qz, h % 2 ? 0.24 : 0.18, 0.26, h % 2 ? 0.18 : 0.24, stone);
+    const X0 = 2.5, X1 = 9.5, Z0 = 0.5, Z1 = 7.5; // linhas centrais das paredes
+    const T = 0.30;                                // espessura das paredes
+    const FLOOR = HOUSE_FLOOR_Y, TOP = 2.15, CUT = 1.15;
+
+    // Caixa que se divide na altura de corte: embaixo vai para a base, em cima para a parte que some na vista em corte
+    const box = (x0, x1, y0, y1, z0, z1, col, mat, uvTop = null, uvSide = null) => {
+      const emit = (mb, a, b2) => {
+        if (b2 - a < 0.004) return;
+        mb.setMat(mat);
+        mb.addBox((x0 + x1) / 2, (a + b2) / 2, (z0 + z1) / 2, x1 - x0, b2 - a, z1 - z0, col, uvTop, uvSide);
+      };
+      emit(base, y0, Math.min(y1, CUT));
+      emit(upper, Math.max(y0, CUT), y1);
+    };
+    // Paredes com aberturas (porta/janelas): along = 'x' (z fixo) ou 'z' (x fixo)
+    const wall = (along, fixed, from, to, openings) => {
+      const seg = (a, b2, y0, y1) => {
+        if (b2 - a < 0.004 || y1 - y0 < 0.004) return;
+        if (along === 'x') box(a, b2, y0, y1, fixed - T / 2, fixed + T / 2, stucco, MAT.PLASTER_WALL);
+        else box(fixed - T / 2, fixed + T / 2, y0, y1, a, b2, stucco, MAT.PLASTER_WALL);
+      };
+      let cursor = from;
+      for (const op of openings.slice().sort((p1, p2) => p1.a - p2.a)) {
+        seg(cursor, op.a, 0, TOP);
+        seg(op.a, op.b, 0, op.y0);
+        seg(op.a, op.b, op.y1, TOP);
+        cursor = op.b;
+      }
+      seg(cursor, to, 0, TOP);
+    };
+    // Janela: vidro aquecido + moldura + venezianas por fora (+ floreira opcional)
+    const windowAt = (along, fixed, a, b2, y0, y1, outward, withFlowers) => {
+      const mid = (a + b2) / 2;
+      const w = b2 - a;
+      const glass = (x0, x1, yy0, yy1, z0, z1) => box(x0, x1, yy0, yy1, z0, z1, glassWarm, MAT.GLAZED_GLASS);
+      const frame = (x0, x1, yy0, yy1, z0, z1) => box(x0, x1, yy0, yy1, z0, z1, oak, MAT.ROUGH_WOOD);
+      const d = T / 2 + 0.03;
+      if (along === 'x') {
+        glass(a, b2, y0, y1, fixed - 0.02, fixed + 0.02);
+        frame(a - 0.05, b2 + 0.05, y0 - 0.06, y0, fixed - d, fixed + d);
+        frame(a - 0.05, b2 + 0.05, y1, y1 + 0.06, fixed - d, fixed + d);
+        frame(mid - 0.03, mid + 0.03, y0, y1, fixed - 0.04, fixed + 0.04);
+        const zo = fixed + outward * (T / 2 + 0.03);
+        box(a - 0.26, a - 0.04, y0, y1, zo - 0.025, zo + 0.025, shutter, MAT.VARNISHED_WOOD);
+        box(b2 + 0.04, b2 + 0.26, y0, y1, zo - 0.025, zo + 0.025, shutter, MAT.VARNISHED_WOOD);
+        if (withFlowers) {
+          const zf = fixed + outward * (T / 2 + 0.11);
+          box(a - 0.02, b2 + 0.02, y0 - 0.24, y0 - 0.08, zf - 0.09, zf + 0.09, warmWood, MAT.ROUGH_WOOD);
+          fol.addCanopyPuff(mid, y0 - 0.02, zf, w * 0.45, 0.12, 0.12, [mid, y0 - 0.1, zf], [0.16, 0.42, 0.18], [0.28, 0.62, 0.24], [0.45, 0.78, 0.28]);
+          if (season !== 'Inverno') {
+            base.setMat(MAT.GLOSSY_FRUIT);
+            base.addSphere(mid - w * 0.22, y0 + 0.06, zf + outward * 0.04, 0.055, 0.045, 0.055, 4, 6, [1.0, 0.52, 0.68]);
+            base.addSphere(mid + w * 0.2, y0 + 0.06, zf + outward * 0.04, 0.055, 0.045, 0.055, 4, 6, [1.0, 0.86, 0.28]);
+          }
+        }
+      } else {
+        glass(fixed - 0.02, fixed + 0.02, y0, y1, a, b2);
+        frame(fixed - d, fixed + d, y0 - 0.06, y0, a - 0.05, b2 + 0.05);
+        frame(fixed - d, fixed + d, y1, y1 + 0.06, a - 0.05, b2 + 0.05);
+        frame(fixed - 0.04, fixed + 0.04, y0, y1, mid - 0.03, mid + 0.03);
+        const xo = fixed + outward * (T / 2 + 0.03);
+        box(xo - 0.025, xo + 0.025, y0, y1, a - 0.26, a - 0.04, shutter, MAT.VARNISHED_WOOD);
+        box(xo - 0.025, xo + 0.025, y0, y1, b2 + 0.04, b2 + 0.26, shutter, MAT.VARNISHED_WOOD);
+        if (withFlowers) {
+          const xf = fixed + outward * (T / 2 + 0.11);
+          box(xf - 0.09, xf + 0.09, y0 - 0.24, y0 - 0.08, a - 0.02, b2 + 0.02, warmWood, MAT.ROUGH_WOOD);
+          fol.addCanopyPuff(xf, y0 - 0.02, mid, 0.12, 0.12, w * 0.45, [xf, y0 - 0.1, mid], [0.16, 0.42, 0.18], [0.28, 0.62, 0.24], [0.45, 0.78, 0.28]);
         }
       }
+    };
+
+    // 1. Alicerce de pedra + assoalho de tábuas
+    base.setMat(MAT.ROUGH_STONE);
+    base.addBox(6.0, FLOOR / 2, 4.0, 7.6, FLOOR, 7.6, stone);
+    base.setMat(MAT.VARNISHED_WOOD);
+    base.addBox(6.0, FLOOR + 0.006, 4.0, 6.72, 0.012, 6.72, plank, woodUv, woodUv);
+
+    // 2. Paredes com porta e janelas
+    const winS = { a: 3.8, b: 4.8, y0: 0.95, y1: 1.65 };
+    const door = { a: 7.05, b: 7.95, y0: 0, y1: 1.8 };
+    const winN = { a: 3.5, b: 4.5, y0: 1.0, y1: 1.65 };
+    const winW = { a: 4.05, b: 4.95, y0: 0.95, y1: 1.65 };
+    const winE = { a: 5.05, b: 5.95, y0: 0.95, y1: 1.65 };
+    wall('x', Z1, X0 - T / 2, X1 + T / 2, [winS, door]);
+    wall('x', Z0, X0 - T / 2, X1 + T / 2, [winN]);
+    wall('z', X0, Z0 + T / 2, Z1 - T / 2, [winW]);
+    wall('z', X1, Z0 + T / 2, Z1 - T / 2, [winE]);
+    windowAt('x', Z1, winS.a, winS.b, winS.y0, winS.y1, 1, true);
+    windowAt('x', Z0, winN.a, winN.b, winN.y0, winN.y1, -1, false);
+    windowAt('z', X0, winW.a, winW.b, winW.y0, winW.y1, -1, false);
+    windowAt('z', X1, winE.a, winE.b, winE.y0, winE.y1, 1, true);
+
+    // Lambri de madeira por dentro (parte baixa das paredes)
+    const ins = T / 2 + 0.016;
+    box(X0 + T / 2, door.a, FLOOR, 0.86, Z1 - ins - 0.015, Z1 - ins + 0.015, warmWood, MAT.VARNISHED_WOOD);
+    box(door.b, X1 - T / 2, FLOOR, 0.86, Z1 - ins - 0.015, Z1 - ins + 0.015, warmWood, MAT.VARNISHED_WOOD);
+    box(X0 + T / 2, X1 - T / 2, FLOOR, 0.86, Z0 + ins - 0.015, Z0 + ins + 0.015, warmWood, MAT.VARNISHED_WOOD);
+    box(X0 + ins - 0.015, X0 + ins + 0.015, FLOOR, 0.86, Z0 + T / 2, Z1 - T / 2, warmWood, MAT.VARNISHED_WOOD);
+    box(X1 - ins - 0.015, X1 - ins + 0.015, FLOOR, 0.86, Z0 + T / 2, Z1 - T / 2, warmWood, MAT.VARNISHED_WOOD);
+
+    // 3. Enxaimel por fora: pilares de canto, montantes e vigas
+    const ox = T / 2 + 0.02;
+    for (const [px, pz] of [[X0 - T / 2, Z0 - T / 2], [X1 + T / 2, Z0 - T / 2], [X0 - T / 2, Z1 + T / 2], [X1 + T / 2, Z1 + T / 2]]) {
+      box(px - 0.08, px + 0.08, 0.2, TOP, pz - 0.08, pz + 0.08, oak, MAT.ROUGH_WOOD);
+    }
+    for (const sx of [5.6, 6.95, 8.05]) box(sx - 0.05, sx + 0.05, 0.2, TOP, Z1 + ox - 0.04, Z1 + ox + 0.04, oak, MAT.ROUGH_WOOD);
+    for (const sx of [5.9, 8.7]) box(sx - 0.05, sx + 0.05, 0.2, TOP, Z0 - ox - 0.04, Z0 - ox + 0.04, oak, MAT.ROUGH_WOOD);
+    for (const sz of [2.4, 6.2]) {
+      box(X0 - ox - 0.04, X0 - ox + 0.04, 0.2, TOP, sz - 0.05, sz + 0.05, oak, MAT.ROUGH_WOOD);
+      box(X1 + ox - 0.04, X1 + ox + 0.04, 0.2, TOP, sz - 0.05, sz + 0.05, oak, MAT.ROUGH_WOOD);
+    }
+    for (const by of [0.88, TOP - 0.05]) {
+      if (by < 1.0) {
+        box(X0 - T / 2, door.a - 0.06, by - 0.05, by + 0.05, Z1 + ox - 0.04, Z1 + ox + 0.04, oak, MAT.ROUGH_WOOD);
+        box(door.b + 0.06, X1 + T / 2, by - 0.05, by + 0.05, Z1 + ox - 0.04, Z1 + ox + 0.04, oak, MAT.ROUGH_WOOD);
+      } else {
+        box(X0 - T / 2, X1 + T / 2, by - 0.05, by + 0.05, Z1 + ox - 0.04, Z1 + ox + 0.04, oak, MAT.ROUGH_WOOD);
+      }
+      box(X0 - T / 2, X1 + T / 2, by - 0.05, by + 0.05, Z0 - ox - 0.04, Z0 - ox + 0.04, oak, MAT.ROUGH_WOOD);
+      box(X0 - ox - 0.04, X0 - ox + 0.04, by - 0.05, by + 0.05, Z0 - T / 2, Z1 + T / 2, oak, MAT.ROUGH_WOOD);
+      box(X1 + ox - 0.04, X1 + ox + 0.04, by - 0.05, by + 0.05, Z0 - T / 2, Z1 + T / 2, oak, MAT.ROUGH_WOOD);
     }
 
-    // 2. Paredes em estuque creme quente
-    mb.setMat(MAT.PLASTER_WALL);
-    mb.addBox(cx, 0.98, cz, 4.94, 1.36, 3.94, stucco);
+    // 4. Batente da porta + porta aberta para dentro + degraus + alpendre
+    box(door.a - 0.08, door.a, 0, door.y1 + 0.06, Z1 - T / 2 - 0.03, Z1 + T / 2 + 0.03, oak, MAT.ROUGH_WOOD);
+    box(door.b, door.b + 0.08, 0, door.y1 + 0.06, Z1 - T / 2 - 0.03, Z1 + T / 2 + 0.03, oak, MAT.ROUGH_WOOD);
+    box(door.a - 0.08, door.b + 0.08, door.y1, door.y1 + 0.08, Z1 - T / 2 - 0.03, Z1 + T / 2 + 0.03, oak, MAT.ROUGH_WOOD);
+    box(door.a, door.a + 0.07, FLOOR, door.y1 - 0.04, Z1 - T / 2 - 0.86, Z1 - T / 2 - 0.02, warmWood, MAT.VARNISHED_WOOD);
+    for (const py of [0.7, 1.35]) box(door.a + 0.07, door.a + 0.09, py - 0.04, py + 0.04, Z1 - T / 2 - 0.8, Z1 - T / 2 - 0.08, oak, MAT.ROUGH_WOOD);
+    base.setMat(MAT.BRUSHED_COPPER);
+    base.addSphere(door.a + 0.1, 0.98, Z1 - T / 2 - 0.72, 0.04, 0.04, 0.04, 4, 6, [0.95, 0.78, 0.28]);
+    base.setMat(MAT.ROUGH_STONE);
+    base.addBox(7.5, 0.1, Z1 + 0.6, 1.4, 0.2, 0.5, stone);
+    base.addBox(7.5, 0.05, Z1 + 0.98, 1.16, 0.1, 0.3, stone);
+    for (const px of [6.82, 8.18]) box(px - 0.06, px + 0.06, 0, 1.92, Z1 + 0.9, Z1 + 1.02, oak, MAT.ROUGH_WOOD);
+    roof.setMat(MAT.TERRACOTTA);
+    roof.addStorybookRoof(7.5, 1.9, Z1 + 0.62, 1.75, 0.46, 1.0, roofCol, stucco, oak, roofUv);
+    roof.setMat(MAT.GLAZED_GLASS);
+    roof.addSphere(8.32, 1.56, Z1 + 0.62, 0.11, 0.13, 0.11, 5, 8, glassWarm);
 
-    // 3. Enxaimel medieval em relevo 3D (pilares, vigas horizontais e mãos-francesas diagonais)
-    mb.setMat(MAT.ROUGH_WOOD);
-    mb.addBox(cx, 1.62, cz, 5.10, 0.12, 4.10, oak);
-    mb.addBox(cx, 0.88, cz, 5.04, 0.09, 4.04, oak);
-    for (const px of [5.02, 6.65, 8.35, 9.98]) {
-      mb.addBox(px, 0.98, 4.01, 0.11, 1.36, 0.08, oak);
-      mb.addBox(px, 0.98, 7.99, 0.11, 1.36, 0.08, oak);
-    }
+    // 5. Forro de madeira com vigas + lustre de lampião (por dentro)
+    upper.setMat(MAT.VARNISHED_WOOD);
+    upper.addBox(6.0, TOP - 0.03, 4.0, X1 - X0, 0.06, Z1 - Z0, [0.62, 0.44, 0.27], woodUv, woodUv);
+    upper.setMat(MAT.ROUGH_WOOD);
+    for (const bz of [2.3, 4.0, 5.7]) upper.addBox(6.0, TOP - 0.12, bz, X1 - X0 - 0.1, 0.12, 0.14, oak);
+    upper.setMat(MAT.CAST_IRON);
+    upper.addBox(6.0, TOP - 0.17, 4.0, 0.03, 0.2, 0.03, [0.2, 0.2, 0.22]);
+    upper.addCone(6.0, TOP - 0.3, 4.0, 0.12, 0.05, 0.05, 8, [0.2, 0.2, 0.22]);
+    upper.setMat(MAT.GLAZED_GLASS);
+    upper.addSphere(6.0, TOP - 0.36, 4.0, 0.085, 0.1, 0.085, 5, 8, glassWarm);
 
-    // 4. Porta arqueada/entalhada de carvalho + Alpendre aconchegante + Degraus de pedra
-    mb.setMat(MAT.VARNISHED_WOOD);
-    mb.addBox(7.5, 0.78, 8.01, 0.84, 1.24, 0.09, warmWood, null, slotUv(ATLAS_SLOTS.DOOR));
-    mb.setMat(MAT.BRUSHED_COPPER);
-    mb.addSphere(7.76, 0.76, 8.08, 0.045, 0.045, 0.045, 4, 6, [0.95, 0.78, 0.28]);
+    // 6. Telhado grande + mansarda sobre a porta
+    roof.setMat(MAT.TERRACOTTA);
+    roof.addStorybookRoof(6.0, TOP, 4.0, 8.0, 2.3, 8.3, roofCol, stucco, oak, roofUv);
+    roof.setMat(MAT.PLASTER_WALL);
+    roof.addBox(7.5, TOP + 0.62, 6.45, 1.1, 0.75, 1.0, stucco);
+    roof.setMat(MAT.GLAZED_GLASS);
+    roof.addBox(7.5, TOP + 0.62, 6.97, 0.46, 0.4, 0.05, glassWarm);
+    roof.setMat(MAT.TERRACOTTA);
+    roof.addStorybookRoof(7.5, TOP + 0.95, 6.48, 1.32, 0.5, 1.2, roofCol, stucco, oak, roofUv);
 
-    mb.setMat(MAT.ROUGH_STONE);
-    mb.addBox(7.5, 0.09, 8.35, 1.32, 0.18, 0.56, stone);
-    mb.addBox(7.5, 0.04, 8.68, 1.08, 0.08, 0.34, stone);
+    // 7. Chaminé de pedra (por fora da parede norte, sobre a lareira)
+    base.setMat(MAT.ROUGH_STONE);
+    base.addBox(7.5, CUT / 2, Z0 - T / 2 - 0.2, 0.8, CUT, 0.5, [0.52, 0.48, 0.45]);
+    roof.setMat(MAT.ROUGH_STONE);
+    roof.addBox(7.5, (CUT + 5.0) / 2, Z0 - T / 2 - 0.2, 0.8, 5.0 - CUT, 0.5, [0.52, 0.48, 0.45]);
+    roof.setMat(MAT.TERRACOTTA);
+    roof.addCone(7.36, 5.0, Z0 - T / 2 - 0.2, 0.12, 0.14, 0.26, 7, [0.68, 0.32, 0.22]);
+    roof.addCone(7.64, 5.0, Z0 - T / 2 - 0.2, 0.12, 0.14, 0.26, 7, [0.68, 0.32, 0.22]);
 
-    mb.setMat(MAT.ROUGH_WOOD);
-    mb.addBox(6.88, 0.78, 8.52, 0.11, 1.34, 0.11, oak);
-    mb.addBox(8.12, 0.78, 8.52, 0.11, 1.34, 0.11, oak);
-    mb.setMat(MAT.TERRACOTTA);
-    mb.addStorybookRoof(7.5, 1.40, 8.32, 1.65, 0.48, 0.86, roofCol, stucco, oak, slotUv(ATLAS_SLOTS.HOUSE_ROOF));
+    // 8. Detalhes de fora: lenha empilhada e barril
+    base.setMat(MAT.VARNISHED_WOOD);
+    base.addCone(2.2, 0, Z1 + 0.55, 0.22, 0.2, 0.48, 9, warmWood);
+    base.setMat(MAT.ROUGH_WOOD);
+    for (let l = 0; l < 3; l++) base.addBox(9.6, 0.1 + l * 0.12, Z1 + 0.5, 0.42, 0.11, 0.22, [0.46, 0.28, 0.14]);
 
-    // Lanterna quente pendurada no alpendre
-    mb.setMat(MAT.GLAZED_GLASS);
-    mb.addSphere(8.26, 1.24, 8.18, 0.11, 0.13, 0.11, 5, 8, [1.0, 0.90, 0.50]);
+    // -------------------- MÓVEIS (todos na base) --------------------
+    const F = FLOOR;
+    // Tapete trançado
+    base.setMat(MAT.MATTE_FABRIC);
+    base.addBox(6.1, F + 0.02, 4.7, 2.5, 0.02, 2.9, [0.62, 0.22, 0.18]);
+    base.addBox(6.1, F + 0.032, 4.7, 2.1, 0.02, 2.5, [0.86, 0.68, 0.36]);
+    base.addBox(6.1, F + 0.044, 4.7, 1.5, 0.02, 1.9, [0.30, 0.44, 0.56]);
 
-    // 5. Janelas medievais iluminadas com venezianas abertas e floreiras floridas!
-    for (const wx of [5.85, 9.15]) {
-      mb.setMat(MAT.ROUGH_WOOD);
-      mb.addBox(wx, 1.02, 8.02, 0.74, 0.68, 0.08, oak);
-      mb.setMat(MAT.GLAZED_GLASS);
-      mb.addBox(wx, 1.02, 8.04, 0.58, 0.52, 0.06, [0.98, 0.86, 0.52]);
-      // Venezianas laterais
-      mb.setMat(MAT.VARNISHED_WOOD);
-      mb.addBox(wx - 0.48, 1.02, 8.05, 0.20, 0.64, 0.05, [0.28, 0.48, 0.34]);
-      mb.addBox(wx + 0.48, 1.02, 8.05, 0.20, 0.64, 0.05, [0.28, 0.48, 0.34]);
-      // Floreira com arbustos e flores
-      mb.setMat(MAT.ROUGH_WOOD);
-      mb.addBox(wx, 0.64, 8.14, 0.78, 0.16, 0.22, warmWood);
-      mbFol.addCanopyPuff(wx, 0.78, 8.16, 0.36, 0.14, 0.15, [wx, 0.7, 8.16], [0.16, 0.42, 0.18], [0.28, 0.62, 0.24], [0.45, 0.78, 0.28]);
-      if (season !== 'Inverno') {
-        mb.setMat(MAT.GLOSSY_FRUIT);
-        mb.addSphere(wx - 0.18, 0.88, 8.22, 0.06, 0.05, 0.06, 4, 6, [1.0, 0.52, 0.68]);
-        mb.addSphere(wx + 0.16, 0.88, 8.22, 0.06, 0.05, 0.06, 4, 6, [1.0, 0.86, 0.28]);
+    // Cama de casal (tiles 3,1 e 4,1)
+    base.setMat(MAT.VARNISHED_WOOD);
+    base.addBox(3.84, F + 0.12, 1.34, 2.22, 0.24, 1.22, warmWood);
+    base.addBox(2.78, F + 0.45, 1.34, 0.1, 0.9, 1.28, oak);
+    base.addBox(4.95, F + 0.24, 1.34, 0.08, 0.48, 1.24, oak);
+    base.setMat(MAT.MATTE_FABRIC);
+    base.addBox(3.84, F + 0.31, 1.34, 2.08, 0.14, 1.12, [0.96, 0.93, 0.86]);
+    base.addBox(4.25, F + 0.39, 1.34, 1.34, 0.06, 1.18, [0.74, 0.24, 0.20]);
+    base.addBox(4.25, F + 0.425, 1.34, 1.1, 0.012, 0.96, [0.93, 0.80, 0.46]);
+    base.addBox(3.12, F + 0.43, 1.06, 0.42, 0.12, 0.44, [1, 1, 1]);
+    base.addBox(3.12, F + 0.43, 1.62, 0.42, 0.12, 0.44, [1, 1, 1]);
+
+    // Estante de livros (6,1)
+    base.setMat(MAT.ROUGH_WOOD);
+    base.addBox(6.5, F + 0.78, 0.92, 0.86, 1.56, 0.44, oak);
+    const bookCols = [[0.62, 0.18, 0.16], [0.20, 0.36, 0.58], [0.26, 0.48, 0.24], [0.78, 0.58, 0.22], [0.48, 0.24, 0.44]];
+    for (let shelf = 0; shelf < 3; shelf++) {
+      const sy = F + 0.12 + shelf * 0.48;
+      base.setMat(MAT.VARNISHED_WOOD);
+      base.addBox(6.5, sy, 1.13, 0.8, 0.03, 0.06, warmWood);
+      base.setMat(MAT.MATTE_FABRIC);
+      for (let k = 0; k < 6; k++) {
+        const bh = 0.26 + ((k * 7 + shelf * 3) % 5) * 0.03;
+        base.addBox(6.17 + k * 0.13, sy + 0.03 + bh / 2, 1.08, 0.1, bh, 0.26, bookCols[(k + shelf) % bookCols.length]);
       }
     }
 
-    // 6. Telhado principal íngreme Cozy Fantasy + Mansarda (Dormer) + Chaminé de pedra artesanal
-    mb.setMat(MAT.TERRACOTTA);
-    mb.addStorybookRoof(cx, 1.64, cz, 5.65, 1.82, 4.65, roofCol, stucco, oak, slotUv(ATLAS_SLOTS.HOUSE_ROOF));
+    // Lareira de pedra (7,1)
+    base.setMat(MAT.ROUGH_STONE);
+    base.addBox(7.5, F + 0.55, 0.94, 1.02, 1.1, 0.56, [0.58, 0.55, 0.51]);
+    base.setMat(MAT.CAST_IRON);
+    base.addBox(7.5, F + 0.32, 1.13, 0.62, 0.56, 0.22, [0.10, 0.08, 0.07]);
+    base.setMat(MAT.VARNISHED_WOOD);
+    base.addBox(7.5, F + 1.14, 1.0, 1.14, 0.09, 0.66, warmWood);
+    base.setMat(MAT.ROUGH_WOOD);
+    base.addBox(7.42, F + 0.08, 1.12, 0.5, 0.08, 0.1, [0.42, 0.25, 0.12]);
+    base.addBox(7.58, F + 0.15, 1.1, 0.46, 0.08, 0.1, [0.36, 0.21, 0.1]);
+    base.setMat(MAT.GLOSSY_FRUIT);
+    base.addSphere(7.22, F + 1.25, 1.0, 0.06, 0.08, 0.06, 4, 6, [0.82, 0.30, 0.22]);
+    base.addSphere(7.78, F + 1.24, 1.0, 0.05, 0.06, 0.05, 4, 6, [0.92, 0.82, 0.40]);
 
-    // Mansarda charmosa sobre o alpendre
-    mb.setMat(MAT.PLASTER_WALL);
-    mb.addBox(7.5, 2.25, 7.35, 1.05, 0.65, 0.95, stucco);
-    mb.setMat(MAT.GLAZED_GLASS);
-    mb.addBox(7.5, 2.25, 7.84, 0.44, 0.38, 0.05, [1.0, 0.88, 0.54]);
-    mb.setMat(MAT.TERRACOTTA);
-    mb.addStorybookRoof(7.5, 2.55, 7.38, 1.28, 0.48, 1.15, roofCol, stucco, oak, slotUv(ATLAS_SLOTS.HOUSE_ROOF));
+    // Guarda-roupa (8,1)
+    base.setMat(MAT.VARNISHED_WOOD);
+    base.addBox(8.7, F + 0.82, 0.95, 1.12, 1.64, 0.56, [0.50, 0.30, 0.15]);
+    base.setMat(MAT.ROUGH_WOOD);
+    base.addBox(8.7, F + 0.82, 1.235, 0.02, 1.5, 0.02, oak);
+    base.addBox(8.7, F + 1.68, 0.95, 1.18, 0.08, 0.6, oak);
+    base.setMat(MAT.BRUSHED_COPPER);
+    base.addSphere(8.62, F + 0.9, 1.25, 0.03, 0.03, 0.03, 4, 6, [0.95, 0.78, 0.28]);
+    base.addSphere(8.78, F + 0.9, 1.25, 0.03, 0.03, 0.03, 4, 6, [0.95, 0.78, 0.28]);
 
-    // Chaminé de pedra rústica com boca dupla de barro
-    mb.setMat(MAT.ROUGH_STONE);
-    mb.addBox(8.65, 2.55, 4.65, 0.62, 1.85, 0.62, [0.52, 0.48, 0.45]);
-    mb.setMat(MAT.TERRACOTTA);
-    mb.addCone(8.52, 3.45, 4.65, 0.12, 0.14, 0.26, 7, [0.68, 0.32, 0.22]);
-    mb.addCone(8.78, 3.45, 4.65, 0.12, 0.14, 0.26, 7, [0.68, 0.32, 0.22]);
+    // Escrivaninha com livro aberto, pena e vela (3,3)
+    base.setMat(MAT.VARNISHED_WOOD);
+    base.addBox(3.08, F + 0.62, 3.5, 0.76, 0.06, 0.84, warmWood);
+    for (const [lx, lz] of [[2.76, 3.14], [3.4, 3.14], [2.76, 3.86], [3.4, 3.86]]) base.addBox(lx, F + 0.3, lz, 0.06, 0.6, 0.06, oak);
+    base.setMat(MAT.MATTE_FABRIC);
+    base.addBox(3.1, F + 0.66, 3.42, 0.34, 0.02, 0.26, [0.96, 0.94, 0.88]);
+    base.addBox(3.1, F + 0.67, 3.42, 0.02, 0.012, 0.26, [0.42, 0.25, 0.12]);
+    base.setMat(MAT.GLAZED_GLASS);
+    base.addCone(2.9, F + 0.65, 3.8, 0.04, 0.035, 0.14, 6, [0.98, 0.95, 0.85]);
+    base.addSphere(2.9, F + 0.83, 3.8, 0.025, 0.04, 0.025, 4, 6, [1.0, 0.82, 0.38]);
+    base.setMat(MAT.ROUGH_WOOD);
+    base.addBox(3.75, F + 0.32, 3.5, 0.34, 0.05, 0.34, warmWood);
+    for (const [lx, lz] of [[3.62, 3.37], [3.88, 3.37], [3.62, 3.63], [3.88, 3.63]]) base.addBox(lx, F + 0.16, lz, 0.04, 0.32, 0.04, oak);
+    base.addBox(3.92, F + 0.55, 3.5, 0.04, 0.46, 0.34, oak);
 
-    // 7. Detalhes artesanais ao redor do chalé: lenha empilhada e barris de madeira
-    mb.setMat(MAT.VARNISHED_WOOD);
-    mb.addCone(5.25, 0, 8.28, 0.22, 0.20, 0.48, 9, warmWood);
-    mb.setMat(MAT.ROUGH_WOOD);
-    for (let l = 0; l < 3; l++) {
-      mb.addBox(9.65, 0.10 + l * 0.12, 8.22, 0.42, 0.11, 0.22, [0.46, 0.28, 0.14]);
+    // Baú com ferragens (8,3)
+    base.setMat(MAT.VARNISHED_WOOD);
+    base.addBox(8.85, F + 0.27, 3.5, 0.84, 0.54, 0.74, [0.55, 0.34, 0.16]);
+    base.addBox(8.85, F + 0.58, 3.5, 0.88, 0.1, 0.78, [0.48, 0.29, 0.13]);
+    base.setMat(MAT.BRUSHED_COPPER);
+    for (const bz of [3.22, 3.78]) base.addBox(8.85, F + 0.32, bz, 0.9, 0.62, 0.05, [0.78, 0.56, 0.24]);
+    base.addBox(8.42, F + 0.46, 3.5, 0.04, 0.14, 0.12, [0.95, 0.78, 0.28]);
+
+    // Mesa redonda com banquinhos, pão e vaso de flores (5,4)
+    base.setMat(MAT.VARNISHED_WOOD);
+    base.addCone(5.5, F + 0.6, 4.5, 0.46, 0.46, 0.06, 14, warmWood);
+    base.addCone(5.5, F, 4.5, 0.16, 0.07, 0.6, 8, oak);
+    for (const sx of [4.92, 6.08]) {
+      base.addCone(sx, F + 0.36, 4.5, 0.17, 0.17, 0.05, 10, warmWood);
+      base.addCone(sx, F, 4.5, 0.06, 0.05, 0.36, 6, oak);
     }
+    base.setMat(MAT.GLOSSY_FRUIT);
+    base.addSphere(5.36, F + 0.72, 4.4, 0.12, 0.07, 0.08, 5, 8, [0.86, 0.62, 0.32]);
+    base.setMat(MAT.TERRACOTTA);
+    base.addCone(5.64, F + 0.66, 4.62, 0.07, 0.05, 0.16, 7, [0.64, 0.34, 0.22]);
+    fol.addCanopyPuff(5.64, F + 0.88, 4.62, 0.12, 0.09, 0.12, [5.64, F + 0.8, 4.62], [0.16, 0.42, 0.18], [0.28, 0.62, 0.24], [0.45, 0.78, 0.28]);
+    if (season !== 'Inverno') {
+      base.setMat(MAT.GLOSSY_FRUIT);
+      base.addSphere(5.6, F + 0.98, 4.6, 0.04, 0.035, 0.04, 4, 6, [1.0, 0.52, 0.68]);
+      base.addSphere(5.69, F + 0.96, 4.66, 0.04, 0.035, 0.04, 4, 6, [1.0, 0.86, 0.28]);
+    }
+
+    // Fogão a lenha de ferro com panela e chaminé (3,5)
+    base.setMat(MAT.CAST_IRON);
+    base.addBox(3.1, F + 0.36, 5.5, 0.78, 0.72, 0.8, [0.18, 0.18, 0.2]);
+    base.addBox(3.51, F + 0.3, 5.5, 0.03, 0.34, 0.5, [0.32, 0.3, 0.3]);
+    base.addBox(3.1, F + 0.735, 5.5, 0.82, 0.03, 0.84, [0.12, 0.12, 0.13]);
+    base.setMat(MAT.BRUSHED_COPPER);
+    base.addCone(3.18, F + 0.75, 5.62, 0.16, 0.15, 0.18, 10, [0.80, 0.48, 0.24]);
+    box(2.88, 2.98, F + 0.75, TOP, 5.24, 5.34, [0.16, 0.16, 0.18], MAT.CAST_IRON);
+
+    // Bancada da cozinha com tábua e cesta de legumes (3,6)
+    base.setMat(MAT.VARNISHED_WOOD);
+    base.addBox(3.1, F + 0.34, 6.68, 0.8, 0.68, 1.22, warmWood);
+    base.addBox(3.12, F + 0.7, 6.68, 0.86, 0.05, 1.28, [0.66, 0.47, 0.28]);
+    base.setMat(MAT.ROUGH_WOOD);
+    base.addBox(3.15, F + 0.735, 6.4, 0.38, 0.025, 0.28, [0.78, 0.6, 0.38]);
+    base.setMat(MAT.MATTE_FABRIC);
+    base.addCone(3.12, F + 0.725, 6.95, 0.17, 0.2, 0.12, 9, [0.66, 0.50, 0.28]);
+    base.setMat(MAT.GLOSSY_FRUIT);
+    for (const [vx, vz, vc] of [[3.06, 6.92, [0.95, 0.35, 0.2]], [3.18, 6.99, [0.95, 0.82, 0.3]], [3.12, 6.86, [0.42, 0.7, 0.26]]]) {
+      base.addSphere(vx, F + 0.88, vz, 0.06, 0.05, 0.06, 4, 6, vc);
+    }
+
+    // Quadro na parede leste e vaso de planta no canto
+    base.setMat(MAT.ROUGH_WOOD);
+    box(X1 - T / 2 - 0.03, X1 - T / 2, 1.05, 1.55, 2.2, 2.9, oak, MAT.ROUGH_WOOD);
+    box(X1 - T / 2 - 0.035, X1 - T / 2 - 0.02, 1.1, 1.5, 2.25, 2.85, [0.42, 0.64, 0.78], MAT.MATTE_FABRIC);
+    base.setMat(MAT.TERRACOTTA);
+    base.addCone(9.05, F, 7.05, 0.17, 0.2, 0.26, 9, [0.68, 0.36, 0.22]);
+    fol.addCanopyPuff(9.05, F + 0.48, 7.05, 0.26, 0.28, 0.26, [9.05, F + 0.3, 7.05], [0.14, 0.38, 0.16], [0.25, 0.58, 0.22], [0.44, 0.76, 0.28]);
   }
 
   function buildMerchantGuildShop(mb, mbFol, season) {
@@ -1467,17 +1912,50 @@
     const { prog, loc } = progInfo;
     const shadowFBO = createShadowFBO(gl, 1536);
 
+    // -------------------- OTIMIZAÇÕES DE ALTO FPS --------------------
+    // VAOs: cada malha guarda seu layout de atributos (1 bind por draw em vez de 10 chamadas)
+    const vaoExt = gl.getExtension && gl.getExtension('OES_vertex_array_object');
+    function bindVao(vao) {
+      if (vaoExt) vaoExt.bindVertexArrayOES(vao);
+    }
+    // Cache de uniforms por draw: só envia para a GPU quando o valor muda
+    const uCache = new Map();
+    function setU1(location, v) {
+      if (!location) return;
+      if (uCache.get(location) === v) return;
+      uCache.set(location, v);
+      gl.uniform1f(location, v);
+    }
+    function setU3(location, v) {
+      if (!location) return;
+      const c = uCache.get(location);
+      if (c && c[0] === v[0] && c[1] === v[1] && c[2] === v[2]) return;
+      if (c) { c[0] = v[0]; c[1] = v[1]; c[2] = v[2]; } else uCache.set(location, [v[0], v[1], v[2]]);
+      gl.uniform3fv(location, v);
+    }
+
     gl.enable(gl.DEPTH_TEST);
     gl.disable(gl.CULL_FACE);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 
     const meshes = {};
-    let staticWorldMesh = null;
-    let foliageMesh = null;
-    let waterMesh = null;
+    // Mundo aberto dividido em chunks 16x16: só o que está no campo de visão é desenhado
+    const CHUNK = 16;
+    const CHUNKS_X = Math.ceil(MAP_WIDTH / CHUNK);
+    const CHUNKS_Z = Math.ceil(MAP_HEIGHT / CHUNK);
+    const CHUNK_COUNT = CHUNKS_X * CHUNKS_Z;
+    let worldChunks = [];        // [{ staticMesh, foliageMesh, waterMesh }]
+    let objectChunks = [];       // [{ mesh, hash }]  árvores, pedras, mato, coletas, aspersores...
+    let fenceChunks = [];        // [{ mesh, sig }]   cercas conectadas (borda + colocadas)
+    let farmChunks = [];         // [{ mesh, hash }]  canteiros arados + plantas em crescimento
+    const chunkHashes = new Int32Array(CHUNKS_X * CHUNKS_Z);
+    let fenceTilesByChunk = [];  // [[x, y], ...] por chunk (cerca da borda do mundo)
+    let worldLights = [];        // lampiões do mundo (os 6 mais próximos iluminam a cena)
     let horizonMesh = null;
-    let objectsBatchMesh = null;
+    let meadowMesh = null;
+    let houseUpperMesh = null;  // metade de cima das paredes + forro da casa
+    let houseRoofMesh = null;   // telhado da casa (some na vista em corte)
     let objectsBatchKey = '';
     let skyDomeMesh = null;
     let starFieldMesh = null;
@@ -1531,6 +2009,20 @@
         meshes[key] = mb.build(gl);
       }
 
+      // Anel de ondinhas na superfície da água (jogador nadando)
+      const mbRipple = new MeshBuilder(MAT.GLAZED_GLASS);
+      const RSEG = 28;
+      for (let i = 0; i < RSEG; i++) {
+        const a0 = (i / RSEG) * Math.PI * 2, a1 = ((i + 1) / RSEG) * Math.PI * 2;
+        const ri = 0.30, ro = 0.40;
+        const p0 = [Math.cos(a0) * ri, 0, Math.sin(a0) * ri], p1 = [Math.cos(a1) * ri, 0, Math.sin(a1) * ri];
+        const p2 = [Math.cos(a1) * ro, 0, Math.sin(a1) * ro], p3 = [Math.cos(a0) * ro, 0, Math.sin(a0) * ro];
+        const uvr = [0.01, 0.01];
+        mbRipple.pushTri(p0, p1, p2, [0, 1, 0], uvr, uvr, uvr, [0.92, 0.97, 1.0]);
+        mbRipple.pushTri(p0, p2, p3, [0, 1, 0], uvr, uvr, uvr, [0.92, 0.97, 1.0]);
+      }
+      meshes.ripple = mbRipple.build(gl);
+
       // Protótipos para batching rápido de objetos do mapa!
       protoBuilders.tree_0 = buildTreeSpeciesBuilder(0);
       protoBuilders.tree_1 = buildTreeSpeciesBuilder(1);
@@ -1563,11 +2055,13 @@
       protoBuilders.sprinkler = buildIsolatedAssetBuilder('sprinkler_3d');
       protoBuilders.scarecrow = buildIsolatedAssetBuilder('scarecrow_3d');
 
+      // Item de cerca na mão: poste central com travessas para os dois lados (estilo Minecraft)
       const mbFence = new MeshBuilder(MAT.ROUGH_WOOD);
-      mbFence.addCone(-0.34, 0, 0, 0.085, 0.07, 0.72, 6, [0.48, 0.29, 0.14]);
-      mbFence.addCone(0.34, 0, 0, 0.085, 0.07, 0.72, 6, [0.48, 0.29, 0.14]);
-      mbFence.addBox(0, 0.50, 0, 0.96, 0.09, 0.06, [0.58, 0.36, 0.18]);
-      mbFence.addBox(0, 0.26, 0, 0.96, 0.09, 0.06, [0.58, 0.36, 0.18]);
+      mbFence.addBox(0, 0.37, 0, 0.18, 0.86, 0.18, [0.46, 0.28, 0.14]);
+      mbFence.addBox(0, 0.82, 0, 0.22, 0.06, 0.22, [0.40, 0.24, 0.12]);
+      for (const railY of [0.30, 0.62]) {
+        mbFence.addRail([-0.5, railY, 0], [0.5, railY, 0], 0.07, 0.10, [0.60, 0.37, 0.18]);
+      }
       protoBuilders.wood_fence = mbFence;
 
       const mbBerry = new MeshBuilder(MAT.WAXY_FOLIAGE);
@@ -1710,11 +2204,84 @@
       meshes.char_leg = mbLeg.build(gl);
 
       const mbSel = new MeshBuilder();
-      mbSel.addBox(0, 0.05, -0.46, 0.92, 0.04, 0.05, [1, 0.95, 0.52]);
-      mbSel.addBox(0, 0.05, 0.46, 0.92, 0.04, 0.05, [1, 0.95, 0.52]);
-      mbSel.addBox(-0.46, 0.05, 0, 0.05, 0.04, 0.92, [1, 0.95, 0.52]);
-      mbSel.addBox(0.46, 0.05, 0, 0.05, 0.04, 0.92, [1, 0.95, 0.52]);
+      mbSel.addBox(0, 0.03, -0.48, 0.96, 0.025, 0.03, [0.12, 0.10, 0.08]);
+      mbSel.addBox(0, 0.03, 0.48, 0.96, 0.025, 0.03, [0.12, 0.10, 0.08]);
+      mbSel.addBox(-0.48, 0.03, 0, 0.03, 0.025, 0.96, [0.12, 0.10, 0.08]);
+      mbSel.addBox(0.48, 0.03, 0, 0.03, 0.025, 0.96, [0.12, 0.10, 0.08]);
       meshes.selector = mbSel.build(gl);
+
+      const mbSelTall = new MeshBuilder();
+      const stCol = [0.10, 0.09, 0.07];
+      for (const sy of [0.03, 0.88]) {
+        mbSelTall.addBox(0, sy, -0.44, 0.88, 0.02, 0.022, stCol);
+        mbSelTall.addBox(0, sy, 0.44, 0.88, 0.02, 0.022, stCol);
+        mbSelTall.addBox(-0.44, sy, 0, 0.022, 0.02, 0.88, stCol);
+        mbSelTall.addBox(0.44, sy, 0, 0.022, 0.02, 0.88, stCol);
+      }
+      for (const [sx, sz] of [[-0.44, -0.44], [0.44, -0.44], [-0.44, 0.44], [0.44, 0.44]]) {
+        mbSelTall.addBox(sx, 0.455, sz, 0.022, 0.86, 0.022, stCol);
+      }
+      meshes.selector_tall = mbSelTall.build(gl);
+
+      // Modelos 3D de 1ª Pessoa (Braço Direito + Sementes, Blocos, Recursos e Comidas estilo Minecraft!)
+      const mbFpArm = new MeshBuilder(MAT.MATTE_FABRIC);
+      mbFpArm.addBox(0, -0.15, 0, 0.135, 0.25, 0.135, [0.79, 0.30, 0.22]);
+      mbFpArm.addBox(0, -0.02, 0, 0.145, 0.04, 0.145, [0.93, 0.86, 0.74]);
+      mbFpArm.setMat(MAT.SKIN_SOFT);
+      mbFpArm.addBox(0, 0.075, 0, 0.122, 0.155, 0.122, [0.96, 0.79, 0.64]);
+      meshes.fp_arm = mbFpArm.build(gl);
+
+      const mbSeedBag = new MeshBuilder(MAT.STRAW_WOVEN);
+      mbSeedBag.addBox(0, 0.12, 0, 0.18, 0.22, 0.09, [0.85, 0.72, 0.50]);
+      mbSeedBag.addBox(0, 0.24, 0, 0.19, 0.04, 0.10, [0.74, 0.59, 0.38]);
+      mbSeedBag.setMat(MAT.GLOSSY_FRUIT);
+      mbSeedBag.addSphere(0, 0.12, 0.048, 0.055, 0.055, 0.02, 5, 7, [1, 1, 1]);
+      meshes.fp_seed_bag = mbSeedBag.build(gl);
+
+      const mbWoodLog = new MeshBuilder(MAT.ROUGH_WOOD);
+      mbWoodLog.addBox(0, 0.12, 0, 0.20, 0.20, 0.20, [0.54, 0.34, 0.18]);
+      mbWoodLog.addBox(0, 0.12, 0, 0.16, 0.205, 0.16, [0.82, 0.66, 0.44]);
+      meshes.fp_wood_log = mbWoodLog.build(gl);
+
+      const mbStoneBlk = new MeshBuilder(MAT.ROUGH_STONE);
+      mbStoneBlk.addBox(0, 0.12, 0, 0.20, 0.20, 0.20, [0.58, 0.59, 0.57]);
+      meshes.fp_stone_block = mbStoneBlk.build(gl);
+
+      const mbCrystal = new MeshBuilder(MAT.BRUSHED_COPPER);
+      mbCrystal.addCone(0, 0.03, 0, 0.09, 0.015, 0.24, 6, [1, 1, 1]);
+      mbCrystal.addCone(0.05, 0.04, 0.03, 0.055, 0.01, 0.16, 5, [1, 1, 1]);
+      meshes.fp_crystal = mbCrystal.build(gl);
+
+      const mbMug = new MeshBuilder(MAT.LIME_PLASTER);
+      mbMug.addCone(0, 0.03, 0, 0.085, 0.09, 0.18, 9, [0.95, 0.91, 0.84]);
+      mbMug.addBox(0.095, 0.12, 0, 0.04, 0.10, 0.03, [0.95, 0.91, 0.84]);
+      mbMug.setMat(MAT.ROUGH_WOOD);
+      mbMug.addCone(0, 0.195, 0, 0.078, 0.078, 0.02, 8, [0.28, 0.15, 0.07]);
+      meshes.fp_mug = mbMug.build(gl);
+
+      const mbPie = new MeshBuilder(MAT.STRAW_WOVEN);
+      mbPie.addCone(0, 0.05, 0, 0.12, 0.135, 0.08, 10, [0.88, 0.66, 0.34]);
+      mbPie.setMat(MAT.GLOSSY_FRUIT);
+      mbPie.addCone(0, 0.115, 0, 0.105, 0.105, 0.025, 10, [0.68, 0.18, 0.36]);
+      meshes.fp_pie = mbPie.build(gl);
+
+      const mbFish = new MeshBuilder(MAT.GLOSSY_FRUIT);
+      mbFish.addSphere(0, 0.14, 0, 0.06, 0.11, 0.18, 6, 8, [0.46, 0.68, 0.84]);
+      mbFish.addCone(0, 0.14, 0.19, 0.07, 0.01, 0.08, 4, [0.38, 0.58, 0.74]);
+      meshes.fp_fish = mbFish.build(gl);
+
+      const mbFruit = new MeshBuilder(MAT.GLOSSY_FRUIT);
+      mbFruit.addSphere(0, 0.13, 0, 0.10, 0.105, 0.10, 6, 9, [1, 1, 1]);
+      mbFruit.setMat(MAT.WAXY_FOLIAGE);
+      mbFruit.addCurvedLeaf(0, 0.22, 0, 0.5, 0.10, 0.05, 0.03, 0.01, [0.20, 0.54, 0.18], [0.42, 0.76, 0.26]);
+      meshes.fp_fruit = mbFruit.build(gl);
+
+      meshes.fp_sprinkler = protoBuilders.sprinkler.build(gl);
+      meshes.fp_scarecrow = protoBuilders.scarecrow.build(gl);
+      meshes.fp_fence = protoBuilders.wood_fence.build(gl);
+      meshes.fp_mushroom = protoBuilders.mushroom.build(gl);
+      meshes.fp_flower = protoBuilders.golden_flower.build(gl);
+      meshes.fp_weed = protoBuilders.weed.build(gl);
     }
 
     // -------------------- TERRENO CONTÍNUO COM ELEVAÇÕES SUAVES & HORIZONTE --------------------
@@ -1740,7 +2307,8 @@
           if (tt === TILES.WATER || tt === TILES.BRIDGE || tt === TILES.PIER) sumWater += w;
           if (tt === TILES.HOUSE_WALL || tt === TILES.HOUSE_ROOF || tt === TILES.DOOR ||
               tt === TILES.SHOP_WALL || tt === TILES.SHOP_ROOF || tt === TILES.SHOP_COUNTER ||
-              tt === TILES.DIRT || tt === TILES.SHIPPING_BIN || tt === TILES.WELL) {
+              tt === TILES.DIRT || tt === TILES.SHIPPING_BIN || tt === TILES.WELL ||
+              tt === TILES.HOUSE_FLOOR || DATA.FURNITURE_TILES.has(tt) || tt === TILES.CLIFF) {
             sumFlat += w;
           }
           totalW += w;
@@ -1757,23 +2325,119 @@
                  + (valueNoise2D(wx * 0.48, wz * 0.48) - 0.5) * 0.06;
       let h = hill * (1.0 - flatFactor) * (1.0 - wWater);
       h -= wPath * 0.018; // Caminhos levemente assentados no solo
+      // Terra firme nunca afunda abaixo da linha d'água (areia molhada só nas margens)
+      h = Math.max(h, -0.05);
+
+      // Margens do rio/poço/lago pela distância contínua até a água (barranco curvo e suave, sem degraus de bloco)
+      const sdf = WORLD.getWaterSdf(wx, wz);
+      if (sdf !== null) {
+        const sd = sdf + (valueNoise2D(wx * 1.3 + 7.1, wz * 1.3 - 3.3) - 0.5) * 0.28;
+        if (sd >= 0) {
+          const ww = Math.pow(Math.max(0, 1 - sd / 0.9), 1.6);
+          h = h * (1 - ww) - 0.15 * ww;
+        } else {
+          const k = Math.min(1, -sd / 1.05);
+          h = -0.15 - 0.21 * (k * k * (3 - 2 * k));
+        }
+        return { h, wDirt, wPath, wWater };
+      }
 
       // Depressão orgânica suave mergulhando no leito do rio/lagoa!
       if (wWater > 0.01) {
         const curT = tiles[gz][gx];
         if (curT === TILES.WATER || curT === TILES.BRIDGE || curT === TILES.PIER) {
-          h = -0.36;
+          // Leito em "U": raso junto da margem, fundo no meio
+          const k = Math.max(0, Math.min(1, (wWater - 0.5) / 0.5));
+          h = -0.15 - 0.21 * (k * k * (3 - 2 * k));
         } else {
-          h = h * (1.0 - wWater) - 0.28 * wWater;
+          // Margem irregular: ruído desloca a linha d'água para fora da grade dos blocos
+          const shoreNoise = (valueNoise2D(wx * 1.7 + 5.3, wz * 1.7 - 2.1) - 0.5) * 0.5;
+          const ww = Math.max(0, Math.min(1, wWater + shoreNoise * Math.min(1, wWater * 3)));
+          h = h * (1.0 - ww) - 0.28 * ww;
         }
       }
 
-      return { h, wDirt, wPath };
+      return { h, wDirt, wPath, wWater };
+    }
+
+    // Altura onde os pés do jogador pisam: tábuas da ponte/píer, chão, ou afundado no rio/lago (nadando)
+    const SWIM_DEPTH = -0.44;
+    const WATER_LEVEL = -0.13;
+    function getPlayerWalkHeight(wx, wz, tiles) {
+      const tx = Math.max(0, Math.min(MAP_WIDTH - 1, Math.floor(wx)));
+      const tz = Math.max(0, Math.min(MAP_HEIGHT - 1, Math.floor(wz)));
+      const t = tiles[tz][tx];
+      if (t === TILES.BRIDGE) return 0.115 + bridgeArchAt(tiles, tx, tz);
+      if (t === TILES.PIER) return 0.135;
+      if (t === TILES.HOUSE_FLOOR || DATA.FURNITURE_TILES.has(t)) return HOUSE_FLOOR_Y + 0.012;
+      if (t === TILES.DOOR) return HOUSE_FLOOR_Y * 0.7;
+      const s = getTileWeightsAndHeight(wx, wz, tiles);
+      if (t === TILES.WATER) {
+        // Os pés acompanham o leito desenhado: no raso ficam na areia, no fundo afundam até nadar
+        const dep = Math.max(0, Math.min(1, (WATER_LEVEL - s.h) / 0.23));
+        return Math.max(SWIM_DEPTH, s.h - 0.08 * dep);
+      }
+      return s.h;
+    }
+
+    function chunkIndexOf(x, z) {
+      const ci = Math.max(0, Math.min(CHUNKS_X - 1, Math.floor(x / CHUNK)));
+      const cj = Math.max(0, Math.min(CHUNKS_Z - 1, Math.floor(z / CHUNK)));
+      return cj * CHUNKS_X + ci;
+    }
+
+    function disposeMesh(m) {
+      if (!m) return;
+      if (m.buf) gl.deleteBuffer(m.buf);
+      if (vaoExt && m.vao) vaoExt.deleteVertexArrayOES(m.vao);
+      if (vaoExt && m.shadowVao) vaoExt.deleteVertexArrayOES(m.shadowVao);
+      m.vao = null;
+      m.shadowVao = null;
+    }
+
+    // Planos do frustum a partir de uma matriz ViewProj (column-major)
+    function extractFrustumPlanes(m) {
+      const row = (i) => [m[i], m[4 + i], m[8 + i], m[12 + i]];
+      const r0 = row(0), r1 = row(1), r2 = row(2), r3 = row(3);
+      const planes = [];
+      for (const [a, sgn] of [[r0, 1], [r0, -1], [r1, 1], [r1, -1], [r2, 1], [r2, -1]]) {
+        planes.push([r3[0] + a[0] * sgn, r3[1] + a[1] * sgn, r3[2] + a[2] * sgn, r3[3] + a[3] * sgn]);
+      }
+      return planes;
+    }
+
+    function isMeshVisible(mesh, planes, eye, maxDist) {
+      if (!mesh || mesh.count === 0) return false;
+      const b = mesh.bounds;
+      if (!b) return true;
+      return isBoxVisible(b[0], b[1], b[2], b[3], b[4], b[5], planes, eye, maxDist);
+    }
+
+    function isBoxVisible(bMinX, bMinY, bMinZ, bMaxX, bMaxY, bMaxZ, planes, eye, maxDist) {
+      const pad = 0.6;
+      const minX = bMinX - pad, minY = bMinY - pad, minZ = bMinZ - pad;
+      const maxX = bMaxX + pad, maxY = bMaxY + pad, maxZ = bMaxZ + pad;
+      if (eye && maxDist) {
+        const dx = Math.max(minX - eye[0], 0, eye[0] - maxX);
+        const dz = Math.max(minZ - eye[2], 0, eye[2] - maxZ);
+        if (dx * dx + dz * dz > maxDist * maxDist) return false;
+      }
+      if (planes) {
+        for (const p of planes) {
+          const x = p[0] > 0 ? maxX : minX;
+          const y = p[1] > 0 ? maxY : minY;
+          const z = p[2] > 0 ? maxZ : minZ;
+          if (p[0] * x + p[1] * y + p[2] * z + p[3] < 0) return false;
+        }
+      }
+      return true;
     }
 
     function buildHorizonAndOuterValley(season) {
-      if (horizonMesh) gl.deleteBuffer(horizonMesh.buf);
+      disposeMesh(horizonMesh);
+      disposeMesh(meadowMesh);
       const mbHor = new MeshBuilder(MAT.ROUGH_WOOD);
+      const mbMeadow = new MeshBuilder(MAT.ROUGH_WOOD);
       const cx = MAP_WIDTH / 2;
       const cz = MAP_HEIGHT / 2;
 
@@ -1783,59 +2447,158 @@
           ? [0.80, 0.87, 0.93]
           : [0.27, 0.50, 0.22];
 
-      mbHor.addBox(cx, -0.24, cz, 210, 0.2, 210, meadowCol);
+      // Campina em volta do vale (moldura): não passa por baixo do mapa, senão esconderia o leito dos rios
+      const MPAD = 160;
+      mbMeadow.addBox(cx, -0.24, -MPAD / 2, MAP_WIDTH + MPAD * 2, 0.2, MPAD, meadowCol);
+      mbMeadow.addBox(cx, -0.24, MAP_HEIGHT + MPAD / 2, MAP_WIDTH + MPAD * 2, 0.2, MPAD, meadowCol);
+      mbMeadow.addBox(-MPAD / 2, -0.24, cz, MPAD, 0.2, MAP_HEIGHT, meadowCol);
+      mbMeadow.addBox(MAP_WIDTH + MPAD / 2, -0.24, cz, MPAD, 0.2, MAP_HEIGHT, meadowCol);
+
+      // Colinas, montanhas e bosques ficam SEMPRE fora do retângulo jogável (com folga até a cerca)
+      const distToRect = (x, z) => Math.hypot(Math.max(-x, 0, x - MAP_WIDTH), Math.max(-z, 0, z - MAP_HEIGHT));
+      const perimeter = 2 * (MAP_WIDTH + MAP_HEIGHT);
+      // Ponto da borda + normal para fora (s = posição ao longo do perímetro)
+      const edgeAt = (sPos) => {
+        const W = MAP_WIDTH, H = MAP_HEIGHT;
+        const sp = ((sPos % perimeter) + perimeter) % perimeter;
+        if (sp < W) return [sp, 0, 0, -1];
+        if (sp < W + H) return [W, sp - W, 1, 0];
+        if (sp < 2 * W + H) return [W - (sp - W - H), H, 0, 1];
+        return [0, H - (sp - 2 * W - H), -1, 0];
+      };
+      const corners = [[0, 0, -Math.SQRT1_2, -Math.SQRT1_2], [MAP_WIDTH, 0, Math.SQRT1_2, -Math.SQRT1_2],
+        [MAP_WIDTH, MAP_HEIGHT, Math.SQRT1_2, Math.SQRT1_2], [0, MAP_HEIGHT, -Math.SQRT1_2, Math.SQRT1_2]];
+      // Garante distância mínima `clear` do mapa empurrando para fora ao longo da normal
+      const pushOut = (ex, ez, nx, nz, clear) => {
+        let t = clear;
+        let x = ex + nx * t, z = ez + nz * t;
+        while (distToRect(x, z) < clear) { t += 0.5; x = ex + nx * t; z = ez + nz * t; }
+        return [x, z];
+      };
 
       const hillCol = season === 'Outono'
         ? [0.56, 0.38, 0.20]
         : season === 'Inverno'
           ? [0.74, 0.82, 0.90]
           : [0.24, 0.47, 0.23];
-      for (let i = 0; i < 28; i++) {
-        const a = (i / 28) * Math.PI * 2;
-        const r = 32 + (i % 3) * 6;
-        mbHor.addSphere(cx + Math.cos(a) * r, -1.0, cz + Math.sin(a) * r, 13, 4.2 + (i % 4) * 1.2, 13, 6, 10, hillCol);
+      const HILL_R = 14;
+      const hills = [];
+      const hillCount = 40;
+      const hillSpots = [];
+      for (let i = 0; i < hillCount; i++) hillSpots.push([...edgeAt(((i + 0.5) / hillCount) * perimeter), i]);
+      corners.forEach((c, k) => hillSpots.push([...c, hillCount + k]));
+      for (const [ex, ez, nx, nz, i] of hillSpots) {
+        const [hx, hz] = pushOut(ex, ez, nx, nz, HILL_R + 2 + (i % 3) * 5);
+        const ry = 4.6 + (i % 4) * 1.3;
+        hills.push([hx, hz, HILL_R, ry]);
+        mbHor.addSphere(hx, -1.0, hz, HILL_R, ry, HILL_R, 6, 10, hillCol);
       }
 
       mbHor.setMat(MAT.ROUGH_STONE);
-      for (let i = 0; i < 36; i++) {
-        const a = (i / 36) * Math.PI * 2;
-        const r = 58 + (i % 4) * 7;
-        const mx = cx + Math.cos(a) * r;
-        const mz = cz + Math.sin(a) * r;
-        const mh = 11 + (i % 5) * 4.2;
+      const MOUNT_R = 19;
+      const mountCount = 44;
+      const mountSpots = [];
+      for (let i = 0; i < mountCount; i++) mountSpots.push([...edgeAt(((i + 0.25) / mountCount) * perimeter), i]);
+      corners.forEach((c, k) => mountSpots.push([...c, mountCount + k]));
+      for (const [ex, ez, nx, nz, i] of mountSpots) {
+        const [mx, mz] = pushOut(ex, ez, nx, nz, MOUNT_R + 16 + (i % 4) * 8);
+        const mh = 14 + (i % 5) * 4.6;
         const mCol = season === 'Inverno'
           ? [0.58, 0.68, 0.80]
           : (i % 2 === 0 ? [0.28, 0.40, 0.46] : [0.33, 0.45, 0.49]);
-        mbHor.addCone(mx, -2, mz, 17, 2.4, mh * 0.72, 7, mCol);
-        if (mh > 13 || season === 'Inverno') {
-          mbHor.addCone(mx, -2 + mh * 0.68, mz, 3.8, 0.2, mh * 0.36, 7, [0.94, 0.96, 0.99]);
+        mbHor.addCone(mx, -2, mz, MOUNT_R, 2.4, mh * 0.72, 7, mCol);
+        if (mh > 16 || season === 'Inverno') {
+          mbHor.addCone(mx, -2 + mh * 0.68, mz, 4.2, 0.2, mh * 0.36, 7, [0.94, 0.96, 0.99]);
         }
       }
+
+      // Altura da superfície das colinas (para os bosques de fora nascerem em cima delas, não enterrados)
+      const hillSurfaceAt = (x, z) => {
+        let h = -0.15;
+        for (const [hx, hz, r, ry] of hills) {
+          const d = Math.hypot(x - hx, z - hz);
+          if (d < r) h = Math.max(h, -1.0 + ry * Math.sqrt(1 - (d / r) * (d / r)));
+        }
+        return h;
+      };
 
       // Bosques volumosos Ghibli cercando o vale pelo lado de fora da cerca
       const rngOut = makeRng(55123);
       const sh = season === 'Outono' ? [0.48, 0.20, 0.12] : [0.12, 0.32, 0.17];
       const md = season === 'Outono' ? [0.76, 0.38, 0.16] : [0.22, 0.52, 0.22];
       const sn = season === 'Outono' ? [0.94, 0.62, 0.22] : [0.42, 0.74, 0.28];
-      for (let i = 0; i < 72; i++) {
-        const a = rngOut() * Math.PI * 2;
-        const dist = 23 + rngOut() * 15;
-        const tx = cx + Math.cos(a) * dist * 1.25;
-        const tz = cz + Math.sin(a) * dist * 0.95;
-        if (tx > -1.5 && tx < MAP_WIDTH + 1.5 && tz > -1.5 && tz < MAP_HEIGHT + 1.5) continue;
-        const s = 1.0 + rngOut() * 0.8;
+      for (let i = 0; i < 230; i++) {
+        const [ex, ez, nx, nz] = edgeAt(rngOut() * perimeter);
+        const [tx, tz] = pushOut(ex, ez, nx, nz, 1.6 + rngOut() * 16);
+        const s = 1.0 + rngOut() * 0.9;
+        const baseY = hillSurfaceAt(tx, tz) - 0.12;
         mbHor.setMat(MAT.ROUGH_WOOD);
-        mbHor.addCone(tx, -0.15, tz, 0.22 * s, 0.12 * s, 1.2 * s, 6, [0.38, 0.23, 0.12]);
-        mbHor.addCanopyPuff(tx, 1.5 * s, tz, 0.88 * s, 0.78 * s, 0.88 * s, [tx, 1.3 * s, tz], sh, md, sn);
+        mbHor.addCone(tx, baseY, tz, 0.22 * s, 0.12 * s, 1.35 * s, 6, [0.38, 0.23, 0.12]);
+        mbHor.addCanopyPuff(tx, baseY + 1.65 * s, tz, 0.88 * s, 0.78 * s, 0.88 * s, [tx, baseY + 1.45 * s, tz], sh, md, sn);
       }
 
       horizonMesh = mbHor.build(gl);
+      meadowMesh = mbMeadow.build(gl);
+    }
+
+    // Arco suave da ponte calculado pelo vão contínuo de tábuas (funciona para qualquer ponte do mapa)
+    function bridgeArchAt(tiles, x, y) {
+      let x0 = x, x1 = x;
+      while (x0 > 0 && tiles[y][x0 - 1] === TILES.BRIDGE) x0--;
+      while (x1 < MAP_WIDTH - 1 && tiles[y][x1 + 1] === TILES.BRIDGE) x1++;
+      const span = x1 - x0 + 1;
+      return Math.sin(((x + 0.5 - x0) / span) * Math.PI) * 0.16;
+    }
+
+    // Cerca estilo Minecraft: poste central + travessas só na direção das cercas vizinhas
+    function appendConnectedFence(mbF, x, y, tiles, conns, withShrub) {
+      const cx = x + 0.5;
+      const cz = y + 0.5;
+      const h0 = getTileWeightsAndHeight(cx, cz, tiles).h;
+      const postCol = [0.46, 0.28, 0.14];
+      const capCol = [0.40, 0.24, 0.12];
+      const railCol = [0.60, 0.37, 0.18];
+      mbF.setMat(MAT.ROUGH_WOOD);
+      mbF.addBox(cx, h0 + 0.37, cz, 0.18, 0.86, 0.18, postCol);
+      mbF.addBox(cx, h0 + 0.82, cz, 0.22, 0.06, 0.22, capCol);
+      const dirs = [['n', 0, -1], ['s', 0, 1], ['w', -1, 0], ['e', 1, 0]];
+      for (const [d, dx, dz] of dirs) {
+        if (!conns[d]) continue;
+        const h1 = getTileWeightsAndHeight(cx + dx, cz + dz, tiles).h;
+        const hEdge = (h0 + h1) * 0.5;
+        const ex = cx + dx * 0.5;
+        const ez = cz + dz * 0.5;
+        for (const railY of [0.30, 0.62]) {
+          mbF.addRail([cx, h0 + railY, cz], [ex, hEdge + railY, ez], 0.07, 0.10, railCol);
+        }
+      }
+      if (withShrub) {
+        // Arbusto junto da cerca da borda acompanha a estação
+        const pal = builtSeason === 'Outono'
+          ? [[0.48, 0.20, 0.12], [0.76, 0.38, 0.16], [0.94, 0.62, 0.22]]
+          : builtSeason === 'Inverno'
+            ? [[0.62, 0.72, 0.80], [0.82, 0.88, 0.95], [0.95, 0.97, 1.0]]
+            : [[0.14, 0.38, 0.16], [0.25, 0.58, 0.22], [0.44, 0.76, 0.28]];
+        mbF.addCanopyPuff(cx, h0 + 0.24, cz, 0.38, 0.28, 0.34, [cx, h0, cz], pal[0], pal[1], pal[2]);
+      }
     }
 
     function buildWorldGeometry(tiles, season) {
-      if (staticWorldMesh) gl.deleteBuffer(staticWorldMesh.buf);
-      if (foliageMesh) gl.deleteBuffer(foliageMesh.buf);
-      if (waterMesh) gl.deleteBuffer(waterMesh.buf);
+      for (const c of worldChunks) {
+        disposeMesh(c.staticMesh);
+        disposeMesh(c.foliageMesh);
+        disposeMesh(c.waterMesh);
+      }
+      disposeMesh(houseUpperMesh);
+      disposeMesh(houseRoofMesh);
+      houseUpperMesh = null;
+      houseRoofMesh = null;
+      for (const c of objectChunks) disposeMesh(c && c.mesh);
+      for (const c of fenceChunks) disposeMesh(c && c.mesh);
+      for (const c of farmChunks) disposeMesh(c && c.mesh);
+      objectChunks = [];
+      fenceChunks = [];
+      farmChunks = [];
       if (atlasTex) gl.deleteTexture(atlasTex);
 
       atlasTex = buildAtlasTexture(gl, season);
@@ -1843,10 +2606,91 @@
       objectsBatchKey = '';
       buildHorizonAndOuterValley(season);
 
-      const mb = new MeshBuilder(MAT.ROUGH_WOOD);
-      const mbFol = new MeshBuilder(MAT.WAXY_FOLIAGE);
-      const mbW = new MeshBuilder(MAT.GLAZED_GLASS);
+      const mbs = [], fols = [], wats = [];
+      fenceTilesByChunk = [];
+      for (let i = 0; i < CHUNK_COUNT; i++) {
+        mbs.push(new MeshBuilder(MAT.ROUGH_WOOD));
+        fols.push(new MeshBuilder(MAT.WAXY_FOLIAGE));
+        wats.push(new MeshBuilder(MAT.GLAZED_GLASS));
+        fenceTilesByChunk.push([]);
+      }
       const rng = makeRng(202604);
+
+      // Superfície da água subdividida: profundidade por vértice (cor) + direção da correnteza (uv)
+      const WATER_Y = -0.13;
+      const isWet = (t) => t === TILES.WATER || t === TILES.BRIDGE || t === TILES.PIER;
+      // Correnteza no vértice = média dos tiles de rio que tocam o ponto (campo contínuo, sem emendas nas curvas)
+      const flowAtVertex = (vx, vz) => {
+        let fx = 0, fz = 0, n = 0;
+        const xs = Number.isInteger(vx) ? [vx - 1, vx] : [Math.floor(vx)];
+        const zs = Number.isInteger(vz) ? [vz - 1, vz] : [Math.floor(vz)];
+        for (const tz of zs) {
+          for (const tx of xs) {
+            const f = WORLD.getRiverFlowAt(tx, tz);
+            if (f) { fx += f[0]; fz += f[1]; n++; }
+          }
+        }
+        return n ? [fx / n, fz / n] : [0, 0];
+      };
+      const addWaterSurface = (mbWater, x, y) => {
+        const dAt = (vx, vz) => [Math.max(0, Math.min(1, (WATER_Y - getTileWeightsAndHeight(vx, vz, tiles).h) / 0.23)), 0, 0];
+        const SUBW = 2;
+        for (let j = 0; j < SUBW; j++) {
+          for (let i = 0; i < SUBW; i++) {
+            const x0 = x + i / SUBW, x1 = x + (i + 1) / SUBW;
+            const z0 = y + j / SUBW, z1 = y + (j + 1) / SUBW;
+            const c00 = dAt(x0, z0), c10 = dAt(x1, z0), c11 = dAt(x1, z1), c01 = dAt(x0, z1);
+            const f00 = flowAtVertex(x0, z0), f10 = flowAtVertex(x1, z0), f11 = flowAtVertex(x1, z1), f01 = flowAtVertex(x0, z1);
+            mbWater.pushTri([x0, WATER_Y, z0], [x1, WATER_Y, z0], [x1, WATER_Y, z1], [0, 1, 0], f00, f10, f11, c00, c10, c11);
+            mbWater.pushTri([x0, WATER_Y, z0], [x1, WATER_Y, z1], [x0, WATER_Y, z1], [0, 1, 0], f00, f11, f01, c00, c11, c01);
+          }
+        }
+      };
+      const WF = WORLD.WATERFALL;
+      const stoneCols = [[0.50, 0.48, 0.45], [0.43, 0.42, 0.40], [0.57, 0.54, 0.50], [0.47, 0.46, 0.44]];
+      const mossSh = season === 'Inverno' ? [0.66, 0.74, 0.82] : season === 'Outono' ? [0.42, 0.30, 0.14] : [0.14, 0.36, 0.16];
+      const mossMd = season === 'Inverno' ? [0.84, 0.90, 0.96] : season === 'Outono' ? [0.62, 0.46, 0.18] : [0.24, 0.52, 0.22];
+      const mossSn = season === 'Inverno' ? [0.95, 0.97, 1.0] : season === 'Outono' ? [0.80, 0.62, 0.26] : [0.42, 0.72, 0.28];
+      const addCliffRocks = (mbR, mbFo, x, y) => {
+        const h1 = ((x * 73856093) ^ (y * 19349663)) >>> 0;
+        const r1 = (h1 % 1000) / 1000, r2 = ((h1 >> 10) % 1000) / 1000, r3 = ((h1 >> 20) % 1000) / 1000;
+        const cx = x + 0.5, cz = y + 0.5;
+        const inFall = x >= Math.floor(WF.x0) && x <= Math.ceil(WF.x1) - 1;
+        // Mais alto junto da cachoeira, mais baixo e irregular nas pontas do paredão
+        const distFall = Math.abs(cx - (WF.x0 + WF.x1) / 2);
+        let top = WF.height - Math.max(0, distFall - 1.8) * 0.16 + (r1 - 0.5) * 0.5;
+        if (inFall) top = WF.height;
+        top = Math.max(2.2, top - y * 0.12);
+        mbR.setMat(MAT.ROUGH_STONE);
+        // Na frente da cachoeira o bloco fica recuado para a cortina d'água aparecer inteira
+        const zBias = inFall && y >= 2 ? -0.32 : (r2 - 0.5) * 0.25;
+        const rz = inFall && y >= 2 ? 0.46 : 0.74;
+        mbR.addSphere(cx + (r3 - 0.5) * 0.2, top * 0.5, cz + zBias, 0.8, top * 0.52, rz, 6, 9, stoneCols[h1 % 4]);
+        if (!inFall) {
+          mbR.addSphere(cx + (r1 - 0.5) * 0.5, top * 0.22, cz + 0.28, 0.58, top * 0.26, 0.5, 5, 8, stoneCols[(h1 >> 3) % 4]);
+          // Musgo no builder estático (sem vento): não desliza por cima das pedras
+          mbR.addCanopyPuff(cx + (r2 - 0.5) * 0.3, top * 0.99, cz + (r3 - 0.5) * 0.3, 0.46, 0.15, 0.42, [cx, top * 0.9, cz], mossSh, mossMd, mossSn);
+          if (y === cliffFrontRow(x)) {
+            mbR.addBlade(cx - 0.2, top * 0.45, cz + 0.62, r1 * 6.28, 0.12, 0.1, 0.35, mossSh, mossSn);
+            mbR.addBlade(cx + 0.25, top * 0.3, cz + 0.6, r2 * 6.28, 0.1, 0.09, 0.3, mossSh, mossSn);
+          }
+        }
+      };
+      const cliffFrontRow = (x) => {
+        let fy = -1;
+        for (let yy = 0; yy < 6; yy++) if (tiles[yy] && tiles[yy][x] === TILES.CLIFF) fy = yy;
+        return fy;
+      };
+
+      const touchesWater = (x, y) => {
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const nx = x + dx, ny = y + dy;
+            if (nx >= 0 && ny >= 0 && nx < MAP_WIDTH && ny < MAP_HEIGHT && isWet(tiles[ny][nx])) return true;
+          }
+        }
+        return false;
+      };
 
       // 1. Malha de Terreno Contínua Subdividida (2x2 por tile = 84x56 células suaves!)
       const SUB = 2;
@@ -1872,11 +2716,12 @@
       };
 
       // Marcador especial de material do terreno contínuo (`metallic: -1.0` ativa splatting orgânico no shader!)
-      mb.setMat({ roughness: 0.90, metallic: -1.0 });
+      for (const b of mbs) b.setMat({ roughness: 0.90, metallic: -1.0 });
       for (let j = 0; j < gh; j++) {
         for (let i = 0; i < gw; i++) {
           const x0 = i / SUB, x1 = (i + 1) / SUB;
           const z0 = j / SUB, z1 = (j + 1) / SUB;
+          const mb = mbs[chunkIndexOf(x0, z0)];
           const v00 = hGrid[j][i], v10 = hGrid[j][i + 1];
           const v11 = hGrid[j + 1][i + 1], v01 = hGrid[j + 1][i];
 
@@ -1904,9 +2749,40 @@
         }
       }
 
-      // 2. Arquitetura Medieval Aconchegante (Chalé da Fazenda & Guilda/Armazém do Pedro)
-      buildCozyFarmhouse(mb, mbFol, season);
-      buildMerchantGuildShop(mb, mbFol, season);
+      // 2. Arquitetura Medieval Aconchegante (Casa da Fazenda com interior & Guilda/Armazém do Pedro)
+      // Construídas no layout clássico e deslocadas para o centro do mundo aberto
+      {
+        const shopMb = new MeshBuilder(MAT.ROUGH_WOOD);
+        const shopFol = new MeshBuilder(MAT.WAXY_FOLIAGE);
+        buildMerchantGuildShop(shopMb, shopFol, season);
+        const ci = chunkIndexOf(31.0 + VX, 6.0 + VY);
+        mbs[ci].appendBuilder(shopMb, VX, 0, VY);
+        fols[ci].appendBuilder(shopFol, VX, 0, VY);
+
+        const hp = {
+          base: new MeshBuilder(MAT.ROUGH_WOOD),
+          upper: new MeshBuilder(MAT.ROUGH_WOOD),
+          roof: new MeshBuilder(MAT.ROUGH_WOOD),
+          fol: new MeshBuilder(MAT.WAXY_FOLIAGE)
+        };
+        buildEnterableFarmhouse(hp, season);
+        const hci = chunkIndexOf(6.0 + VX, 4.0 + VY);
+        mbs[hci].appendBuilder(hp.base, VX, 0, VY);
+        fols[hci].appendBuilder(hp.fol, VX, 0, VY);
+        const upperMb = new MeshBuilder();
+        upperMb.appendBuilder(hp.upper, VX, 0, VY);
+        const roofMb = new MeshBuilder();
+        roofMb.appendBuilder(hp.roof, VX, 0, VY);
+        houseUpperMesh = upperMb.build(gl);
+        houseRoofMesh = roofMb.build(gl);
+      }
+
+      // Pontos de luz quente: alpendre da casa, lustre de dentro, porta do armazém (a lareira entra só acesa)
+      worldLights = [
+        [VX + 8.32, 1.5, VY + 8.12],
+        [VX + 6.0, 1.75, VY + 4.0],
+        [VX + 31.0, 1.25, VY + 8.3]
+      ];
 
       // 3. Grama Densa, Arbustos, Flores, Ponte Arqueada, Água e Detalhes Artesanais por Bloco
       const grassBase = season === 'Outono'
@@ -1930,13 +2806,31 @@
           const t = tiles[y][x];
           const cx = x + 0.5;
           const cz = y + 0.5;
+          const ci = chunkIndexOf(x, y);
+          const mb = mbs[ci];
+          const mbFol = fols[ci];
+          const mbW = wats[ci];
+
+          // Paredão de pedra com musgo (moldura da cachoeira)
+          if (t === TILES.CLIFF) {
+            addCliffRocks(mb, mbFol, x, y);
+            continue;
+          }
+
+          // Cercas da borda são desenhadas junto dos objetos (conectam com cercas colocadas)
+          if (t === TILES.FENCE) {
+            fenceTilesByChunk[ci].push([x, y]);
+            continue;
+          }
+
           const surfH = getTileWeightsAndHeight(cx, cz, tiles).h;
+          if (t === TILES.LAMP) worldLights.push([cx, surfH + 1.2, cz]);
+
+          // Margens: a água se estende sob a terra vizinha e o próprio relevo desenha a beira (sem linha reta de bloco)
+          if (!isWet(t) && touchesWater(x, y)) addWaterSurface(mbW, x, y);
 
           if (t === TILES.WATER) {
-            mbW.addQuad(
-              [x, -0.13, y], [x + 1, -0.13, y], [x + 1, -0.13, y + 1], [x, -0.13, y + 1],
-              [0, 1, 0], slotUv(ATLAS_SLOTS.WATER)
-            );
+            addWaterSurface(mbW, x, y);
 
             const nearLand =
               (x > 0 && tiles[y][x - 1] !== TILES.WATER) ||
@@ -1972,11 +2866,8 @@
           }
 
           if (t === TILES.BRIDGE || t === TILES.PIER) {
-            mbW.addQuad(
-              [x, -0.13, y], [x + 1, -0.13, y], [x + 1, -0.13, y + 1], [x, -0.13, y + 1],
-              [0, 1, 0], slotUv(ATLAS_SLOTS.WATER)
-            );
-            const arch = t === TILES.BRIDGE ? Math.sin(((cx - 20.0) / 5.0) * Math.PI) * 0.16 : 0.02;
+            addWaterSurface(mbW, x, y);
+            const arch = t === TILES.BRIDGE ? bridgeArchAt(tiles, x, y) : 0.02;
             const woodUv = slotUv(ATLAS_SLOTS.WOOD);
             mb.setMat(MAT.VARNISHED_WOOD);
             mb.addBox(cx, 0.05 + arch, cz, 1.02, 0.13, 0.98, [1, 1, 1], woodUv, woodUv);
@@ -1994,11 +2885,20 @@
                 mb.addBox(cx, 0.36 + arch, y + 0.94, 1.04, 0.07, 0.07, [0.48, 0.29, 0.14]);
                 mb.addBox(cx, 0.22 + arch, y + 0.94, 0.11, 0.34, 0.11, [0.38, 0.22, 0.10]);
               }
-            } else if (t === TILES.PIER && x === 22) {
-              mb.setMat(MAT.CAST_IRON);
-              mb.addBox(x + 0.86, 0.42, cz - 0.36, 0.09, 0.68, 0.09, [0.24, 0.26, 0.30]);
-              mb.setMat(MAT.GLAZED_GLASS);
-              mb.addSphere(x + 0.86, 0.78, cz - 0.36, 0.10, 0.11, 0.10, 5, 8, [1.0, 0.90, 0.50]);
+            } else if (t === TILES.PIER) {
+              // Lampião na ponta do píer (lado que dá para a água)
+              const left = x > 0 ? tiles[y][x - 1] : null;
+              const right = x < MAP_WIDTH - 1 ? tiles[y][x + 1] : null;
+              const tipRight = right === TILES.WATER && left === TILES.PIER;
+              const tipLeft = left === TILES.WATER && right === TILES.PIER;
+              if (tipRight || tipLeft) {
+                const lx = tipRight ? x + 0.86 : x + 0.14;
+                mb.setMat(MAT.CAST_IRON);
+                mb.addBox(lx, 0.42, cz - 0.36, 0.09, 0.68, 0.09, [0.24, 0.26, 0.30]);
+                mb.setMat(MAT.GLAZED_GLASS);
+                mb.addSphere(lx, 0.78, cz - 0.36, 0.10, 0.11, 0.10, 5, 8, [1.0, 0.90, 0.50]);
+                worldLights.push([lx, 0.9, cz - 0.36]);
+              }
             }
             continue;
           }
@@ -2072,38 +2972,88 @@
             mb.addBox(cx + 0.18, surfH + 1.08, cz, 0.22, 0.26, 0.22, [1.0, 0.90, 0.52]);
             mb.setMat(MAT.CAST_IRON);
             mb.addCone(cx + 0.18, surfH + 1.21, cz, 0.20, 0.02, 0.16, 4, [0.20, 0.22, 0.26]);
-          } else if (t === TILES.FENCE) {
-            mb.setMat(MAT.ROUGH_WOOD);
-            mb.addCone(cx - 0.34, surfH, cz, 0.09, 0.07, 0.74, 6, [0.46, 0.28, 0.14]);
-            mb.addCone(cx + 0.34, surfH, cz, 0.09, 0.07, 0.74, 6, [0.46, 0.28, 0.14]);
-            mb.addBox(cx, surfH + 0.50, cz, 0.98, 0.09, 0.06, [0.58, 0.36, 0.17]);
-            mb.addBox(cx, surfH + 0.26, cz, 0.98, 0.09, 0.06, [0.58, 0.36, 0.17]);
-            if (rng() < 0.42) {
-              mbFol.addCanopyPuff(cx, surfH + 0.24, cz, 0.38, 0.28, 0.34, [cx, surfH, cz], [0.14, 0.38, 0.16], [0.25, 0.58, 0.22], patchToneOrDefault(season));
-            }
           }
         }
       }
 
-      staticWorldMesh = mb.build(gl);
-      foliageMesh = mbFol.build(gl);
-      waterMesh = mbW.build(gl);
+      // Cachoeira: cortina curva caindo do paredão até o poço + riacho correndo no alto até a borda
+      {
+        const mbF = wats[chunkIndexOf((WF.x0 + WF.x1) / 2, WF.baseZ)];
+        const NX = 8, NY = 14;
+        const topY = WF.height + 0.02;
+        const botY = WATER_Y - 0.02;
+        const fallPt = (u, v) => {
+          const spread = 0.24 * v;
+          return [
+            WF.x0 - spread + (WF.x1 - WF.x0 + spread * 2) * u,
+            topY + (botY - topY) * v,
+            WF.lipZ + (WF.baseZ - WF.lipZ) * Math.pow(v, 1.7) + Math.sin(u * Math.PI) * 0.06
+          ];
+        };
+        const nFall = [0, 0.3, 0.95];
+        for (let j = 0; j < NY; j++) {
+          for (let i = 0; i < NX; i++) {
+            const u0 = i / NX, u1 = (i + 1) / NX, v0 = j / NY, v1 = (j + 1) / NY;
+            const p00 = fallPt(u0, v0), p10 = fallPt(u1, v0), p11 = fallPt(u1, v1), p01 = fallPt(u0, v1);
+            mbF.pushTri(p00, p10, p11, nFall, [u0, v0], [u1, v0], [u1, v1], [1, 1, v0], [1, 1, v0], [1, 1, v1]);
+            mbF.pushTri(p00, p11, p01, nFall, [u0, v0], [u1, v1], [u0, v1], [1, 1, v0], [1, 1, v1], [1, 1, v1]);
+          }
+        }
+        // Riacho no topo do paredão (vem de fora do vale e despenca na borda)
+        const sy = topY - 0.01;
+        const zStart = -0.2; // começa sobre as pedras da borda norte (nada flutuando fora do mapa)
+        const cStream = [0.6, 0, 0];
+        for (let j = 0; j < 6; j++) {
+          const z0 = zStart + (WF.lipZ - zStart) * (j / 6);
+          const z1 = zStart + (WF.lipZ - zStart) * ((j + 1) / 6);
+          const fl = [0, 1.1];
+          mbF.pushTri([WF.x0, sy, z0], [WF.x1, sy, z0], [WF.x1, sy, z1], [0, 1, 0], fl, fl, fl, cStream, cStream, cStream);
+          mbF.pushTri([WF.x0, sy, z0], [WF.x1, sy, z1], [WF.x0, sy, z1], [0, 1, 0], fl, fl, fl, cStream, cStream, cStream);
+        }
+        // Pedras molhadas no poço, ao pé da queda
+        const mbRk = mbs[chunkIndexOf((WF.x0 + WF.x1) / 2, WF.baseZ)];
+        mbRk.setMat(MAT.ROUGH_STONE);
+        for (const [rx, rzz, rs] of [[WF.x0 - 0.35, WF.baseZ + 0.15, 0.42], [WF.x1 + 0.4, WF.baseZ + 0.2, 0.5], [WF.x1 + 1.2, WF.baseZ + 0.9, 0.32], [WF.x0 - 1.1, WF.baseZ + 0.8, 0.36]]) {
+          mbRk.addSphere(rx, -0.12, rzz, rs, rs * 0.55, rs * 0.9, 5, 8, [0.40, 0.41, 0.40]);
+        }
+      }
+
+      worldChunks = [];
+      for (let i = 0; i < CHUNK_COUNT; i++) {
+        worldChunks.push({
+          staticMesh: mbs[i].build(gl),
+          foliageMesh: fols[i].build(gl),
+          waterMesh: wats[i].build(gl)
+        });
+      }
     }
 
-    function patchToneOrDefault(season) {
-      return season === 'Outono' ? [0.84, 0.56, 0.20] : season === 'Inverno' ? [0.90, 0.95, 1.0] : [0.44, 0.76, 0.28];
+    // Hash FNV-1a sem alocação (detecta mudanças nos objetos de cada chunk a cada quadro)
+    function hashStr(h, str) {
+      for (let i = 0; i < str.length; i++) {
+        h ^= str.charCodeAt(i);
+        h = Math.imul(h, 16777619);
+      }
+      return h;
     }
 
-    function ensureObjectsBatchMesh(state) {
-      const entries = Object.entries(state.objects);
-      const sig = `${builtSeason}|${entries.length}|` + entries.map(([k, o]) => `${k}:${o.type}`).join(',');
-      if (objectsBatchMesh && objectsBatchKey === sig) return;
-      if (objectsBatchMesh) gl.deleteBuffer(objectsBatchMesh.buf);
-      objectsBatchKey = sig;
+    // Converte a chave "x,y" em índice de chunk sem criar strings/arrays temporários
+    function chunkOfKey(k) {
+      let i = 0, x = 0, y = 0;
+      const n = k.length;
+      while (i < n && k.charCodeAt(i) !== 44) { x = x * 10 + (k.charCodeAt(i) - 48); i++; }
+      for (i++; i < n; i++) y = y * 10 + (k.charCodeAt(i) - 48);
+      return chunkIndexOf(x, y);
+    }
 
+    function parseKey(k) {
+      const comma = k.indexOf(',');
+      return [+k.slice(0, comma), +k.slice(comma + 1)];
+    }
+
+    function buildObjectChunk(state, list) {
       const mbBatch = new MeshBuilder();
-      for (const [k, obj] of entries) {
-        const [ox, oy] = k.split(',').map(Number);
+      for (const [ox, oy, obj] of list) {
         const wx = ox + 0.5;
         const wz = oy + 0.5;
         const surfH = getTileWeightsAndHeight(wx, wz, state.tiles).h;
@@ -2116,16 +3066,234 @@
           mbBatch.appendBuilder(protoBuilders[`tree_${sp}`], wx, surfH, wz, sc, rot);
         } else if (obj.type === 'rock') {
           const rk = vHash % 3;
-          mbBatch.appendBuilder(protoBuilders[`rock_${rk}`], wx, surfH, wz, 1.0, rot);
+          mbBatch.appendBuilder(protoBuilders[`rock_${rk}`], wx, surfH, wz, obj.rich ? 1.12 : 1.0, rot);
+          if (obj.rich) {
+            // Veios de cobre reluzentes nas pedras da pedreira
+            mbBatch.setMat(MAT.BRUSHED_COPPER);
+            mbBatch.addSphere(wx + 0.12, surfH + 0.26, wz - 0.08, 0.08, 0.06, 0.08, 4, 6, [0.92, 0.52, 0.26]);
+            mbBatch.addSphere(wx - 0.14, surfH + 0.18, wz + 0.10, 0.06, 0.05, 0.06, 4, 6, [0.86, 0.46, 0.22]);
+          }
         } else if (obj.type === 'weed') {
           mbBatch.appendBuilder(protoBuilders.weed, wx, surfH, wz, 1.0, rot);
+        } else if (obj.type === 'wood_fence') {
+          continue; // cercas têm lote próprio (conexões com vizinhas)
         } else if (obj.type === 'forage' && protoBuilders[obj.itemId]) {
           mbBatch.appendBuilder(protoBuilders[obj.itemId], wx, surfH, wz, 1.0, rot);
         } else if (protoBuilders[obj.type]) {
           mbBatch.appendBuilder(protoBuilders[obj.type], wx, surfH, wz, 1.0, 0);
         }
       }
-      objectsBatchMesh = mbBatch.build(gl);
+      return mbBatch.build(gl);
+    }
+
+    function fenceSigAndBuild(state, ci, woodFences, build) {
+      const tiles = state.tiles;
+      const items = [];
+      let sig = '';
+      for (const [fx, fy] of woodFences) {
+        const c = WORLD.getFenceConnections(tiles, state.objects, fx, fy);
+        items.push([fx, fy, c, false]);
+        sig += `${fx},${fy}${c.n ? 1 : 0}${c.s ? 1 : 0}${c.w ? 1 : 0}${c.e ? 1 : 0};`;
+      }
+      for (const [fx, fy] of fenceTilesByChunk[ci] || []) {
+        const c = WORLD.getFenceConnections(tiles, state.objects, fx, fy);
+        const shrub = (((fx * 73856093) ^ (fy * 19349663)) >>> 0) % 100 < 42;
+        items.push([fx, fy, c, shrub]);
+        sig += `${c.n ? 1 : 0}${c.s ? 1 : 0}${c.w ? 1 : 0}${c.e ? 1 : 0}`;
+      }
+      if (!build) return { sig };
+      const mbF = new MeshBuilder(MAT.ROUGH_WOOD);
+      for (const [fx, fy, c, shrub] of items) appendConnectedFence(mbF, fx, fy, tiles, c, shrub);
+      return { sig, mesh: mbF.build(gl) };
+    }
+
+    // Árvores cuja copa envolve a câmera (até 4): o shader dissolve a copa delas
+    const nearTreesBuf = new Float32Array(16);
+    function findNearTreesForCamera(state, eye) {
+      nearTreesBuf.fill(0);
+      if (eye[1] > 3.2) return nearTreesBuf; // câmera acima das copas (órbita alta)
+      const found = [];
+      const cx = Math.floor(eye[0]), cz = Math.floor(eye[2]);
+      for (let dz = -2; dz <= 2; dz++) {
+        for (let dx = -2; dx <= 2; dx++) {
+          const ox = cx + dx, oy = cz + dz;
+          const obj = state.objects[`${ox},${oy}`];
+          if (!obj || obj.type !== 'tree') continue;
+          const vHash = ((ox * 31) + (oy * 17)) >>> 0;
+          const sc = 0.92 + (vHash % 5) * 0.06;  // mesma escala usada no lote de objetos
+          const radius = 1.18 * sc;              // raio da copa (inclui as ondulações dos tufos)
+          const d = Math.hypot(eye[0] - (ox + 0.5), eye[2] - (oy + 0.5));
+          // começa a dissolver quando a câmera encosta na copa; some de vez já dentro dela
+          const strength = Math.max(0, Math.min(1, (radius + 0.1 - d) / 0.4));
+          if (strength > 0) found.push([ox + 0.5, oy + 0.5, radius, strength]);
+        }
+      }
+      found.sort((a, b) => b[3] - a[3]);
+      for (let i = 0; i < Math.min(4, found.length); i++) nearTreesBuf.set(found[i], i * 4);
+      return nearTreesBuf;
+    }
+
+    function ensureObjectsBatchMesh(state) {
+      const objects = state.objects;
+      chunkHashes.fill(-2128831035);
+      for (const k in objects) {
+        const ci = chunkOfKey(k);
+        const obj = objects[k];
+        let h = hashStr(chunkHashes[ci], k);
+        h = hashStr(h, obj.type);
+        if (obj.itemId) h = hashStr(h, obj.itemId);
+        chunkHashes[ci] = h;
+      }
+
+      let dirty = null;
+      for (let ci = 0; ci < CHUNK_COUNT; ci++) {
+        const cur = objectChunks[ci];
+        if (!cur || cur.hash !== chunkHashes[ci]) (dirty || (dirty = new Set())).add(ci);
+      }
+      if (!dirty) return;
+
+      // Chunks vizinhos podem ter cercas que mudam de conexão
+      const fenceDirty = new Set();
+      for (const ci of dirty) {
+        const cx = ci % CHUNKS_X, cz = Math.floor(ci / CHUNKS_X);
+        for (let dz = -1; dz <= 1; dz++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const nx = cx + dx, nz = cz + dz;
+            if (nx >= 0 && nz >= 0 && nx < CHUNKS_X && nz < CHUNKS_Z) fenceDirty.add(nz * CHUNKS_X + nx);
+          }
+        }
+      }
+
+      const lists = new Map();
+      const fences = new Map();
+      for (const ci of dirty) lists.set(ci, []);
+      for (const ci of fenceDirty) fences.set(ci, []);
+      for (const k in objects) {
+        const ci = chunkOfKey(k);
+        const list = lists.get(ci);
+        const fl = fences.get(ci);
+        if (!list && !fl) continue;
+        const obj = objects[k];
+        const [ox, oy] = parseKey(k);
+        if (list) list.push([ox, oy, obj]);
+        if (fl && obj.type === 'wood_fence') fl.push([ox, oy]);
+      }
+
+      for (const ci of dirty) {
+        if (objectChunks[ci]) disposeMesh(objectChunks[ci].mesh);
+        objectChunks[ci] = { hash: chunkHashes[ci], mesh: buildObjectChunk(state, lists.get(ci)) };
+      }
+      for (const ci of fenceDirty) {
+        const cur = fenceChunks[ci];
+        const { sig } = fenceSigAndBuild(state, ci, fences.get(ci), false);
+        if (cur && cur.sig === sig) continue;
+        if (cur) disposeMesh(cur.mesh);
+        fenceChunks[ci] = fenceSigAndBuild(state, ci, fences.get(ci), true);
+      }
+      objectsBatchKey = 'chunks';
+    }
+
+    // Estágio visual da planta: 0 broto, 1 folhas, 2 quase pronta, 3 madura
+    function cropStage(crop) {
+      if (!crop) return -1;
+      const def = CROPS[crop.id];
+      if (!def) return -1;
+      if (crop.ready) return 3;
+      const needed = crop.isRegrow ? def.regrowDays : def.days;
+      const progress = crop.stageDays / Math.max(1, needed);
+      return progress <= 0.15 ? 0 : progress < 0.6 ? 1 : 2;
+    }
+
+    // Lote por chunk de canteiros arados + plantas em crescimento (uma draw call por chunk)
+    function ensureFarmBatchMesh(state) {
+      const tilled = state.tilled;
+      chunkHashes.fill(-2128831035);
+      for (const k in tilled) {
+        const ci = chunkOfKey(k);
+        const plot = tilled[k];
+        let h = hashStr(chunkHashes[ci], k);
+        h = Math.imul(h ^ (plot.watered ? 7 : 3), 16777619);
+        h = Math.imul(h ^ (cropStage(plot.crop) + 11), 16777619);
+        chunkHashes[ci] = h;
+      }
+      let dirty = null;
+      for (let ci = 0; ci < CHUNK_COUNT; ci++) {
+        const cur = farmChunks[ci];
+        if (!cur || cur.hash !== chunkHashes[ci]) (dirty || (dirty = new Set())).add(ci);
+      }
+      if (!dirty) return;
+      const builders = new Map();
+      for (const ci of dirty) builders.set(ci, new MeshBuilder());
+      for (const k in tilled) {
+        const mbFarm = builders.get(chunkOfKey(k));
+        if (!mbFarm) continue;
+        const plot = tilled[k];
+        const [tx, ty] = parseKey(k);
+        const wx = tx + 0.5, wz = ty + 0.5;
+        const wy = getTileWeightsAndHeight(wx, wz, state.tiles).h;
+        mbFarm.appendBuilder({ verts: (plot.watered ? meshes.tilledWet : meshes.tilledDry).rawVerts }, wx, wy, wz);
+        const st = cropStage(plot.crop);
+        if (st >= 0 && st <= 2) {
+          mbFarm.appendBuilder({ verts: meshes[`crop_${st}`].rawVerts }, wx, wy + 0.02, wz);
+        }
+      }
+      for (const ci of dirty) {
+        if (farmChunks[ci]) disposeMesh(farmChunks[ci].mesh);
+        farmChunks[ci] = { hash: chunkHashes[ci], mesh: builders.get(ci).build(gl) };
+      }
+    }
+
+    // Partículas 3D em um único buffer dinâmico (no máximo 4 draws por faixa de transparência)
+    const PARTICLE_MAX = 160;
+    const OCTA = (() => {
+      const P = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+      const faces = [[0, 2, 4], [4, 2, 1], [1, 2, 5], [5, 2, 0], [4, 3, 0], [1, 3, 4], [5, 3, 1], [0, 3, 5]];
+      const out = [];
+      for (const f of faces) for (const vi of f) out.push(P[vi]);
+      return out;
+    })();
+    const particleData = new Float32Array(PARTICLE_MAX * OCTA.length * 13);
+    const particleMesh = { buf: gl.createBuffer(), count: 0, bounds: null };
+    gl.bindBuffer(gl.ARRAY_BUFFER, particleMesh.buf);
+    gl.bufferData(gl.ARRAY_BUFFER, particleData.byteLength, gl.DYNAMIC_DRAW);
+
+    function drawParticlesBatched(particles) {
+      if (!particles || particles.length === 0) return;
+      const buckets = [[], [], [], []];
+      for (const p of particles) {
+        const a = Math.max(0.15, p.life / p.maxLife) * (p.alphaScale || 1);
+        buckets[Math.min(3, Math.floor(a * 4))].push(p);
+      }
+      let v = 0;
+      const ranges = [];
+      for (let b = 0; b < 4; b++) {
+        const start = v;
+        for (const p of buckets[b]) {
+          if (v >= PARTICLE_MAX * OCTA.length) break;
+          const sx = p.size, sy = p.size * 0.65, sz = p.size;
+          const ang = p.life * 2.5, c = Math.cos(ang), sn = Math.sin(ang);
+          for (const [ox, oy, oz] of OCTA) {
+            const lx = ox * sx, lz = oz * sz;
+            const o = v * 13;
+            particleData[o] = p.x + lx * c - lz * sn;
+            particleData[o + 1] = p.y + oy * sy;
+            particleData[o + 2] = p.z + lx * sn + lz * c;
+            particleData[o + 3] = ox; particleData[o + 4] = oy; particleData[o + 5] = oz;
+            particleData[o + 6] = 0.01; particleData[o + 7] = 0.01;
+            particleData[o + 8] = p.color[0]; particleData[o + 9] = p.color[1]; particleData[o + 10] = p.color[2];
+            particleData[o + 11] = MAT.GLOSSY_FRUIT.roughness; particleData[o + 12] = MAT.GLOSSY_FRUIT.metallic;
+            v++;
+          }
+        }
+        if (v > start) ranges.push([start, v - start, (b + 0.5) / 4]);
+      }
+      if (v === 0) return;
+      gl.bindBuffer(gl.ARRAY_BUFFER, particleMesh.buf);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, particleData.subarray(0, v * 13));
+      particleMesh.count = v;
+      for (const [first, count, alpha] of ranges) {
+        bindAttribAndDraw(particleMesh, [0, 0, 0], [1, 1, 1], 0, [1, 1, 1], { unlit: true, alpha, first, count });
+      }
     }
 
     initSharedMeshes();
@@ -2137,19 +3305,54 @@
 
     function bindShadowAndDraw(mesh, sLoc, offset, scale = [1, 1, 1], rotY = 0, wind = 0, rotX = 0) {
       if (!mesh || mesh.count === 0) return;
-      gl.bindBuffer(gl.ARRAY_BUFFER, mesh.buf);
-      gl.enableVertexAttribArray(sLoc.aPos);
-      gl.vertexAttribPointer(sLoc.aPos, 3, gl.FLOAT, false, 13 * 4, 0);
-      gl.uniform3fv(sLoc.uOffset, offset);
-      gl.uniform3fv(sLoc.uScale, scale);
-      gl.uniform1f(sLoc.uRotY, rotY);
-      gl.uniform1f(sLoc.uRotX, rotX);
-      gl.uniform1f(sLoc.uWindStrength, wind);
+      if (vaoExt) {
+        if (!mesh.shadowVao) {
+          mesh.shadowVao = vaoExt.createVertexArrayOES();
+          vaoExt.bindVertexArrayOES(mesh.shadowVao);
+          gl.bindBuffer(gl.ARRAY_BUFFER, mesh.buf);
+          gl.enableVertexAttribArray(sLoc.aPos);
+          gl.vertexAttribPointer(sLoc.aPos, 3, gl.FLOAT, false, 13 * 4, 0);
+        } else {
+          vaoExt.bindVertexArrayOES(mesh.shadowVao);
+        }
+      } else {
+        gl.bindBuffer(gl.ARRAY_BUFFER, mesh.buf);
+        gl.enableVertexAttribArray(sLoc.aPos);
+        gl.vertexAttribPointer(sLoc.aPos, 3, gl.FLOAT, false, 13 * 4, 0);
+      }
+      setU3(sLoc.uOffset, offset);
+      setU3(sLoc.uScale, scale);
+      setU1(sLoc.uRotY, rotY);
+      setU1(sLoc.uRotX, rotX);
+      setU1(sLoc.uWindStrength, wind);
       gl.drawArrays(gl.TRIANGLES, 0, mesh.count);
     }
 
     function bindAttribAndDraw(mesh, offset, scale = [1, 1, 1], rotY = 0, tint = [1, 1, 1], opts = {}) {
       if (!mesh || mesh.count === 0) return;
+      if (vaoExt && mesh.vao) {
+        vaoExt.bindVertexArrayOES(mesh.vao);
+      } else {
+        if (vaoExt) {
+          mesh.vao = vaoExt.createVertexArrayOES();
+          vaoExt.bindVertexArrayOES(mesh.vao);
+        }
+        setupMainAttribs(mesh);
+      }
+      setU3(loc.uOffset, offset);
+      setU3(loc.uScale, scale);
+      setU1(loc.uRotY, rotY);
+      setU1(loc.uRotX, opts.rotX || 0.0);
+      setU1(loc.uWindStrength, opts.wind || 0.0);
+      setU3(loc.uTint, tint);
+      setU1(loc.uUnlit, opts.unlit ? 1.0 : 0.0);
+      setU1(loc.uIsSky, opts.isSky ? 1.0 : 0.0);
+      setU1(loc.uIsWater, opts.isWater ? 1.0 : 0.0);
+      setU1(loc.uAlpha, opts.alpha !== undefined ? opts.alpha : 1.0);
+      gl.drawArrays(gl.TRIANGLES, opts.first || 0, opts.count || mesh.count);
+    }
+
+    function setupMainAttribs(mesh) {
       gl.bindBuffer(gl.ARRAY_BUFFER, mesh.buf);
       const stride = 13 * 4;
       gl.enableVertexAttribArray(loc.aPos);
@@ -2164,18 +3367,6 @@
         gl.enableVertexAttribArray(loc.aMat);
         gl.vertexAttribPointer(loc.aMat, 2, gl.FLOAT, false, stride, 44);
       }
-
-      gl.uniform3fv(loc.uOffset, offset);
-      gl.uniform3fv(loc.uScale, scale);
-      gl.uniform1f(loc.uRotY, rotY);
-      gl.uniform1f(loc.uRotX, opts.rotX || 0.0);
-      gl.uniform1f(loc.uWindStrength, opts.wind || 0.0);
-      gl.uniform3fv(loc.uTint, tint);
-      gl.uniform1f(loc.uUnlit, opts.unlit ? 1.0 : 0.0);
-      gl.uniform1f(loc.uIsSky, opts.isSky ? 1.0 : 0.0);
-      gl.uniform1f(loc.uIsWater, opts.isWater ? 1.0 : 0.0);
-      gl.uniform1f(loc.uAlpha, opts.alpha !== undefined ? opts.alpha : 1.0);
-      gl.drawArrays(gl.TRIANGLES, 0, mesh.count);
     }
 
     function getSeasonTerrainColors(season) {
@@ -2264,26 +3455,227 @@
       return { sunDir, sunColor, skyAmbient, groundAmbient, zenithColor, horizonColor, pointStrength, starAlpha };
     }
 
-    function computeCameraVectors(state, camCfg) {
+    function computeCameraVectors(state, camCfg, walkPhase = 0) {
       const px = (camCfg.smoothX !== undefined ? camCfg.smoothX : state.player.x) + 0.5;
       const pz = (camCfg.smoothZ !== undefined ? camCfg.smoothZ : state.player.y) + 0.5;
       const yaw = camCfg.smoothYaw !== undefined ? camCfg.smoothYaw : camCfg.yaw;
       const pitch = camCfg.smoothPitch !== undefined ? camCfg.smoothPitch : camCfg.pitch;
       const dist = camCfg.smoothDist !== undefined ? camCfg.smoothDist : camCfg.dist;
 
+      const groundY = getPlayerWalkHeight(px, pz, state.tiles);
+      const jumpY = camCfg.jumpY || 0;
+      const landDip = camCfg.landDip || 0;
+
       if (camCfg.mode === 'first') {
-        const eye = [px, 1.12, pz];
+        const onGroundFactor = jumpY > 0.02 ? 0.0 : 1.0;
+        const bobY = walkPhase > 0 ? Math.abs(Math.sin(walkPhase * 0.42)) * 0.036 * onGroundFactor : 0;
+        const bobSide = walkPhase > 0 ? Math.cos(walkPhase * 0.42) * 0.020 * onGroundFactor : 0;
+        const rx = Math.cos(yaw), rz = Math.sin(yaw);
+        const eye = [
+          px + rx * bobSide,
+          groundY + 1.02 + jumpY - landDip + bobY,
+          pz + rz * bobSide
+        ];
         const fx = Math.sin(yaw) * Math.cos(pitch);
         const fy = Math.sin(pitch);
         const fz = -Math.cos(yaw) * Math.cos(pitch);
-        return { eye, target: [eye[0] + fx, eye[1] + fy, eye[2] + fz], focus: [px, 0, pz] };
+        return { eye, target: [eye[0] + fx, eye[1] + fy, eye[2] + fz], focus: [px, groundY, pz] };
       }
 
       const ox = -Math.sin(yaw) * Math.cos(pitch) * dist;
-      const oy = Math.sin(-pitch) * dist + 0.85;
+      const oy = Math.sin(-pitch) * dist + 0.85 + groundY;
       const oz = Math.cos(yaw) * Math.cos(pitch) * dist;
-      const eye = [px + ox, Math.max(0.75, oy), pz + oz];
-      return { eye, target: [px, 0.68, pz], focus: [px, 0, pz] };
+      let eye = [px + ox, Math.max(0.75, oy), pz + oz];
+      const target = [px, groundY + 0.68 + jumpY, pz];
+      // Câmera não atravessa a casa nem o armazém (se o jogador estiver fora deles)
+      if (!WORLD.isInsideHouse(state.player.x, state.player.y)) eye = clampCameraOutsideBuildings(target, eye);
+      return { eye, target, focus: [px, groundY, pz] };
+    }
+
+    // Volumes sólidos para a câmera: corpo da construção + telhado em prisma (cumeeira ao longo de X)
+    const CAMERA_BLOCKERS = [
+      { x0: VX + 2.1, x1: VX + 9.9, z0: VY - 0.05, z1: VY + 8.2, wallTop: 2.15, ridge: 4.5, zMid: VY + 4.0, halfDepth: 4.2 },
+      { x0: VX + 27.8, x1: VX + 34.2, z0: VY + 3.8, z1: VY + 8.2, wallTop: 1.8, ridge: 3.6, zMid: VY + 6.0, halfDepth: 2.3 },
+      // Paredão da cachoeira: 3 linhas de pedra no meio (x 16..25), 2 linhas nas pontas (x 13..15 e 26..28)
+      { x0: 15.6, x1: 25.4, z0: -3.0, z1: 3.05, wallTop: 4.7, ridge: 4.7, zMid: 0, halfDepth: 10 },
+      { x0: 12.6, x1: 29.4, z0: -3.0, z1: 2.05, wallTop: 4.7, ridge: 4.7, zMid: 0, halfDepth: 10 }
+    ];
+    function blockerContains(b, p) {
+      if (p[0] < b.x0 || p[0] > b.x1 || p[2] < b.z0 || p[2] > b.z1) return false;
+      const roofH = b.wallTop + (b.ridge - b.wallTop) * Math.max(0, 1 - Math.abs(p[2] - b.zMid) / b.halfDepth);
+      return p[1] < roofH + 0.25;
+    }
+    function insideBlocker(p, skip) {
+      for (const b of CAMERA_BLOCKERS) {
+        if (skip && skip.has(b)) continue;
+        if (blockerContains(b, p)) return true;
+      }
+      return false;
+    }
+    function clampCameraOutsideBuildings(target, eye) {
+      // Um volume que já contém o próprio alvo (jogador colado na pedra) não pode puxar a câmera para dentro da cabeça
+      const skip = new Set(CAMERA_BLOCKERS.filter((b) => blockerContains(b, target)));
+      const dx = eye[0] - target[0], dy = eye[1] - target[1], dz = eye[2] - target[2];
+      const len = Math.hypot(dx, dy, dz) || 1;
+      const steps = Math.ceil(len / 0.15);
+      for (let i = 1; i <= steps; i++) {
+        const k = i / steps;
+        const p = [target[0] + dx * k, target[1] + dy * k, target[2] + dz * k];
+        if (insideBlocker(p, skip)) {
+          const kk = Math.max(0.08, (i - 1.5) / steps);
+          return [target[0] + dx * kk, target[1] + dy * kk, target[2] + dz * kk];
+        }
+      }
+      return eye;
+    }
+
+    function drawFirstPersonViewModel(activeDef, runtime, camCfg, aspect) {
+      gl.clear(gl.DEPTH_BUFFER_BIT);
+      gl.uniform1f(loc.uNearFade, 0.0); // item na mão nunca some
+
+      const vmProj = mat4Perspective(0.86, Math.max(0.5, aspect), 0.04, 8.0);
+      gl.uniformMatrix4fv(loc.uViewProj, false, vmProj);
+      gl.uniform3fv(loc.uCamPos, [0, 0, 0]);
+      gl.uniform3fv(loc.uSunDir, [-0.36, 0.78, 0.50]);
+      gl.uniform1f(loc.uUseShadow, 0.0);
+      gl.uniform1f(loc.uPointStrength, 0.0);
+
+      const walk = runtime.walkPhase || 0;
+      const bobX = walk > 0 ? Math.cos(walk * 0.42) * 0.018 : 0;
+      const bobY = walk > 0 ? Math.abs(Math.sin(walk * 0.42)) * 0.022 : 0;
+      const idleY = Math.sin((runtime.animTick || 0) * 0.04) * 0.004;
+      const swayX = camCfg.swayX || 0;
+      const swayY = camCfg.swayY || 0;
+      const equipDip = (runtime.equipDip || 0) * 0.24;
+
+      const swProg = runtime.swingTimer > 0 ? Math.sin(((0.22 - runtime.swingTimer) / 0.22) * Math.PI) : 0;
+      const swingPushZ = -swProg * 0.14;
+      const swingDropY = -swProg * 0.07;
+      const swingRotX = -swProg * 0.88;
+      const swingRotY = swProg * 0.42;
+
+      const baseX = 0.36 + bobX + swayX - swProg * 0.09;
+      const baseY = -0.23 - bobY + idleY + swayY - equipDip + swingDropY;
+      const baseZ = -0.56 + swingPushZ;
+
+      if (!activeDef) {
+        // Mão direita vazia estilo Minecraft no canto inferior direito
+        bindAttribAndDraw(
+          meshes.fp_arm,
+          [baseX + 0.03, baseY - 0.03, baseZ + 0.04],
+          [1.08, 1.12, 1.08],
+          0.38 + swingRotY,
+          [1, 1, 1],
+          { rotX: -1.04 + swingRotX * 0.75 }
+        );
+        return;
+      }
+
+      // Antebraço segurando o item/ferramenta
+      bindAttribAndDraw(
+        meshes.fp_arm,
+        [baseX + 0.05, baseY - 0.08, baseZ + 0.09],
+        [0.96, 1.0, 0.96],
+        0.34 + swingRotY * 0.6,
+        [1, 1, 1],
+        { rotX: -1.10 + swingRotX * 0.5 }
+      );
+
+      if (activeDef.category === 'tool') {
+        const tMesh = meshes[`tool_${activeDef.toolType}`];
+        if (tMesh) {
+          bindAttribAndDraw(
+            tMesh,
+            [baseX - 0.03, baseY - 0.04, baseZ - 0.04],
+            [0.76, 0.76, 0.76],
+            2.65 + swingRotY,
+            [1, 1, 1],
+            { rotX: 0.28 - swingRotX }
+          );
+        }
+        return;
+      }
+
+      if (activeDef.category === 'seed') {
+        const cropCol = (activeDef.cropId && CROPS[activeDef.cropId])
+          ? hexToRgb(CROPS[activeDef.cropId].color)
+          : [0.92, 0.82, 0.36];
+        bindAttribAndDraw(
+          meshes.fp_seed_bag,
+          [baseX - 0.02, baseY + 0.01, baseZ - 0.02],
+          [0.95, 0.95, 0.95],
+          -0.42 + swingRotY,
+          cropCol,
+          { rotX: 0.18 + swingRotX * 0.5 }
+        );
+        return;
+      }
+
+      // Blocos, recursos, comidas e colheitas segurados na mão!
+      let itemMesh = meshes.fp_fruit;
+      let itemScale = [0.95, 0.95, 0.95];
+      let itemTint = [1, 1, 1];
+      let itemRotY = -0.55 + swingRotY;
+
+      if (activeDef.id === 'wood') {
+        itemMesh = meshes.fp_wood_log;
+      } else if (activeDef.id === 'stone') {
+        itemMesh = meshes.fp_stone_block;
+      } else if (activeDef.id === 'copper_ore') {
+        itemMesh = meshes.fp_crystal;
+        itemTint = [0.90, 0.52, 0.24];
+      } else if (activeDef.id === 'quartz') {
+        itemMesh = meshes.fp_crystal;
+        itemTint = [0.88, 0.95, 1.0];
+      } else if (activeDef.id === 'fiber') {
+        itemMesh = meshes.fp_weed;
+        itemScale = [0.55, 0.55, 0.55];
+      } else if (activeDef.id === 'sprinkler') {
+        itemMesh = meshes.fp_sprinkler;
+        itemScale = [0.52, 0.52, 0.52];
+      } else if (activeDef.id === 'scarecrow') {
+        itemMesh = meshes.fp_scarecrow;
+        itemScale = [0.32, 0.32, 0.32];
+      } else if (activeDef.placeType === 'wood_fence' || activeDef.id === 'wood_fence') {
+        itemMesh = meshes.fp_fence;
+        itemScale = [0.36, 0.36, 0.36];
+      } else if (activeDef.id === 'pumpkin') {
+        itemMesh = meshes.ripe_pumpkin;
+        itemScale = [0.46, 0.46, 0.46];
+      } else if (activeDef.id === 'corn') {
+        itemMesh = meshes.ripe_corn;
+        itemScale = [0.42, 0.42, 0.42];
+      } else if (activeDef.id === 'frost_bloom') {
+        itemMesh = meshes.ripe_frost;
+        itemScale = [0.65, 0.65, 0.65];
+      } else if (activeDef.id === 'coffee') {
+        itemMesh = meshes.fp_mug;
+      } else if (activeDef.id === 'berry_pie') {
+        itemMesh = meshes.fp_pie;
+      } else if (activeDef.category === 'fish') {
+        itemMesh = meshes.fp_fish;
+        if (activeDef.id === 'golden_carp') itemTint = [1.0, 0.84, 0.25];
+        else if (activeDef.id === 'old_boot') itemTint = [0.45, 0.30, 0.18];
+      } else if (activeDef.id === 'mushroom') {
+        itemMesh = meshes.fp_mushroom;
+        itemScale = [0.62, 0.62, 0.62];
+      } else if (activeDef.id === 'golden_flower') {
+        itemMesh = meshes.fp_flower;
+        itemScale = [0.68, 0.68, 0.68];
+      } else if (CROPS[activeDef.id]) {
+        itemTint = hexToRgb(CROPS[activeDef.id].color);
+      } else if (activeDef.id === 'wild_berry') {
+        itemTint = [0.58, 0.24, 0.78];
+      }
+
+      bindAttribAndDraw(
+        itemMesh,
+        [baseX - 0.03, baseY + 0.01, baseZ - 0.03],
+        itemScale,
+        itemRotY,
+        itemTint,
+        { rotX: 0.15 + swingRotX * 0.5 }
+      );
     }
 
     function drawRipeCropBySpecies(cropId, wx, wy, wz, bob, windAmp) {
@@ -2309,10 +3701,11 @@
 
     function renderScene(state, runtime, camCfg) {
       const season = STATE.getSeasonName(state);
-      if (builtSeason !== season || !staticWorldMesh) {
+      if (builtSeason !== season || worldChunks.length === 0) {
         buildWorldGeometry(state.tiles, season);
       }
       ensureObjectsBatchMesh(state);
+      ensureFarmBatchMesh(state);
 
       const w = canvasEl.width;
       const h = canvasEl.height;
@@ -2321,10 +3714,13 @@
 
       const atm = getAtmosphereColors(state.timeMinutes, state.weather);
       const tCols = getSeasonTerrainColors(season);
-      const { eye, target, focus } = computeCameraVectors(state, camCfg);
+      const { eye, target, focus } = computeCameraVectors(state, camCfg, runtime.walkPhase || 0);
       const windAmp = state.weather === 'rainy' ? 0.085 : 0.045;
       const uTimeVal = runtime.animTick * 0.016;
       const dirToRotY = { down: 0, right: -Math.PI / 2, up: Math.PI, left: Math.PI / 2 };
+      const playerGroundY = getPlayerWalkHeight(state.player.x + 0.5, state.player.y + 0.5, state.tiles);
+      const playerSwimming = playerGroundY < -0.2;
+      const playerJumpY = camCfg.jumpY || 0;
 
       // Matriz ortográfica da luz solar para Shadow Mapping suave!
       const sSpan = 21.0;
@@ -2341,6 +3737,7 @@
       if (shadowFBO && state.weather !== 'rainy') {
         gl.activeTexture(gl.TEXTURE1);
         gl.bindTexture(gl.TEXTURE_2D, null);
+        bindVao(null);
         for (const attr of [loc.aPos, loc.aNorm, loc.aUv, loc.aColor, loc.aMat]) {
           if (attr >= 0) gl.disableVertexAttribArray(attr);
         }
@@ -2353,16 +3750,31 @@
         gl.uniformMatrix4fv(shadowFBO.sLoc.uLightViewProj, false, lightVP);
         gl.uniform1f(shadowFBO.sLoc.uTime, uTimeVal);
 
-        bindShadowAndDraw(staticWorldMesh, shadowFBO.sLoc, [0, 0, 0]);
-        bindShadowAndDraw(objectsBatchMesh, shadowFBO.sLoc, [0, 0, 0], [1, 1, 1], 0, windAmp * 0.55);
+        // Só os chunks dentro da caixa ortográfica da luz projetam sombra
+        const lightPlanes = extractFrustumPlanes(lightVP);
+        for (let ci = 0; ci < CHUNK_COUNT; ci++) {
+          const wc = worldChunks[ci];
+          if (wc && isMeshVisible(wc.staticMesh, lightPlanes)) bindShadowAndDraw(wc.staticMesh, shadowFBO.sLoc, [0, 0, 0]);
+          const oc = objectChunks[ci];
+          if (oc && isMeshVisible(oc.mesh, lightPlanes)) {
+            bindShadowAndDraw(oc.mesh, shadowFBO.sLoc, [0, 0, 0], [1, 1, 1], 0, windAmp * 0.55);
+          }
+          const fc = fenceChunks[ci];
+          if (fc && isMeshVisible(fc.mesh, lightPlanes)) bindShadowAndDraw(fc.mesh, shadowFBO.sLoc, [0, 0, 0]);
+        }
 
         for (const [, pos] of Object.entries(state.npcStates)) {
-          bindShadowAndDraw(meshes.char_torso, shadowFBO.sLoc, [pos.x + 0.5, 0, pos.y + 0.5], [1, 1, 1], dirToRotY[pos.dir] || 0);
-          bindShadowAndDraw(meshes.char_head, shadowFBO.sLoc, [pos.x + 0.5, 0, pos.y + 0.5]);
+          if (!isBoxVisible(pos.x, -0.2, pos.y, pos.x + 1, 1.6, pos.y + 1, lightPlanes)) continue;
+          const nGy = Math.max(0, getTileWeightsAndHeight(pos.x + 0.5, pos.y + 0.5, state.tiles).h);
+          bindShadowAndDraw(meshes.char_torso, shadowFBO.sLoc, [pos.x + 0.5, nGy, pos.y + 0.5], [1, 1, 1], dirToRotY[pos.dir] || 0);
+          bindShadowAndDraw(meshes.char_head, shadowFBO.sLoc, [pos.x + 0.5, nGy, pos.y + 0.5]);
         }
-        bindShadowAndDraw(meshes.char_torso, shadowFBO.sLoc, [state.player.x + 0.5, 0, state.player.y + 0.5], [1, 1, 1], dirToRotY[state.player.dir] || 0);
-        bindShadowAndDraw(meshes.char_hat, shadowFBO.sLoc, [state.player.x + 0.5, 0, state.player.y + 0.5]);
+        bindShadowAndDraw(houseUpperMesh, shadowFBO.sLoc, [0, 0, 0]);
+        bindShadowAndDraw(houseRoofMesh, shadowFBO.sLoc, [0, 0, 0]);
+        bindShadowAndDraw(meshes.char_torso, shadowFBO.sLoc, [state.player.x + 0.5, playerGroundY + playerJumpY, state.player.y + 0.5], [1, 1, 1], -(camCfg.yaw || 0) + Math.PI);
+        bindShadowAndDraw(meshes.char_hat, shadowFBO.sLoc, [state.player.x + 0.5, playerGroundY + playerJumpY, state.player.y + 0.5]);
 
+        bindVao(null);
         if (shadowFBO.sLoc.aPos >= 0) gl.disableVertexAttribArray(shadowFBO.sLoc.aPos);
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       }
@@ -2372,9 +3784,10 @@
       gl.clearColor(atm.horizonColor[0], atm.horizonColor[1], atm.horizonColor[2], 1.0);
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
-      // Lente cinematográfica (~45mm em Órbita para valorizar profundidade e proporções)
-      const fov = camCfg.mode === 'first' ? 1.02 : 0.76;
-      const proj = mat4Perspective(fov, Math.max(0.5, w / Math.max(1, h)), 0.15, 270);
+      // FOV em 1ª pessoa estilo Minecraft (com leve abertura dinâmica ao correr!)
+      const aspect = Math.max(0.5, w / Math.max(1, h));
+      const fov = camCfg.mode === 'first' ? (1.05 + (camCfg.fovBoost || 0)) : 0.76;
+      const proj = mat4Perspective(fov, aspect, 0.12, 270);
       const view = mat4LookAt(eye, target, [0, 1, 0]);
       lastViewProj = mat4Multiply(proj, view);
       lastInvViewProj = mat4Invert(lastViewProj) || lastInvViewProj;
@@ -2399,6 +3812,12 @@
       gl.uniformMatrix4fv(loc.uViewProj, false, lastViewProj);
       gl.uniformMatrix4fv(loc.uLightViewProj, false, lightVP);
       gl.uniform3fv(loc.uCamPos, eye);
+      gl.uniform1f(loc.uNearFade, 1.0);
+      {
+        const WF = WORLD.WATERFALL;
+        gl.uniform3fv(loc.uFallFoam, [(WF.x0 + WF.x1) / 2, WF.baseZ + 0.35, 1.9]);
+      }
+      gl.uniform4fv(loc.uNearTrees, findNearTreesForCamera(state, eye));
       gl.uniform3fv(loc.uSunDir, atm.sunDir);
       gl.uniform3fv(loc.uSunColor, atm.sunColor);
       gl.uniform3fv(loc.uSkyAmbient, atm.skyAmbient);
@@ -2411,20 +3830,30 @@
       gl.uniform3fv(loc.uGrassColorB, tCols.grassB);
       gl.uniform3fv(loc.uDirtColorA, tCols.dirtA);
       gl.uniform3fv(loc.uDirtColorB, tCols.dirtB);
-      gl.uniform1f(loc.uFogNear, 28.0);
-      gl.uniform1f(loc.uFogFar, 92.0);
+      const FOG_NEAR = 30.0;
+      const FOG_FAR = 104.0;
+      gl.uniform1f(loc.uFogNear, FOG_NEAR);
+      gl.uniform1f(loc.uFogFar, FOG_FAR);
       gl.uniform1f(loc.uTime, uTimeVal);
-      gl.uniform1f(loc.uPointStrength, atm.pointStrength);
+      // Dentro de casa as luzes (lareira, lustre) ficam acesas mesmo de dia
+      const insideHouse = WORLD.isInsideHouse(state.player.x, state.player.y);
+      gl.uniform1f(loc.uPointStrength, insideHouse ? Math.max(atm.pointStrength, 0.8) : atm.pointStrength);
 
-      const lightPts = [
-        8.25, 1.25, 8.2,
-        14.5, 1.2, 7.5,
-        28.5, 1.2, 11.5,
-        35.5, 1.2, 11.5,
-        28.5, 1.2, 14.5,
-        31.0, 1.25, 8.3
-      ];
-      gl.uniform3fv(loc.uPointPos, new Float32Array(lightPts));
+      // Os 6 lampiões mais próximos do foco da câmera iluminam a noite do mundo aberto
+      const fireOn = !state.house || state.house.fireOn !== false;
+      const sceneLights = fireOn ? worldLights.concat([[VX + 7.5, 0.95, VY + 1.4]]) : worldLights;
+      const nearLights = sceneLights
+        .map((l) => [l, (l[0] - focus[0]) ** 2 + (l[2] - focus[2]) ** 2])
+        .sort((a, b) => a[1] - b[1])
+        .slice(0, 6);
+      const lightPts = new Float32Array(18);
+      for (let i = 0; i < 6; i++) {
+        const l = nearLights[i] ? nearLights[i][0] : [focus[0], -50, focus[2]];
+        lightPts[i * 3] = l[0];
+        lightPts[i * 3 + 1] = l[1];
+        lightPts[i * 3 + 2] = l[2];
+      }
+      gl.uniform3fv(loc.uPointPos, lightPts);
 
       // 1. Domo de Céu 360° + Estrelas + Sol/Lua
       gl.depthMask(false);
@@ -2436,7 +3865,8 @@
         });
       }
 
-      const cx = MAP_WIDTH / 2, cz = MAP_HEIGHT / 2;
+      // Sol, lua e nuvens acompanham a câmera (céu infinito em qualquer canto do mapa)
+      const cx = eye[0], cz = eye[2];
       if (state.timeMinutes <= 1185) {
         const sunPos = [
           cx + atm.sunDir[0] * 84,
@@ -2473,51 +3903,92 @@
       }
 
       // 2. Horizonte 360°, Terreno Contínuo + Arquitetura Medieval, Grama/Flores densas, Floresta Batched e Água
+      const viewPlanes = extractFrustumPlanes(lastViewProj);
+      const CULL_DIST = FOG_FAR + 8;
+      bindAttribAndDraw(meadowMesh, [0, 0, 0]);
+      // Montanhas e colinas distantes com névoa atmosférica mais longa
+      gl.uniform1f(loc.uFogNear, 70.0);
+      gl.uniform1f(loc.uFogFar, 250.0);
       bindAttribAndDraw(horizonMesh, [0, 0, 0]);
-      bindAttribAndDraw(staticWorldMesh, [0, 0, 0]);
-      bindAttribAndDraw(foliageMesh, [0, 0, 0], [1, 1, 1], 0, [1, 1, 1], { wind: windAmp });
+      gl.uniform1f(loc.uFogNear, FOG_NEAR);
+      gl.uniform1f(loc.uFogFar, FOG_FAR);
+
+      const visibleChunks = [];
+      for (let ci = 0; ci < CHUNK_COUNT; ci++) {
+        const wc = worldChunks[ci];
+        const oc = objectChunks[ci];
+        visibleChunks.push({
+          stat: wc && isMeshVisible(wc.staticMesh, viewPlanes, eye, CULL_DIST) ? wc.staticMesh : null,
+          fol: wc && isMeshVisible(wc.foliageMesh, viewPlanes, eye, CULL_DIST) ? wc.foliageMesh : null,
+          wat: wc && isMeshVisible(wc.waterMesh, viewPlanes, eye, CULL_DIST) ? wc.waterMesh : null,
+          obj: oc && isMeshVisible(oc.mesh, viewPlanes, eye, CULL_DIST) ? oc.mesh : null,
+          fence: fenceChunks[ci] && isMeshVisible(fenceChunks[ci].mesh, viewPlanes, eye, CULL_DIST) ? fenceChunks[ci].mesh : null,
+          farm: farmChunks[ci] && isMeshVisible(farmChunks[ci].mesh, viewPlanes, eye, CULL_DIST) ? farmChunks[ci].mesh : null
+        });
+      }
+      for (const vc of visibleChunks) if (vc.stat) bindAttribAndDraw(vc.stat, [0, 0, 0]);
+      // Casa: em 3ª pessoa com o jogador dentro, telhado e metade de cima das paredes somem (vista em corte)
+      const houseCutaway = WORLD.isInsideHouse(state.player.x, state.player.y) && camCfg.mode !== 'first';
+      if (!houseCutaway) {
+        if (isMeshVisible(houseUpperMesh, viewPlanes, eye, CULL_DIST)) bindAttribAndDraw(houseUpperMesh, [0, 0, 0]);
+        if (isMeshVisible(houseRoofMesh, viewPlanes, eye, CULL_DIST)) bindAttribAndDraw(houseRoofMesh, [0, 0, 0]);
+      }
+      // Fogo da lareira (chamas tremeluzentes)
+      if (fireOn && Math.hypot(eye[0] - (VX + 7.5), eye[2] - (VY + 1.1)) < 40) {
+        const ft = runtime.animTick * 0.18;
+        const fx = VX + 7.5, fz = VY + 1.12, fy = HOUSE_FLOOR_Y + 0.12;
+        const flick = (k) => 0.85 + Math.sin(ft * (1.3 + k * 0.4) + k * 2.1) * 0.15;
+        bindAttribAndDraw(meshes.sphere, [fx, fy + 0.1, fz], [0.2 * flick(0), 0.16 * flick(1), 0.08], 0, [1.0, 0.55, 0.16], { unlit: true, alpha: 0.95 });
+        bindAttribAndDraw(meshes.sphere, [fx - 0.08, fy + 0.16, fz + 0.01], [0.08, 0.16 * flick(2), 0.06], 0, [1.0, 0.78, 0.30], { unlit: true, alpha: 0.9 });
+        bindAttribAndDraw(meshes.sphere, [fx + 0.09, fy + 0.14, fz + 0.01], [0.07, 0.13 * flick(3), 0.05], 0, [1.0, 0.86, 0.42], { unlit: true, alpha: 0.9 });
+      }
+      for (const vc of visibleChunks) {
+        if (vc.fol) bindAttribAndDraw(vc.fol, [0, 0, 0], [1, 1, 1], 0, [1, 1, 1], { wind: windAmp });
+      }
 
       const treeTint = season === 'Outono'
         ? [1.32, 0.72, 0.36]
         : season === 'Inverno'
           ? [0.88, 0.97, 1.14]
           : [1.0, 1.02, 0.96];
-      bindAttribAndDraw(objectsBatchMesh, [0, 0, 0], [1, 1, 1], 0, treeTint, { wind: windAmp * 0.55 });
-      bindAttribAndDraw(waterMesh, [0, 0, 0], [1, 1, 1], 0, [1, 1, 1], { isWater: true, alpha: 0.84 });
+      for (const vc of visibleChunks) {
+        if (vc.obj) bindAttribAndDraw(vc.obj, [0, 0, 0], [1, 1, 1], 0, treeTint, { wind: windAmp * 0.55 });
+      }
+      for (const vc of visibleChunks) if (vc.fence) bindAttribAndDraw(vc.fence, [0, 0, 0]);
+      for (const vc of visibleChunks) {
+        if (vc.farm) bindAttribAndDraw(vc.farm, [0, 0, 0], [1, 1, 1], 0, [1, 1, 1], { wind: windAmp * 0.8 });
+      }
+      for (const vc of visibleChunks) {
+        if (vc.wat) bindAttribAndDraw(vc.wat, [0, 0, 0], [1, 1, 1], 0, [1, 1, 1], { isWater: true, alpha: 1.0 });
+      }
 
-      // 3. Canteiros esculpidos e plantações detalhadas 3D
-      for (const [k, plot] of Object.entries(state.tilled)) {
-        const [tx, ty] = k.split(',').map(Number);
+      // 3. Canteiros e plantas em crescimento vêm do lote por chunk; só as colheitas maduras balançam individualmente
+      for (const k in state.tilled) {
+        const plot = state.tilled[k];
+        if (!plot.crop || !plot.crop.ready || !CROPS[plot.crop.id]) continue;
+        const [tx, ty] = parseKey(k);
+        if (!isBoxVisible(tx, -0.2, ty, tx + 1, 1.4, ty + 1, viewPlanes, eye, CULL_DIST)) continue;
         const wx = tx + 0.5;
         const wz = ty + 0.5;
         const wy = getTileWeightsAndHeight(wx, wz, state.tiles).h;
-        bindAttribAndDraw(plot.watered ? meshes.tilledWet : meshes.tilledDry, [wx, wy, wz]);
-
-        if (plot.crop) {
-          const def = CROPS[plot.crop.id];
-          if (!def) continue;
-          const needed = plot.crop.isRegrow ? def.regrowDays : def.days;
-          const progress = plot.crop.ready ? 1 : plot.crop.stageDays / Math.max(1, needed);
-
-          if (progress <= 0.15) {
-            bindAttribAndDraw(meshes.crop_0, [wx, wy + 0.02, wz]);
-          } else if (progress < 0.6) {
-            bindAttribAndDraw(meshes.crop_1, [wx, wy + 0.02, wz], [1, 1, 1], 0, [1, 1, 1], { wind: windAmp * 0.8 });
-          } else if (!plot.crop.ready) {
-            bindAttribAndDraw(meshes.crop_2, [wx, wy + 0.02, wz], [1, 1, 1], 0, [1, 1, 1], { wind: windAmp * 0.8 });
-          } else {
-            const bob = Math.sin(runtime.animTick * 0.08 + tx + ty) * 0.02;
-            drawRipeCropBySpecies(plot.crop.id, wx, wy, wz, bob, windAmp);
-          }
-        }
+        const bob = Math.sin(runtime.animTick * 0.08 + tx + ty) * 0.02;
+        drawRipeCropBySpecies(plot.crop.id, wx, wy, wz, bob, windAmp);
       }
 
-      // 4. Mira 3D discreta
+      // 4. Contorno sutil de bloco/objeto focado (estilo Minecraft!)
       if (runtime.targetTile3D) {
         const mx = runtime.targetTile3D.x + 0.5;
         const mz = runtime.targetTile3D.y + 0.5;
-        const my = getTileWeightsAndHeight(mx, mz, state.tiles).h;
-        bindAttribAndDraw(meshes.selector, [mx, my + 0.02, mz], [1, 1, 1], 0, [1, 1, 1], { unlit: true, alpha: 0.78 });
+        const tTarget = state.tiles[runtime.targetTile3D.y] && state.tiles[runtime.targetTile3D.y][runtime.targetTile3D.x];
+        const my = (tTarget === TILES.HOUSE_FLOOR || tTarget === TILES.DOOR || DATA.FURNITURE_TILES.has(tTarget))
+          ? HOUSE_FLOOR_Y
+          : Math.max(-0.14, getTileWeightsAndHeight(mx, mz, state.tiles).h);
+        if (runtime.targetTile3D.tall) {
+          const hScale = runtime.targetTile3D.boxH || 0.9;
+          bindAttribAndDraw(meshes.selector_tall, [mx, my, mz], [1, hScale, 1], 0, [1, 1, 1], { unlit: true, alpha: 0.55 });
+        } else {
+          bindAttribAndDraw(meshes.selector, [mx, my + 0.015, mz], [1, 1, 1], 0, [1, 1, 1], { unlit: true, alpha: 0.62 });
+        }
       }
 
       // 5. Personagens 3D sobre o relevo suave do terreno
@@ -2527,6 +3998,7 @@
 
       for (const [id, pos] of Object.entries(state.npcStates)) {
         const npc = NPCS[id];
+        if (!npc || !isBoxVisible(pos.x, -0.2, pos.y, pos.x + 1, 1.7, pos.y + 1, viewPlanes, eye, CULL_DIST)) continue;
         const nx = pos.x + 0.5, nz = pos.y + 0.5;
         const ny = getTileWeightsAndHeight(nx, nz, state.tiles).h;
         drawCharacter3D(nx, Math.max(0, ny), nz, dirToRotY[pos.dir] || 0, 0, 0, {
@@ -2540,34 +4012,28 @@
 
       if (camCfg.mode !== 'first') {
         const px = state.player.x + 0.5, pz = state.player.y + 0.5;
-        const py = Math.max(0, getTileWeightsAndHeight(px, pz, state.tiles).h);
         drawCharacter3D(
-          px, py, pz,
+          px, playerGroundY + playerJumpY, pz,
           dirToRotY[state.player.dir] || 0,
           runtime.walkPhase,
           runtime.swingTimer,
           {
-            shirt: hexToRgb('#c94c38'),
+            shirt: hexToRgb((state.player && state.player.shirtColor) || '#c94c38'),
             hair: hexToRgb('#4e2e14'),
             hasHat: true,
             hasPack: true,
             toolMesh: heldToolKey ? meshes[heldToolKey] : null
           }
         );
-      } else if (heldToolKey && meshes[heldToolKey]) {
-        const yaw = camCfg.smoothYaw !== undefined ? camCfg.smoothYaw : camCfg.yaw;
-        const pitch = camCfg.smoothPitch !== undefined ? camCfg.smoothPitch : camCfg.pitch;
-        const fx = Math.sin(yaw) * Math.cos(pitch);
-        const fy = Math.sin(pitch);
-        const fz = -Math.cos(yaw) * Math.cos(pitch);
-        const rx = Math.cos(yaw), rz = Math.sin(yaw);
-        const bob1p = runtime.walkPhase > 0 ? Math.sin(runtime.walkPhase * 0.5) * 0.025 : 0;
-        const swingAng = runtime.swingTimer > 0 ? Math.sin((runtime.swingTimer / 0.18) * Math.PI) * 0.95 : 0.25;
-        bindAttribAndDraw(
-          meshes[heldToolKey],
-          [eye[0] + fx * 0.58 + rx * 0.28, eye[1] - 0.26 + fy * 0.42 + bob1p, eye[2] + fz * 0.58 + rz * 0.28],
-          [0.75, 0.75, 0.75], -yaw + Math.PI, [1, 1, 1], { rotX: swingAng }
-        );
+      }
+
+      // 5b. Ondinhas em volta do jogador enquanto nada
+      if (playerSwimming) {
+        const rpx = state.player.x + 0.5, rpz = state.player.y + 0.5;
+        const pulse = 1 + Math.sin(runtime.animTick * 0.09) * 0.07;
+        bindAttribAndDraw(meshes.ripple, [rpx, -0.112, rpz], [pulse, 1, pulse], 0, [1, 1, 1], { unlit: true, alpha: 0.42 });
+        const grow = (runtime.animTick * 0.012) % 1;
+        bindAttribAndDraw(meshes.ripple, [rpx, -0.114, rpz], [1.2 + grow * 1.6, 1, 1.2 + grow * 1.6], 0, [1, 1, 1], { unlit: true, alpha: 0.32 * (1 - grow) });
       }
 
       // 6. Bóia de pesca e Partículas Ambientais 3D
@@ -2579,12 +4045,13 @@
         bindAttribAndDraw(meshes.sphere, [fx, fy, fz], [0.09, 0.09, 0.09], 0, col, { unlit: true });
       }
 
-      for (const p of runtime.particles3D || []) {
-        bindAttribAndDraw(meshes.sphere, [p.x, p.y, p.z], [p.size, p.size * 0.65, p.size], p.life * 2.5, p.color, {
-          unlit: true,
-          alpha: Math.max(0.15, p.life / p.maxLife)
-        });
+      drawParticlesBatched(runtime.particles3D);
+
+      // 7. Viewmodel em 1ª Pessoa (Braço Direito + Item Equipado em espaço de câmera sem clipar em paredes!)
+      if (camCfg.mode === 'first') {
+        drawFirstPersonViewModel(activeDef, runtime, camCfg, aspect);
       }
+      bindVao(null);
     }
 
     function drawCharacter3D(wx, wy, wz, rotY, walkPhase, swingTimer, opts) {
@@ -2614,22 +4081,158 @@
       }
     }
 
-    function screenToTile(screenX, screenY) {
+    function getScreenRay(screenX, screenY) {
       const ndcX = (screenX / Math.max(1, lastWidth)) * 2 - 1;
       const ndcY = 1 - (screenY / Math.max(1, lastHeight)) * 2;
       const pNear = transformVec4(lastInvViewProj, ndcX, ndcY, -1, 1);
       const pFar = transformVec4(lastInvViewProj, ndcX, ndcY, 1, 1);
       if (Math.abs(pNear[3]) < 1e-6 || Math.abs(pFar[3]) < 1e-6) return null;
-
       const ox = pNear[0] / pNear[3], oy = pNear[1] / pNear[3], oz = pNear[2] / pNear[3];
       const fx = pFar[0] / pFar[3], fy = pFar[1] / pFar[3], fz = pFar[2] / pFar[3];
-      const dy = fy - oy;
-      if (Math.abs(dy) < 1e-5) return null;
+      const dx = fx - ox, dy = fy - oy, dz = fz - oz;
+      const len = Math.hypot(dx, dy, dz) || 1;
+      return { ox, oy, oz, dx: dx / len, dy: dy / len, dz: dz / len };
+    }
 
-      const t = (0.12 - oy) / dy;
+    function intersectRayAABB(ray, minX, minY, minZ, maxX, maxY, maxZ, maxDist) {
+      let tMin = 0.05;
+      let tMax = maxDist;
+      const axes = [
+        [ray.ox, ray.dx, minX, maxX],
+        [ray.oy, ray.dy, minY, maxY],
+        [ray.oz, ray.dz, minZ, maxZ]
+      ];
+      for (const [o, d, bMin, bMax] of axes) {
+        if (Math.abs(d) < 1e-6) {
+          if (o < bMin || o > bMax) return null;
+        } else {
+          let t1 = (bMin - o) / d;
+          let t2 = (bMax - o) / d;
+          if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+          if (t1 > tMin) tMin = t1;
+          if (t2 < tMax) tMax = t2;
+          if (tMin > tMax) return null;
+        }
+      }
+      return tMin;
+    }
+
+    function raycastTarget(screenX, screenY, state, maxReach = 5.2) {
+      const ray = getScreenRay(screenX, screenY);
+      if (!ray || !state) return null;
+
+      let bestHit = null;
+      let bestT = maxReach;
+
+      for (const [id, pos] of Object.entries(state.npcStates || {})) {
+        const gy = Math.max(0, getTileWeightsAndHeight(pos.x + 0.5, pos.y + 0.5, state.tiles).h);
+        const t = intersectRayAABB(ray, pos.x + 0.16, gy, pos.y + 0.16, pos.x + 0.84, gy + 1.15, pos.y + 0.84, bestT);
+        if (t !== null && t < bestT) {
+          bestT = t;
+          bestHit = { x: Math.round(pos.x), y: Math.round(pos.y), kind: 'npc', npcId: id, tall: true, boxH: 1.05, dist: t };
+        }
+      }
+
+      const minTx = Math.max(0, Math.floor(ray.ox - maxReach - 1));
+      const maxTx = Math.min(MAP_WIDTH - 1, Math.ceil(ray.ox + maxReach + 1));
+      const minTy = Math.max(0, Math.floor(ray.oz - maxReach - 1));
+      const maxTy = Math.min(MAP_HEIGHT - 1, Math.ceil(ray.oz + maxReach + 1));
+
+      for (let ty = minTy; ty <= maxTy; ty++) {
+        for (let tx = minTx; tx <= maxTx; tx++) {
+          const gy = Math.max(-0.1, getTileWeightsAndHeight(tx + 0.5, ty + 0.5, state.tiles).h);
+          const key = `${tx},${ty}`;
+          const obj = state.objects[key];
+          if (obj) {
+            const boxH = obj.type === 'tree' ? 2.1 : obj.type === 'scarecrow' ? 1.1 : obj.type === 'rock' ? 0.62 : obj.type === 'wood_fence' ? 0.9 : 0.48;
+            const pad = obj.type === 'tree' ? 0.18 : 0.10;
+            const t = intersectRayAABB(ray, tx + pad, gy, ty + pad, tx + 1 - pad, gy + boxH, ty + 1 - pad, bestT);
+            if (t !== null && t < bestT) {
+              bestT = t;
+              bestHit = { x: tx, y: ty, kind: obj.type, tall: true, boxH: Math.min(1.35, boxH), dist: t };
+            }
+          }
+
+          const plot = state.tilled[key];
+          if (plot && plot.crop) {
+            const cH = plot.crop.ready ? 0.55 : 0.30;
+            const t = intersectRayAABB(ray, tx + 0.14, gy, ty + 0.14, tx + 0.86, gy + cH, ty + 0.86, bestT);
+            if (t !== null && t < bestT) {
+              bestT = t;
+              bestHit = { x: tx, y: ty, kind: plot.crop.ready ? 'ripe_crop' : 'crop', tall: plot.crop.ready, boxH: 0.52, dist: t };
+            }
+          }
+
+          const tile = state.tiles[ty][tx];
+          if (tile === TILES.DOOR) {
+            const t = intersectRayAABB(ray, tx, 0, ty, tx + 1, 1.85, ty + 1.18, bestT);
+            if (t !== null && t < bestT) {
+              bestT = t;
+              bestHit = { x: tx, y: ty, kind: 'door', tall: true, boxH: 1.5, dist: t };
+            }
+          } else if (tile === TILES.SHOP_COUNTER) {
+            const t = intersectRayAABB(ray, tx, 0, ty + 0.12, tx + 1, 1.35, ty + 1.05, bestT);
+            if (t !== null && t < bestT) {
+              bestT = t;
+              bestHit = { x: tx, y: ty, kind: 'shop', tall: true, boxH: 0.95, dist: t };
+            }
+          } else if (tile === TILES.SHIPPING_BIN) {
+            const t = intersectRayAABB(ray, tx + 0.05, 0, ty + 0.05, tx + 0.95, 0.92, ty + 0.95, bestT);
+            if (t !== null && t < bestT) {
+              bestT = t;
+              bestHit = { x: tx, y: ty, kind: 'shipping_bin', tall: true, boxH: 0.88, dist: t };
+            }
+          } else if (tile === TILES.WELL) {
+            const t = intersectRayAABB(ray, tx + 0.05, 0, ty + 0.05, tx + 0.95, 1.45, ty + 0.95, bestT);
+            if (t !== null && t < bestT) {
+              bestT = t;
+              bestHit = { x: tx, y: ty, kind: 'well', tall: true, boxH: 1.15, dist: t };
+            }
+          } else if (FURNITURE_PICK[tile]) {
+            const fp = FURNITURE_PICK[tile];
+            const t = intersectRayAABB(ray, tx + 0.04, 0, ty + 0.04, tx + 0.96, HOUSE_FLOOR_Y + fp.h, ty + 0.96, bestT);
+            if (t !== null && t < bestT) {
+              bestT = t;
+              bestHit = { x: tx, y: ty, kind: fp.kind, tall: true, boxH: fp.h, dist: t };
+            }
+          } else if (tile === TILES.HOUSE_WALL || tile === TILES.SHOP_WALL || tile === TILES.CLIFF) {
+            const t = intersectRayAABB(ray, tx, 0, ty, tx + 1, tile === TILES.CLIFF ? 4.6 : 2.2, ty + 1, bestT);
+            if (t !== null && t < bestT) {
+              bestT = t;
+              bestHit = { x: tx, y: ty, kind: 'wall', tall: true, boxH: 1, dist: t };
+            }
+          }
+        }
+      }
+
+      for (let dist = 0.25; dist <= bestT; dist += 0.065) {
+        const rx = ray.ox + ray.dx * dist;
+        const ry = ray.oy + ray.dy * dist;
+        const rz = ray.oz + ray.dz * dist;
+        const gx = Math.floor(rx), gz = Math.floor(rz);
+        if (gx < 0 || gx >= MAP_WIDTH || gz < 0 || gz >= MAP_HEIGHT) continue;
+        const gt = state.tiles[gz][gx];
+        const surfY = gt === TILES.WATER ? -0.14
+          : (gt === TILES.HOUSE_FLOOR || gt === TILES.DOOR) ? getPlayerWalkHeight(rx, rz, state.tiles)
+            : getTileWeightsAndHeight(rx, rz, state.tiles).h;
+        if (ry <= surfY + 0.03) {
+          bestHit = { x: gx, y: gz, kind: gt === TILES.WATER ? 'water' : 'ground', tall: false, boxH: 0.05, dist };
+          break;
+        }
+      }
+
+      // Parede na frente: nada atrás dela pode ser mirado
+      if (bestHit && bestHit.kind === 'wall') return null;
+      return bestHit;
+    }
+
+    function screenToTile(screenX, screenY) {
+      const ray = getScreenRay(screenX, screenY);
+      if (!ray || Math.abs(ray.dy) < 1e-5) return null;
+      const t = (0.12 - ray.oy) / ray.dy;
       if (t <= 0) return null;
-      const hitX = ox + (fx - ox) * t;
-      const hitZ = oz + (fz - oz) * t;
+      const hitX = ray.ox + ray.dx * t;
+      const hitZ = ray.oz + ray.dz * t;
       return { x: Math.floor(hitX), y: Math.floor(hitZ), wx: hitX, wz: hitZ };
     }
 
@@ -2648,8 +4251,12 @@
     return {
       renderScene,
       screenToTile,
+      raycastTarget,
       projectToScreen,
-      invalidateWorld: () => { builtSeason = null; objectsBatchKey = ''; }
+      invalidateWorld: () => { builtSeason = null; objectsBatchKey = ''; },
+      // Diagnóstico (testes): vértices do horizonte distante (colinas, montanhas, bosques de fora)
+      debugHorizonVerts: () => (horizonMesh ? horizonMesh.rawVerts : null),
+      debugCameraVectors: (state, camCfg) => computeCameraVectors(state, camCfg)
     };
   }
 

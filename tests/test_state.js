@@ -5,6 +5,14 @@ const DATA = require('../src/data');
 const WORLD = require('../src/world');
 const STATE = require('../src/state');
 
+const VX = DATA.VILLAGE_OFFSET_X;
+const VY = DATA.VILLAGE_OFFSET_Y;
+const REGIONS_LAKE = (x, y) => {
+  const L = WORLD.REGIONS.lake;
+  const dx = (x + 0.5 - L.cx) / L.rx, dy = (y + 0.5 - L.cy) / L.ry;
+  return dx * dx + dy * dy <= 1;
+};
+
 function runTests() {
   // 1. Estado inicial e mapa
   const state = STATE.createNewGameState();
@@ -15,15 +23,23 @@ function runTests() {
   assert.strictEqual(state.tiles[0].length, DATA.MAP_WIDTH);
 
   // Ponte deve conectar os dois lados do rio sem bloqueio
-  for (let x = 20; x <= 24; x++) {
-    assert.strictEqual(STATE.isTileBlockedForMovement(state, x, 12), false, `Bridge blocked at x=${x}`);
+  for (let x = VX + 20; x <= VX + 24; x++) {
+    assert.strictEqual(STATE.isTileBlockedForMovement(state, x, VY + 12), false, `Bridge blocked at x=${x}`);
   }
-  // Rio fora da ponte deve bloquear movimento
-  assert.strictEqual(STATE.isTileBlockedForMovement(state, 22, 5), true);
+  // Rio fora da ponte: o jogador entra e atravessa nadando, mas moradores não entram na água
+  assert.strictEqual(STATE.isTileBlockedForMovement(state, VX + 22, VY + 5), false, 'Player should be able to swim in the river');
+  assert.strictEqual(STATE.isTileBlockedForMovement(state, VX + 22, VY + 5, { npc: true }), true, 'NPCs must not walk into water');
+  // A borda do mundo continua fechada em todo o contorno (inclusive na saída do rio)
+  for (let x = 0; x < DATA.MAP_WIDTH; x++) {
+    for (const y of [0, DATA.MAP_HEIGHT - 1]) assert.strictEqual(STATE.isTileBlockedForMovement(state, x, y), true, `Border open at ${x},${y}`);
+  }
+  for (let y = 0; y < DATA.MAP_HEIGHT; y++) {
+    for (const x of [0, DATA.MAP_WIDTH - 1]) assert.strictEqual(STATE.isTileBlockedForMovement(state, x, y), true, `Border open at ${x},${y}`);
+  }
 
   // 2. Arar, plantar, regar, crescer em 3 dias e colher Chirívia
-  const plotX = 8;
-  const plotY = 10;
+  const plotX = VX + 8;
+  const plotY = VY + 10;
   state.selectedSlot = 0; // Enxada
   const tillRes = STATE.useSelectedItemAt(state, plotX, plotY);
   assert.strictEqual(tillRes.ok, true);
@@ -39,10 +55,10 @@ function runTests() {
   STATE.addItem(state, 'melon_seed', 1);
   const melonSlot = state.inventory.findIndex((s) => s && s.id === 'melon_seed');
   assert.ok(melonSlot >= 0);
-  const till2 = (state.selectedSlot = 0, STATE.useSelectedItemAt(state, 9, 10));
+  const till2 = (state.selectedSlot = 0, STATE.useSelectedItemAt(state, VX + 9, VY + 10));
   assert.strictEqual(till2.ok, true);
   state.selectedSlot = melonSlot;
-  const badSeasonPlant = STATE.useSelectedItemAt(state, 9, 10);
+  const badSeasonPlant = STATE.useSelectedItemAt(state, VX + 9, VY + 10);
   assert.strictEqual(badSeasonPlant.ok, false);
 
   // Regar dia 1, 2, 3 (usando rng fixo sem chuva para testar rega manual)
@@ -81,14 +97,14 @@ function runTests() {
 
   const sprSlot = state.inventory.findIndex((s) => s && s.id === 'sprinkler');
   state.selectedSlot = 0;
-  STATE.useSelectedItemAt(state, 10, 11); // ara vizinho do aspersor
+  STATE.useSelectedItemAt(state, VX + 10, VY + 11); // ara vizinho do aspersor
   state.selectedSlot = sprSlot;
-  const placeRes = STATE.useSelectedItemAt(state, 10, 12);
+  const placeRes = STATE.useSelectedItemAt(state, VX + 10, VY + 12);
   assert.strictEqual(placeRes.ok, true);
   assert.strictEqual(placeRes.action, 'place');
 
   STATE.advanceToNextDay(state, { rng: dryRng });
-  assert.strictEqual(state.tilled[WORLD.tileKey(10, 11)].watered, true, 'Sprinkler should water adjacent tilled soil');
+  assert.strictEqual(state.tilled[WORLD.tileKey(VX + 10, VY + 11)].watered, true, 'Sprinkler should water adjacent tilled soil');
 
   // 5. Chuva rega tudo automaticamente e melhoria do Regador
   STATE.addItem(state, 'copper_ore', 5);
@@ -101,7 +117,7 @@ function runTests() {
   const rainRng = () => 0.05;
   STATE.advanceToNextDay(state, { rng: rainRng });
   assert.strictEqual(state.weather, 'rainy');
-  assert.strictEqual(state.tilled[WORLD.tileKey(9, 10)].watered, true);
+  assert.strictEqual(state.tilled[WORLD.tileKey(VX + 9, VY + 10)].watered, true);
 
   // 6. Transição de estação ao fim de 10 dias
   while (STATE.getSeasonName(state) === 'Primavera') {
@@ -125,6 +141,405 @@ function runTests() {
   assert.strictEqual(restored.gold, state.gold);
   assert.strictEqual(restored.dayTotal, state.dayTotal);
   assert.strictEqual(restored.toolsLevel.watering_can, 2);
+
+
+  // 9. Mundo aberto: vale bem maior que o original, rio de ponta a ponta e natureza sem estradas de pedra
+  assert.ok(DATA.MAP_WIDTH * DATA.MAP_HEIGHT >= 4 * DATA.LEGACY_MAP_WIDTH * DATA.LEGACY_MAP_HEIGHT, 'World should be much larger');
+  const fresh = STATE.createNewGameState();
+  assert.strictEqual(fresh.worldVersion, STATE.WORLD_VERSION);
+  assert.strictEqual(STATE.isTileBlockedForMovement(fresh, Math.round(fresh.player.x), Math.round(fresh.player.y)), false, 'Spawn must be walkable');
+  // Rio Cristalino: nasce na cachoeira do paredão norte, faz curvas e sai pelo sul
+  const WF = WORLD.WATERFALL;
+  const poolX = Math.floor(WF.pool.cx), poolY = Math.floor(WF.pool.cy);
+  assert.strictEqual(fresh.tiles[poolY][poolX], DATA.TILES.WATER, 'Waterfall pool should be water');
+  assert.strictEqual(fresh.tiles[1][poolX], DATA.TILES.CLIFF, 'Cliff should frame the waterfall');
+  assert.strictEqual(STATE.isTileBlockedForMovement(fresh, poolX, 1), true, 'Cliff must be solid');
+  {
+    const wet = (x, y) => fresh.tiles[y] && [DATA.TILES.WATER, DATA.TILES.BRIDGE, DATA.TILES.PIER].includes(fresh.tiles[y][x]);
+    const seen = new Set([`${poolX},${poolY}`]);
+    const queue = [[poolX, poolY]];
+    let reachedSouth = false;
+    while (queue.length) {
+      const [cx, cy] = queue.shift();
+      if (cy === DATA.MAP_HEIGHT - 1) reachedSouth = true;
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const nx = cx + dx, ny = cy + dy, k = `${nx},${ny}`;
+        if (!seen.has(k) && wet(nx, ny)) { seen.add(k); queue.push([nx, ny]); }
+      }
+    }
+    assert.ok(reachedSouth, 'River must flow continuously from the waterfall pool to the south edge');
+  }
+  const riverTiles = [...WORLD.getRiver().water].map((k) => k.split(',').map(Number));
+  // Curvas de verdade (uma linha reta poço->vila ou vila->borda sul não passaria nestes pontos)
+  const channel = riverTiles.filter(([x, y]) => !WORLD.isNearWaterfall(x, y) && !WORLD.isInLegacyValley(x, y));
+  assert.ok(channel.some(([x, y]) => x >= 36 && x <= 39 && y <= 9), 'North river should bend up through the forest');
+  assert.ok(channel.some(([x, y]) => x >= 26 && x <= 28 && y >= 12), 'North river should dip south near the pool');
+  assert.ok(channel.some(([x, y]) => y > VY + 27 && x <= 41), 'South river should swing west');
+  assert.ok(channel.some(([x, y]) => y > VY + 27 && x >= 54), 'South river should swing east');
+  // Correnteza: seguindo o fluxo a partir do poço chega-se à vila; da vila, à borda sul (não corre para trás)
+  const traceFlow = (sx, sz, untilFn) => {
+    let x = sx, z = sz;
+    for (let i = 0; i < 900; i++) {
+      if (untilFn(x, z)) return true;
+      const f = WORLD.getRiverFlowAt(Math.floor(x), Math.floor(z));
+      if (!f || Math.hypot(f[0], f[1]) < 1e-6) return false;
+      const l = Math.hypot(f[0], f[1]);
+      x += (f[0] / l) * 0.35;
+      z += (f[1] / l) * 0.35;
+    }
+    return false;
+  };
+  assert.ok(traceFlow(20.8, 7.2, (x, z) => z >= VY + 0.5), 'North river flow must lead from the pool down to the village');
+  assert.ok(traceFlow(WORLD.RIVER_X0 + 1.5, VY + 27.5, (x, z) => z >= DATA.MAP_HEIGHT - 1), 'South river flow must lead to the south edge');
+  assert.ok(riverTiles.filter(([, y]) => y === DATA.MAP_HEIGHT - 1).every(([x, y]) => WORLD.getRiverFlowAt(x, y)[1] > 0), 'Exit flows south');
+  {
+    const hitX = (WF.x0 + WF.x1) / 2;
+    const poolOnly = riverTiles.filter(([x, y]) => {
+      const f = WORLD.getRiverFlowAt(x, y);
+      return Math.abs(Math.hypot(f[0], f[1]) - 0.22) < 1e-6;
+    });
+    assert.ok(poolOnly.length > 5, 'Pool has its own radial flow');
+    assert.ok(poolOnly.every(([x, y]) => {
+      const f = WORLD.getRiverFlowAt(x, y);
+      return f[0] * (x + 0.5 - hitX) + f[1] * (y + 0.5 - WF.baseZ) > 0;
+    }), 'Pool water spreads away from where the waterfall hits');
+  }
+  // Mundo novo: margens livres e clareira na cachoeira
+  for (const k of Object.keys(fresh.objects)) {
+    const [x, y] = k.split(',').map(Number);
+    if (WORLD.isInLegacyValley(x, y)) continue;
+    const near = WORLD.isNearWaterfall(x, y) || [-1, 0, 1].some((dy) => [-1, 0, 1].some((dx) => WORLD.isRiverTile(x + dx, y + dy)));
+    assert.ok(!near || fresh.objects[k].type === 'forage', `Wild object should not crowd the river/waterfall at ${k}`);
+  }
+  // Margens suaves (distância contínua até a água)
+  for (const [x, y] of riverTiles) assert.ok(WORLD.getWaterSdf(x + 0.5, y + 0.5) <= 0, `SDF must be <= 0 inside river tile ${x},${y}`);
+  {
+    let landChecked = 0;
+    for (let y = 1; y < DATA.MAP_HEIGHT - 1; y++) {
+      for (let x = 1; x < DATA.MAP_WIDTH - 1; x++) {
+        const sdf = WORLD.getWaterSdf(x + 0.5, y + 0.5);
+        if (sdf === null || fresh.tiles[y][x] === DATA.TILES.WATER) continue;
+        let farFromWater = true;
+        for (let dy = -2; dy <= 2 && farFromWater; dy++) {
+          for (let dx = -2; dx <= 2; dx++) {
+            const t = fresh.tiles[y + dy] && fresh.tiles[y + dy][x + dx];
+            if (t === DATA.TILES.WATER || t === DATA.TILES.BRIDGE || t === DATA.TILES.PIER) { farFromWater = false; break; }
+          }
+        }
+        if (farFromWater) { assert.ok(sdf > 0, `SDF must be > 0 on dry land ${x},${y}`); landChecked++; }
+      }
+    }
+    assert.ok(landChecked > 50, 'SDF land check should cover real ground');
+  }
+  assert.strictEqual(WORLD.getWaterSdf(85.5, 30.5), null, 'SDF is null far from the river and lake');
+  // Paredão completo (sem cerca por cima) e poço logo à frente da queda
+  for (let x = 13; x <= 28; x++) {
+    for (let y = 0; y <= WORLD.cliffDepthAt(x); y++) assert.strictEqual(fresh.tiles[y][x], DATA.TILES.CLIFF, `Cliff missing at ${x},${y}`);
+  }
+  for (let x = Math.floor(WF.x0); x <= Math.ceil(WF.x1) - 1; x++) {
+    assert.strictEqual(fresh.tiles[WORLD.cliffDepthAt(x) + 1][x], DATA.TILES.WATER, `Pool must sit right below the waterfall at ${x}`);
+  }
+  // Grama/flores/terra fora das áreas do rio continuam idênticas ao layout anterior (sequência aleatória preservada)
+  {
+    const inOldPond = (x, y) => { const dx = (x + 0.5 - 20) / 3.0, dy = (y + 0.5 - 10) / 2.2; return dx * dx + dy * dy <= 1; };
+    const changed = (x, y) => {
+      for (let dy = -2; dy <= 2; dy++) {
+        for (let dx = -2; dx <= 2; dx++) {
+          const nx = x + dx, ny = y + dy;
+          if (WORLD.isRiverTile(nx, ny) || (nx >= WORLD.RIVER_X0 && nx <= WORLD.RIVER_X1) || inOldPond(nx, ny) || (fresh.tiles[ny] && fresh.tiles[ny][nx] === DATA.TILES.CLIFF)) return true;
+        }
+      }
+      return x === 0 || y === 0 || x === DATA.MAP_WIDTH - 1 || y === DATA.MAP_HEIGHT - 1;
+    };
+    let h = 2166136261 >>> 0;
+    for (let y = 0; y < DATA.MAP_HEIGHT; y++) {
+      for (let x = 0; x < DATA.MAP_WIDTH; x++) {
+        if (changed(x, y)) continue;
+        const t = fresh.tiles[y][x];
+        for (let i = 0; i < t.length; i++) { h ^= t.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
+      }
+    }
+    assert.strictEqual(h, 3495318478, 'Terrain outside the river areas must match the previous layout');
+  }
+  for (let y = VY; y < VY + DATA.LEGACY_MAP_HEIGHT; y++) {
+    for (let x = WORLD.RIVER_X0; x <= WORLD.RIVER_X1; x++) {
+      assert.ok([DATA.TILES.WATER, DATA.TILES.BRIDGE, DATA.TILES.PIER].includes(fresh.tiles[y][x]), `Village river section must stay intact at ${x},${y}`);
+    }
+  }
+  assert.deepStrictEqual(WORLD.getRiverFlowAt(WORLD.RIVER_X0 + 1, VY + 5), [0, 0.55], 'Village river flows south');
+  assert.ok(riverTiles.every(([x, y]) => WORLD.getRiverFlowAt(x, y)), 'Every river tile has a flow direction');
+  const southRow = riverTiles.filter(([, y]) => y === 60);
+  assert.ok(southRow.length >= 2, 'River should cross row 60');
+  for (const [x, y] of southRow) {
+    assert.strictEqual(STATE.isTileBlockedForMovement(fresh, x, y), false, `Player should swim across the river at ${x},${y}`);
+  }
+  const exitTiles = riverTiles.filter(([, y]) => y === DATA.MAP_HEIGHT - 1);
+  assert.ok(exitTiles.length > 0, 'River leaves the valley through the south edge');
+  assert.ok(exitTiles.every(([x, y]) => STATE.isTileBlockedForMovement(fresh, x, y)), 'River exit at the world edge stays closed');
+  assert.strictEqual(WORLD.getLocationName(poolX, poolY), 'Cachoeira do Vale');
+  assert.strictEqual(WORLD.getLocationName(WORLD.RIVER_X0 + 1, VY + 12), 'Rio Cristalino & Ponte');
+  assert.strictEqual(WORLD.getLocationName(southRow[0][0], 60), 'Rio Cristalino');
+  let wildRoads = 0;
+  for (let y = 0; y < DATA.MAP_HEIGHT; y++) {
+    for (let x = 0; x < DATA.MAP_WIDTH; x++) {
+      const t = fresh.tiles[y][x];
+      if (!WORLD.isInLegacyValley(x, y) && (t === DATA.TILES.PATH || t === DATA.TILES.BRIDGE)) wildRoads++;
+    }
+  }
+  assert.strictEqual(wildRoads, 0, 'Wild regions must have no stone roads or bridges');
+  assert.strictEqual(WORLD.getLocationName(VX + 7, VY + 9), 'Fazenda Sol Nascente');
+  assert.strictEqual(WORLD.getLocationName(70, 6), 'Floresta do Norte');
+  assert.strictEqual(WORLD.getLocationName(85, 30), 'Pedreira da Montanha');
+  assert.strictEqual(WORLD.getLocationName(9, 33), 'Lago Espelhado');
+  assert.ok(Object.values(fresh.objects).some((o) => o.type === 'rock' && o.rich), 'Quarry should have ore-rich rocks');
+  for (const npc of Object.values(DATA.NPCS)) {
+    assert.strictEqual(STATE.isTileBlockedForMovement(fresh, npc.homeX, npc.homeY), false, `${npc.name} home must be walkable`);
+  }
+  assert.ok(WORLD.getForageSpots().length >= 30, 'Open world should have many forage spots');
+
+  // 10. Cercas conectam estilo Minecraft (com vizinhas colocadas e com a cerca da borda)
+  const fState = STATE.createNewGameState();
+  const fx = VX + 9, fy = VY + 12;
+  for (const [x, y] of [[fx, fy], [fx + 1, fy], [fx + 1, fy + 1]]) {
+    delete fState.objects[WORLD.tileKey(x, y)];
+    fState.objects[WORLD.tileKey(x, y)] = { type: 'wood_fence', hp: 1 };
+  }
+  assert.deepStrictEqual(WORLD.getFenceConnections(fState.tiles, fState.objects, fx, fy), { n: false, s: false, w: false, e: true });
+  assert.deepStrictEqual(WORLD.getFenceConnections(fState.tiles, fState.objects, fx + 1, fy), { n: false, s: true, w: true, e: false });
+  assert.deepStrictEqual(WORLD.getFenceConnections(fState.tiles, fState.objects, 5, 0), { n: false, s: false, w: true, e: true }, 'Border fence connects sideways');
+
+  // 11. Save antigo (vale 42x28) é migrado mantendo plantações, objetos e posição
+  const legacy = JSON.parse(STATE.serializeState(STATE.createNewGameState()));
+  legacy.version = 1;
+  legacy.tiles = Array.from({ length: DATA.LEGACY_MAP_HEIGHT }, () => new Array(DATA.LEGACY_MAP_WIDTH).fill('grass'));
+  legacy.tilled = { '8,10': { watered: true, crop: { id: 'parsnip', stageDays: 2, ready: false } } };
+  legacy.objects = { '12,20': { type: 'scarecrow', hp: 1 }, '15,15': { type: 'tree', hp: 4 } };
+  legacy.player = { x: 9, y: 11.5, dir: 'up', speedBoostUntil: 0 };
+  legacy.npcStates = { pedro: { x: 30, y: 9, dir: 'down' }, marina: { x: 20, y: 16, dir: 'down' }, luna: { x: 33, y: 14, dir: 'down' } };
+  legacy.gold = 41;
+  const migrated = STATE.deserializeState(JSON.stringify(legacy));
+  assert.ok(migrated, 'Legacy save should load');
+  assert.strictEqual(migrated.version, STATE.SAVE_VERSION);
+  assert.strictEqual(migrated.tiles.length, DATA.MAP_HEIGHT);
+  assert.strictEqual(migrated.gold, 41);
+  assert.strictEqual(migrated.tilled[WORLD.tileKey(VX + 8, VY + 10)].crop.stageDays, 2, 'Crops should move with the village');
+  assert.strictEqual(migrated.objects[WORLD.tileKey(VX + 12, VY + 20)].type, 'scarecrow');
+  assert.strictEqual(migrated.player.x, VX + 9);
+  assert.strictEqual(migrated.npcStates.pedro.x, DATA.NPCS.pedro.homeX);
+  assert.ok(Object.keys(migrated.objects).length > 500, 'New regions should be populated after migration');
+  assert.strictEqual(migrated.worldVersion, STATE.WORLD_VERSION);
+
+  // 12. Não dá para construir na água (lagoa dentro da fazenda)
+  const wState = STATE.createNewGameState();
+  const pondX = VX + 5, pondY = VY + 19;
+  assert.strictEqual(wState.tiles[pondY][pondX], DATA.TILES.WATER);
+  assert.ok(WORLD.isFarmArea(pondX, pondY));
+  STATE.addItem(wState, 'wood_fence', 1);
+  wState.selectedSlot = wState.inventory.findIndex((sl) => sl && sl.id === 'wood_fence');
+  const waterPlace = STATE.useSelectedItemAt(wState, pondX, pondY);
+  assert.strictEqual(waterPlace.ok, false, 'Placing objects on water must be refused');
+  assert.ok(!wState.objects[WORLD.tileKey(pondX, pondY)]);
+
+  // 12b. Mundo aberto: dá para arar e construir fora da fazenda original (ex.: Bosque Sul)
+  const oState = STATE.createNewGameState();
+  const ox = 30, oy = 60;
+  delete oState.objects[WORLD.tileKey(ox, oy)];
+  delete oState.objects[WORLD.tileKey(ox + 1, oy)];
+  assert.ok(!WORLD.isFarmArea(ox, oy));
+  oState.selectedSlot = 0; // Enxada
+  const wildTill = STATE.useSelectedItemAt(oState, ox, oy);
+  assert.strictEqual(wildTill.ok, true, `Should till in the wild: ${wildTill.message || ''}`);
+  STATE.addItem(oState, 'wood_fence', 1);
+  oState.selectedSlot = oState.inventory.findIndex((sl) => sl && sl.id === 'wood_fence');
+  const wildFence = STATE.useSelectedItemAt(oState, ox + 1, oy);
+  assert.strictEqual(wildFence.ok, true, `Should build in the wild: ${wildFence.message || ''}`);
+
+  // 13. Save do mundo com estradas (layout antigo) perde as estradas e a natureza volta aos corredores
+  const roadSave = JSON.parse(STATE.serializeState(STATE.createNewGameState()));
+  delete roadSave.worldVersion;
+  const corridor = [];
+  for (let x = 12; x <= 24; x++) {
+    for (const y of [58, 59]) {
+      roadSave.tiles[y][x] = DATA.TILES.PATH;
+      corridor.push([x, y]);
+    }
+  }
+  for (let x = 11; x <= 25; x++) {
+    for (let y = 57; y <= 60; y++) delete roadSave.objects[WORLD.tileKey(x, y)];
+  }
+  roadSave.tilled[WORLD.tileKey(14, 58)] = { watered: false, crop: null };
+  roadSave.player.x = 20;
+  roadSave.player.y = 58;
+  const refreshed = STATE.deserializeState(JSON.stringify(roadSave));
+  assert.ok(refreshed, 'Road-era save should load');
+  assert.strictEqual(refreshed.worldVersion, STATE.WORLD_VERSION);
+  assert.ok(corridor.every(([x, y]) => refreshed.tiles[y][x] !== DATA.TILES.PATH), 'Old stone roads must disappear');
+  const regrown = corridor.filter(([x, y]) => refreshed.objects[WORLD.tileKey(x, y)]).length;
+  assert.ok(regrown > 0, 'Nature should grow back where the road used to be');
+  assert.ok(refreshed.tilled[WORLD.tileKey(14, 58)] && !refreshed.objects[WORLD.tileKey(14, 58)], 'Tilled soil must be preserved');
+  for (let dx = -1; dx <= 1; dx++) {
+    for (let dy = -1; dy <= 1; dy++) {
+      const o = refreshed.objects[WORLD.tileKey(20 + dx, 58 + dy)];
+      assert.ok(!o || o.type === 'forage' || o.type === 'weed', 'Player must not get trapped by regrown trees/rocks');
+    }
+  }
+  // Carregar de novo não muda nada (atualização roda uma única vez)
+  const again = STATE.deserializeState(STATE.serializeState(refreshed));
+  assert.strictEqual(Object.keys(again.objects).length, Object.keys(refreshed.objects).length);
+
+  // 13b. Save com o rio reto antigo: onde era rio vira floresta; nada fica embaixo do rio novo
+  {
+    const oldRiver = JSON.parse(STATE.serializeState(STATE.createNewGameState()));
+    oldRiver.worldVersion = 3;
+    for (let y = 1; y < VY; y++) {
+      for (let x = WORLD.RIVER_X0; x <= WORLD.RIVER_X1; x++) {
+        oldRiver.tiles[y][x] = DATA.TILES.WATER;
+        delete oldRiver.objects[WORLD.tileKey(x, y)];
+      }
+    }
+    const [nx, ny] = riverTiles.find(([x, y]) => y < VY && x < 40);
+    oldRiver.objects[WORLD.tileKey(nx, ny)] = { type: 'tree', hp: 4 }; // árvore onde agora passa o rio novo
+    const upd = STATE.deserializeState(JSON.stringify(oldRiver));
+    assert.ok(!upd.objects[WORLD.tileKey(nx, ny)], 'Objects under the new river are removed');
+    let regrown = 0;
+    for (let y = 1; y < 11; y++) {
+      for (let x = WORLD.RIVER_X0; x <= WORLD.RIVER_X1; x++) if (upd.objects[WORLD.tileKey(x, y)]) regrown++;
+    }
+    assert.ok(regrown > 0, 'Forest grows back where the old straight river used to run');
+  }
+
+  // 13c. Save v3 "de verdade": rio reto antigo, lagoa antiga, cerca no topo, floresta colada no rio novo,
+  //      itens do jogador em caminho/ponte (ficam) e embaixo do rio/paredão novos (voltam para o baú)
+  {
+    const v3 = JSON.parse(STATE.serializeState(STATE.createNewGameState()));
+    v3.worldVersion = 3;
+    const inOldPond = (x, y) => { const dx = (x + 0.5 - 20) / 3.0, dy = (y + 0.5 - 10) / 2.2; return dx * dx + dy * dy <= 1; };
+    for (let y = 0; y < DATA.MAP_HEIGHT; y++) {
+      for (let x = 0; x < DATA.MAP_WIDTH; x++) {
+        const t = v3.tiles[y][x];
+        const legacy = WORLD.isInLegacyValley(x, y);
+        if (!legacy && (t === DATA.TILES.WATER || t === DATA.TILES.CLIFF) && !REGIONS_LAKE(x, y)) v3.tiles[y][x] = DATA.TILES.GRASS;
+        if (x >= WORLD.RIVER_X0 && x <= WORLD.RIVER_X1 && !legacy) v3.tiles[y][x] = DATA.TILES.WATER;
+        if (inOldPond(x, y)) v3.tiles[y][x] = DATA.TILES.WATER;
+      }
+    }
+    for (let x = 13; x <= 28; x++) v3.tiles[0][x] = DATA.TILES.FENCE;
+    // Floresta de v3 colada no que agora é rio/clareira
+    let planted = 0;
+    for (let y = 1; y < DATA.MAP_HEIGHT - 1; y++) {
+      for (let x = 1; x < DATA.MAP_WIDTH - 1; x++) {
+        if (WORLD.isInLegacyValley(x, y) || v3.tiles[y][x] !== DATA.TILES.GRASS) continue;
+        const near = WORLD.isNearWaterfall(x, y) || [-1, 0, 1].some((dy) => [-1, 0, 1].some((dx) => WORLD.isRiverTile(x + dx, y + dy)));
+        if (near && (x * 7 + y * 13) % 3 === 0 && !WORLD.isRiverTile(x, y)) { v3.objects[WORLD.tileKey(x, y)] = { type: 'tree', hp: 4 }; planted++; }
+      }
+    }
+    assert.ok(planted > 20);
+    // Itens do jogador
+    const pathX = VX + 10, pathY = VY + 12; // caminho da fazenda (igual nos dois layouts)
+    const bridgeX = VX + 21, bridgeY = VY + 12;
+    v3.objects[WORLD.tileKey(pathX, pathY)] = { type: 'wood_fence', hp: 1 };
+    v3.objects[WORLD.tileKey(bridgeX, bridgeY)] = { type: 'sprinkler', hp: 1 };
+    const southRiver = riverTiles.filter(([x, y]) => y > VY + 30 && !WORLD.isInLegacyValley(x, y));
+    const [sx1, sy1] = southRiver[0];
+    const [sx2, sy2] = southRiver[5];
+    const [sx3, sy3] = southRiver[10];
+    v3.objects[WORLD.tileKey(sx1, sy1)] = { type: 'sprinkler', hp: 1 };
+    v3.objects[WORLD.tileKey(14, 1)] = { type: 'scarecrow', hp: 1 }; // agora é paredão
+    v3.tilled[WORLD.tileKey(sx2, sy2)] = { watered: true, crop: { id: 'parsnip', stageDays: 2, ready: false } };
+    v3.tilled[WORLD.tileKey(sx3, sy3)] = { watered: false, crop: { id: 'potato', stageDays: 6, ready: true } };
+    v3.storage = new Array(STATE.STORAGE_SIZE).fill(null);
+    const up = STATE.deserializeState(JSON.stringify(v3));
+    assert.ok(up, 'Real v3 save should load');
+    assert.ok(up.objects[WORLD.tileKey(pathX, pathY)] && up.objects[WORLD.tileKey(pathX, pathY)].type === 'wood_fence', 'Fence on an unchanged path tile is kept');
+    assert.ok(up.objects[WORLD.tileKey(bridgeX, bridgeY)] && up.objects[WORLD.tileKey(bridgeX, bridgeY)].type === 'sprinkler', 'Sprinkler on the bridge is kept');
+    const inStorage = (id) => up.storage.reduce((acc, st) => acc + (st && st.id === id ? st.qty : 0), 0);
+    assert.strictEqual(inStorage('sprinkler'), 1, 'Sprinkler under the new river goes back to the chest');
+    assert.strictEqual(inStorage('scarecrow'), 1, 'Scarecrow under the new cliff goes back to the chest');
+    assert.strictEqual(inStorage('parsnip_seed'), 1, 'Growing crop under the river is refunded as a seed');
+    assert.strictEqual(inStorage('potato'), 1, 'Ready crop under the river is refunded as the harvest');
+    assert.ok(Array.isArray(up.migrationNotes) && up.migrationNotes.some((n) => n.includes('baú')), 'Player is told where the items went');
+    for (const k of Object.keys(up.objects)) {
+      const [x, y] = k.split(',').map(Number);
+      const t = up.tiles[y][x];
+      assert.ok(t !== DATA.TILES.WATER && t !== DATA.TILES.CLIFF, `No object on water/cliff after upgrade (${k})`);
+      if (WORLD.isInLegacyValley(x, y)) continue;
+      const near = WORLD.isNearWaterfall(x, y) || [-1, 0, 1].some((dy) => [-1, 0, 1].some((dx) => WORLD.isRiverTile(x + dx, y + dy)));
+      assert.ok(!near || !['tree', 'rock', 'weed'].includes(up.objects[k].type), `Upgraded forest should not crowd the new river at ${k}`);
+    }
+    let regrown = 0;
+    for (let y = 1; y < 11; y++) {
+      for (let x = WORLD.RIVER_X0; x <= WORLD.RIVER_X1; x++) if (up.objects[WORLD.tileKey(x, y)]) regrown++;
+    }
+    assert.ok(regrown > 0, 'Forest grows back on the old straight river');
+  }
+
+  // 14. Casa ampliada com interior: acordar dentro, móveis sólidos, baú, fogão, lareira e guarda-roupa
+  const hState = STATE.createNewGameState();
+  assert.ok(STATE.isInsideHouse(hState.player.x, hState.player.y), 'Player should wake up inside the house');
+  assert.strictEqual(hState.tiles[Math.round(hState.player.y)][Math.round(hState.player.x)], DATA.TILES.HOUSE_FLOOR);
+  assert.strictEqual(STATE.isTileBlockedForMovement(hState, VX + 3, VY + 1), true, 'Bed must be solid');
+  assert.strictEqual(STATE.isTileBlockedForMovement(hState, VX + 7, VY + 7), false, 'Door must be walkable');
+  assert.strictEqual(STATE.isTileBlockedForMovement(hState, VX + 2, VY + 4), true, 'House walls must be solid');
+  // Interior conectado à porta (dá para andar da cama até a saída)
+  {
+    const seen = new Set([`${VX + 5},${VY + 2}`]);
+    const queue = [[VX + 5, VY + 2]];
+    while (queue.length) {
+      const [cx, cy] = queue.shift();
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const nx = cx + dx, ny = cy + dy, k = `${nx},${ny}`;
+        if (seen.has(k) || STATE.isTileBlockedForMovement(hState, nx, ny)) continue;
+        if (!STATE.isInsideHouse(nx, ny) && !(nx === VX + 7 && ny === VY + 7)) continue;
+        seen.add(k);
+        queue.push([nx, ny]);
+      }
+    }
+    assert.ok(seen.has(`${VX + 7},${VY + 7}`), 'Door must be reachable from the bed');
+  }
+  // Baú
+  STATE.addItem(hState, 'stone', 7);
+  const stoneSlot = hState.inventory.findIndex((sl) => sl && sl.id === 'stone');
+  assert.strictEqual(STATE.moveToStorage(hState, stoneSlot).ok, true);
+  assert.strictEqual(STATE.getItemCount(hState, 'stone'), 0);
+  const chestIdx = hState.storage.findIndex((sl) => sl && sl.id === 'stone');
+  assert.strictEqual(hState.storage[chestIdx].qty, 7);
+  assert.strictEqual(STATE.moveToStorage(hState, 0).ok, false, 'Tools stay with the player');
+  assert.strictEqual(STATE.moveFromStorage(hState, chestIdx).ok, true);
+  assert.strictEqual(STATE.getItemCount(hState, 'stone'), 7);
+  // Fogão
+  assert.strictEqual(STATE.cookRecipe(hState, 'cook_veggie_soup').ok, false, 'Cooking needs ingredients');
+  STATE.addItem(hState, 'parsnip', 1);
+  STATE.addItem(hState, 'potato', 1);
+  const soup = STATE.cookRecipe(hState, 'cook_veggie_soup');
+  assert.strictEqual(soup.ok, true);
+  assert.strictEqual(STATE.getItemCount(hState, 'veggie_soup'), 1);
+  assert.strictEqual(STATE.getItemCount(hState, 'parsnip'), 0);
+  // Lareira aquece uma vez por dia
+  hState.energy = 50;
+  STATE.toggleFireplace(hState); // apaga
+  const warm = STATE.toggleFireplace(hState); // acende de novo
+  assert.strictEqual(warm.fireOn, true);
+  assert.ok(warm.energyGain > 0 && hState.energy > 50);
+  STATE.toggleFireplace(hState);
+  assert.strictEqual(STATE.toggleFireplace(hState).energyGain, 0, 'Fireplace warms only once a day');
+  // Guarda-roupa
+  assert.strictEqual(STATE.setShirtColor(hState, DATA.SHIRT_COLORS[2]).ok, true);
+  assert.strictEqual(hState.player.shirtColor, DATA.SHIRT_COLORS[2]);
+  // Não dá para construir dentro de casa
+  STATE.addItem(hState, 'wood_fence', 1);
+  hState.selectedSlot = hState.inventory.findIndex((sl) => sl && sl.id === 'wood_fence');
+  assert.strictEqual(STATE.useSelectedItemAt(hState, VX + 6, VY + 5).ok, false);
+  // Save antigo com o jogador onde agora é parede: volta para dentro de casa
+  const stuck = JSON.parse(STATE.serializeState(STATE.createNewGameState()));
+  stuck.worldVersion = 2;
+  stuck.player.x = VX + 2;
+  stuck.player.y = VY + 5;
+  stuck.tilled[WORLD.tileKey(VX + 3, VY + 5)] = { watered: false, crop: null };
+  delete stuck.storage;
+  const unstuck = STATE.deserializeState(JSON.stringify(stuck));
+  assert.strictEqual(STATE.isTileBlockedForMovement(unstuck, Math.round(unstuck.player.x), Math.round(unstuck.player.y)), false);
+  assert.ok(!unstuck.tilled[WORLD.tileKey(VX + 3, VY + 5)], 'Tilled soil under the new house is removed');
+  assert.strictEqual(unstuck.storage.length, STATE.STORAGE_SIZE);
 
   console.log('Todos os testes de simulação de Vale Dourado passaram com sucesso!');
 }

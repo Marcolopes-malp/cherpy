@@ -46,5 +46,7 @@ const server = http.createServer((req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`🌾 Vale Dourado 3D rodando em http://${HOST}:${PORT}`);
+  // Sempre o mesmo endereço: o save fica guardado por endereço (localhost e 127.0.0.1 são "sites" diferentes)
+  const shownHost = HOST === '127.0.0.1' ? 'localhost' : HOST;
+  console.log(`🌾 Vale Dourado 3D rodando em http://${shownHost}:${PORT}`);
 });

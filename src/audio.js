@@ -89,6 +89,11 @@
       this.tone(460, 0.09, 'sine', 0.07, 620, 0.06);
     }
 
+    playSplash() {
+      this.tone(320, 0.12, 'sine', 0.07, 120);
+      this.tone(560, 0.08, 'triangle', 0.035, 240, 0.03);
+    }
+
     playFishCast() {
       this.tone(280, 0.14, 'sine', 0.08, 620);
       this.tone(190, 0.09, 'sine', 0.07, 130, 0.12);

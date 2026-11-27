@@ -5,7 +5,279 @@
     ? require('./data')
     : root.ValeDourado.DATA;
 
-  const { MAP_WIDTH, MAP_HEIGHT, TILES, SOLID_TILES } = DATA;
+  const {
+    MAP_WIDTH,
+    MAP_HEIGHT,
+    LEGACY_MAP_WIDTH,
+    LEGACY_MAP_HEIGHT,
+    VILLAGE_OFFSET_X: VX,
+    VILLAGE_OFFSET_Y: VY,
+    TILES,
+    SOLID_TILES
+  } = DATA;
+
+  // Casa da fazenda (coordenadas locais do vale original) e seus móveis
+  const HOUSE = { x0: 2, x1: 9, y0: 0, y1: 7, doorX: 7, doorY: 7 };
+  const HOUSE_FURNITURE = [
+    [3, 1, TILES.BED], [4, 1, TILES.BED],
+    [6, 1, TILES.BOOKSHELF], [7, 1, TILES.FIREPLACE], [8, 1, TILES.WARDROBE],
+    [3, 3, TILES.DESK], [8, 3, TILES.STORAGE],
+    [5, 4, TILES.TABLE],
+    [3, 5, TILES.STOVE], [3, 6, TILES.KITCHEN]
+  ];
+
+  function isInsideHouse(x, y) {
+    const lx = Math.round(x) - VX;
+    const ly = Math.round(y) - VY;
+    return lx > HOUSE.x0 && lx < HOUSE.x1 && ly > HOUSE.y0 && ly < HOUSE.y1;
+  }
+
+  // Trecho reto do Rio Cristalino dentro da vila clássica (ponte e píer originais continuam no lugar)
+  const RIVER_X0 = VX + 21;
+  const RIVER_X1 = VX + 23;
+
+  // Regiões do mundo aberto (coordenadas absolutas)
+  const REGIONS = {
+    northForestMaxY: 20,
+    southForestMinY: 51,
+    quarryMinX: 71,
+    meadowMaxX: 25,
+    lake: { cx: 10, cy: 33, rx: 4.6, ry: 3.8 }
+  };
+
+  // -------------------- RIO CRISTALINO: nasce numa cachoeira e serpenteia pelo vale --------------------
+  // Cachoeira no paredão de pedra do norte: a água cai da borda (lipZ) até o poço (baseZ)
+  const WATERFALL = {
+    x0: 19.0, x1: 21.6,          // largura da queda d'água
+    lipZ: 2.9, baseZ: 3.75,      // borda do paredão (frente da 3ª linha de pedra) -> superfície do poço
+    height: 4.4,                 // altura do topo do paredão
+    pool: { cx: 20.3, cy: 5.6, rx: 3.3, ry: 2.4 }
+  };
+  // Profundidade do paredão (linhas de pedra a partir da borda norte) por coluna
+  function cliffDepthAt(x) {
+    if (x >= 16 && x <= 25) return 2;
+    if (x >= 13 && x <= 28) return 1;
+    return -1;
+  }
+  // Centro do leito (pontos de controle de uma curva suave). Norte: do poço até a entrada da vila.
+  const RIVER_NORTH = [
+    [20.5, 6.6], [22.6, 9.9], [27.2, 12.3], [32.6, 11.0], [37.6, 8.3],
+    [42.6, 9.2], [46.7, 13.2], [49.1, 17.6], [49.5, 22.0]
+  ];
+  // Sul: da saída da vila até a borda sul do vale (um grande "S" pelo Bosque Sul)
+  const RIVER_SOUTH = [
+    [49.5, 50.0], [49.1, 53.0], [45.6, 56.1], [40.6, 58.9], [39.8, 62.7],
+    [43.9, 66.1], [50.1, 68.1], [55.1, 70.2], [56.6, 72.8]
+  ];
+
+  function catmullRom(p0, p1, p2, p3, t) {
+    const t2 = t * t;
+    const t3 = t2 * t;
+    const f = (a, b, c, d) => 0.5 * ((2 * b) + (-a + c) * t + (2 * a - 5 * b + 4 * c - d) * t2 + (-a + 3 * b - 3 * c + d) * t3);
+    return [f(p0[0], p1[0], p2[0], p3[0]), f(p0[1], p1[1], p2[1], p3[1])];
+  }
+
+  function sampleSpline(points, perSeg = 14) {
+    const out = [];
+    for (let i = 0; i < points.length - 1; i++) {
+      const p0 = points[Math.max(0, i - 1)];
+      const p1 = points[i];
+      const p2 = points[i + 1];
+      const p3 = points[Math.min(points.length - 1, i + 2)];
+      for (let k = 0; k < perSeg; k++) out.push(catmullRom(p0, p1, p2, p3, k / perSeg));
+    }
+    out.push(points[points.length - 1]);
+    return out;
+  }
+
+  // Rasteriza o rio inteiro (tiles de água + direção da correnteza), uma vez só
+  let riverCache = null;
+  const riverHalfWidth = (sAlong, phase) => 1.38 + 0.28 * Math.sin(sAlong * 0.37 + phase) + 0.12 * Math.sin(sAlong * 1.13 + phase * 2.0);
+  function getRiver() {
+    if (riverCache) return riverCache;
+    const water = new Set();
+    const flow = new Map();
+    const curves = [];
+    const addCurve = (points, phase) => {
+      const pts = sampleSpline(points);
+      const segs = [];
+      let sAcc = 0;
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      for (let i = 0; i < pts.length - 1; i++) {
+        const a = pts[i];
+        const b = pts[i + 1];
+        const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+        if (len < 1e-6) continue;
+        segs.push({ a, b, len, s0: sAcc });
+        sAcc += len;
+        minX = Math.min(minX, a[0], b[0]); maxX = Math.max(maxX, a[0], b[0]);
+        minY = Math.min(minY, a[1], b[1]); maxY = Math.max(maxY, a[1], b[1]);
+      }
+      curves.push({ segs, phase, minX: minX - 3, maxX: maxX + 3, minY: minY - 3, maxY: maxY + 3 });
+      for (let y = Math.floor(minY - 3); y <= Math.ceil(maxY + 3); y++) {
+        for (let x = Math.floor(minX - 3); x <= Math.ceil(maxX + 3); x++) {
+          if (!inBounds(x, y) || isInLegacyValley(x, y)) continue; // dentro da vila vale o trecho reto clássico
+          const cx = x + 0.5;
+          const cz = y + 0.5;
+          let best = Infinity;
+          let bestSeg = null;
+          let bestT = 0;
+          for (const sg of segs) {
+            const dx = sg.b[0] - sg.a[0];
+            const dz = sg.b[1] - sg.a[1];
+            let t = ((cx - sg.a[0]) * dx + (cz - sg.a[1]) * dz) / (sg.len * sg.len);
+            t = Math.max(0, Math.min(1, t));
+            const d = Math.hypot(cx - (sg.a[0] + dx * t), cz - (sg.a[1] + dz * t));
+            if (d < best) { best = d; bestSeg = sg; bestT = t; }
+          }
+          if (!bestSeg) continue;
+          // Largura do leito varia suavemente ao longo do curso (margens orgânicas)
+          const sAlong = bestSeg.s0 + bestSeg.len * bestT;
+          const halfW = riverHalfWidth(sAlong, phase);
+          if (best <= halfW) {
+            const k = tileKey(x, y);
+            water.add(k);
+            flow.set(k, [((bestSeg.b[0] - bestSeg.a[0]) / bestSeg.len) * 0.55, ((bestSeg.b[1] - bestSeg.a[1]) / bestSeg.len) * 0.55]);
+          }
+        }
+      }
+    };
+    addCurve(RIVER_NORTH, 1.3);
+    addCurve(RIVER_SOUTH, 4.1);
+    // Trecho reto da vila (layout clássico)
+    for (let y = VY; y < VY + LEGACY_MAP_HEIGHT; y++) {
+      for (let x = RIVER_X0; x <= RIVER_X1; x++) {
+        water.add(tileKey(x, y));
+        flow.set(tileKey(x, y), [0, 0.55]);
+      }
+    }
+    // Poço da cachoeira: a água se espalha a partir do ponto onde a queda bate
+    const pool = WATERFALL.pool;
+    const hitX = (WATERFALL.x0 + WATERFALL.x1) / 2;
+    for (let y = 0; y < MAP_HEIGHT; y++) {
+      for (let x = 0; x < MAP_WIDTH; x++) {
+        if (!isInEllipse(x, y, pool)) continue;
+        const k = tileKey(x, y);
+        water.add(k);
+        if (!flow.has(k)) {
+          const dx = x + 0.5 - hitX;
+          const dz = y + 0.5 - WATERFALL.baseZ;
+          const l = Math.hypot(dx, dz) || 1;
+          flow.set(k, [(dx / l) * 0.22, (dz / l) * 0.22]);
+        }
+      }
+    }
+    // Máscara dos tiles perto de água "analítica" (rio, poço, lago): só ali vale calcular a distância contínua
+    const nearMask = new Uint8Array(MAP_WIDTH * MAP_HEIGHT);
+    const lake = REGIONS.lake;
+    for (let y = 0; y < MAP_HEIGHT; y++) {
+      for (let x = 0; x < MAP_WIDTH; x++) {
+        if (!water.has(tileKey(x, y)) && !isInEllipse(x, y, lake)) continue;
+        for (let dy = -3; dy <= 3; dy++) {
+          for (let dx = -3; dx <= 3; dx++) {
+            const nx = x + dx, ny = y + dy;
+            if (inBounds(nx, ny)) nearMask[ny * MAP_WIDTH + nx] = 1;
+          }
+        }
+      }
+    }
+    riverCache = { water, flow, curves, nearMask };
+    return riverCache;
+  }
+
+  // Distância com sinal até a margem (negativa dentro d'água) do rio, poço e lago — curvas suaves, sem "escadinha" de blocos.
+  // É estática: pré-calculada uma vez numa grade de 1/4 de bloco (só perto dessas águas) e consultada por interpolação.
+  // Retorna null longe dessas águas (aí vale o relevo por bloco, ex.: lagoa da fazenda).
+  const SDF_RES = 4;
+  const SDF_W = MAP_WIDTH * SDF_RES + 1;
+  const SDF_H = MAP_HEIGHT * SDF_RES + 1;
+  const POOL_ELLIPSE = WATERFALL.pool;
+  function ellipseSdf(x, z, e) {
+    const k = Math.hypot((x - e.cx) / e.rx, (z - e.cy) / e.ry);
+    return (k - 1) * Math.min(e.rx, e.ry);
+  }
+  // Distância exata (usada só para montar a grade)
+  function exactWaterSdf(x, z, curves) {
+    let d = Infinity;
+    for (const c of curves) {
+      if (x < c.minX || x > c.maxX || z < c.minY || z > c.maxY) continue;
+      let best = Infinity;
+      let bestS = 0;
+      for (const sg of c.segs) {
+        const dx = sg.b[0] - sg.a[0];
+        const dz = sg.b[1] - sg.a[1];
+        let t = ((x - sg.a[0]) * dx + (z - sg.a[1]) * dz) / (sg.len * sg.len);
+        t = Math.max(0, Math.min(1, t));
+        const dist = Math.hypot(x - (sg.a[0] + dx * t), z - (sg.a[1] + dz * t));
+        if (dist < best) { best = dist; bestS = sg.s0 + sg.len * t; }
+      }
+      d = Math.min(d, best - riverHalfWidth(bestS, c.phase));
+    }
+    // Trecho reto da vila (tiles RIVER_X0..RIVER_X1 = faixa [RIVER_X0, RIVER_X1 + 1])
+    if (z >= VY && z <= VY + LEGACY_MAP_HEIGHT) d = Math.min(d, Math.max(RIVER_X0 - x, x - (RIVER_X1 + 1)));
+    d = Math.min(d, ellipseSdf(x, z, POOL_ELLIPSE));
+    d = Math.min(d, ellipseSdf(x, z, REGIONS.lake));
+    return d;
+  }
+  let sdfGrid = null;
+  function getSdfGrid() {
+    if (sdfGrid) return sdfGrid;
+    const R = getRiver();
+    sdfGrid = new Float32Array(SDF_W * SDF_H).fill(NaN);
+    for (let ty = 0; ty < MAP_HEIGHT; ty++) {
+      for (let tx = 0; tx < MAP_WIDTH; tx++) {
+        if (!R.nearMask[ty * MAP_WIDTH + tx]) continue;
+        for (let j = 0; j <= SDF_RES; j++) {
+          for (let i = 0; i <= SDF_RES; i++) {
+            const gi = tx * SDF_RES + i;
+            const gj = ty * SDF_RES + j;
+            const idx = gj * SDF_W + gi;
+            if (!Number.isNaN(sdfGrid[idx])) continue;
+            sdfGrid[idx] = exactWaterSdf(gi / SDF_RES, gj / SDF_RES, R.curves);
+          }
+        }
+      }
+    }
+    return sdfGrid;
+  }
+  function getWaterSdf(x, z) {
+    const R = getRiver();
+    const tx = Math.floor(x), tz = Math.floor(z);
+    if (tx < 0 || tz < 0 || tx >= MAP_WIDTH || tz >= MAP_HEIGHT || !R.nearMask[tz * MAP_WIDTH + tx]) return null;
+    const g = getSdfGrid();
+    const fx = x * SDF_RES, fz = z * SDF_RES;
+    const i0 = Math.min(SDF_W - 2, Math.max(0, Math.floor(fx)));
+    const j0 = Math.min(SDF_H - 2, Math.max(0, Math.floor(fz)));
+    const u = fx - i0, v = fz - j0;
+    const a = g[j0 * SDF_W + i0], b = g[j0 * SDF_W + i0 + 1];
+    const c = g[(j0 + 1) * SDF_W + i0], d = g[(j0 + 1) * SDF_W + i0 + 1];
+    return (a * (1 - u) + b * u) * (1 - v) + (c * (1 - u) + d * u) * v;
+  }
+
+  function isRiverTile(x, y) {
+    return getRiver().water.has(tileKey(x, y));
+  }
+
+  // Direção/velocidade da correnteza (para a animação da água); null fora do rio
+  function getRiverFlowAt(x, y) {
+    return getRiver().flow.get(tileKey(x, y)) || null;
+  }
+
+  function isNearRiver(x, y, radius) {
+    for (let dy = -radius; dy <= radius; dy++) {
+      for (let dx = -radius; dx <= radius; dx++) {
+        if (isRiverTile(x + dx, y + dy)) return true;
+      }
+    }
+    return false;
+  }
+
+  function isNearWaterfall(x, y) {
+    const p = WATERFALL.pool;
+    const dx = (x + 0.5 - p.cx) / (p.rx + 3.5);
+    const dz = (y + 0.5 - (p.cy - 1.5)) / (p.ry + 3.5);
+    return dx * dx + dz * dz <= 1;
+  }
 
   function makeRng(seed) {
     let s = seed >>> 0;
@@ -23,14 +295,41 @@
     return x >= 0 && y >= 0 && x < MAP_WIDTH && y < MAP_HEIGHT;
   }
 
+  // Coordenadas locais do vale original (42x28) -> absolutas no mundo novo
+  function toLocal(x, y) {
+    return { lx: x - VX, ly: y - VY };
+  }
+
+  function isInLegacyValley(x, y) {
+    const lx = x - VX;
+    const ly = y - VY;
+    return lx >= 0 && ly >= 0 && lx < LEGACY_MAP_WIDTH && ly < LEGACY_MAP_HEIGHT;
+  }
+
+  // Fazenda original + extensão a oeste (prado dos girassóis) para mais espaço de plantio
   function isFarmArea(x, y) {
-    return x >= 2 && x <= 19 && y >= 4 && y <= 24;
+    return x >= 16 && x <= VX + 19 && y >= VY + 2 && y <= VY + 26;
+  }
+
+  function isInEllipse(x, y, e) {
+    const dx = (x + 0.5 - e.cx) / e.rx;
+    const dy = (y + 0.5 - e.cy) / e.ry;
+    return dx * dx + dy * dy <= 1;
   }
 
   function getLocationName(x, y) {
-    if (x <= 19) return 'Fazenda Sol Nascente';
-    if (x <= 24) return 'Rio Cristalino & Ponte';
-    if (y <= 17) return 'Vila do Vale & Armazém';
+    const fx = Math.floor(x);
+    const fy = Math.floor(y);
+    if (isNearWaterfall(fx, fy)) return 'Cachoeira do Vale';
+    if (isNearRiver(fx, fy, 1)) return isInLegacyValley(fx, fy) ? 'Rio Cristalino & Ponte' : 'Rio Cristalino';
+    if (fy <= REGIONS.northForestMaxY) return 'Floresta do Norte';
+    if (fy >= REGIONS.southForestMinY) return 'Bosque Sul';
+    if (fx >= REGIONS.quarryMinX) return 'Pedreira da Montanha';
+    if (fx < 16) {
+      return fy >= 26 && fy <= 40 ? 'Lago Espelhado' : 'Prado dos Girassóis';
+    }
+    if (fx <= VX + 19) return 'Fazenda Sol Nascente';
+    if (fy <= VY + 17) return 'Vila do Vale & Armazém';
     return 'Bosque Sul';
   }
 
@@ -41,11 +340,21 @@
     for (let y = 0; y < MAP_HEIGHT; y++) {
       const row = [];
       for (let x = 0; x < MAP_WIDTH; x++) {
-        // Bordas naturais com cerca/água/grama
-        if (x >= 21 && x <= 23) {
+        if (isRiverTile(x, y)) {
+          // (a sequência aleatória só "pula" as colunas do rio antigo, para o resto do mapa ficar idêntico)
+          if (x < RIVER_X0 || x > RIVER_X1) rng();
           row.push(TILES.WATER);
-        } else if (x >= 3 && x <= 18 && y >= 9 && y <= 23) {
-          row.push(TILES.DIRT);
+        } else if (x >= RIVER_X0 && x <= RIVER_X1) {
+          row.push(TILES.GRASS); // onde corria o rio reto antigo, agora é campo
+        } else if (cliffDepthAt(x) >= y) {
+          rng();
+          row.push(TILES.CLIFF);
+        } else if (x <= REGIONS.meadowMaxX && y > REGIONS.northForestMaxY && y < REGIONS.southForestMinY) {
+          // Prado dos Girassóis: bem mais florido
+          row.push(rng() < 0.32 ? TILES.GRASS_FLOWER : TILES.GRASS);
+        } else if (x >= REGIONS.quarryMinX && y > 12 && y < 60) {
+          // Pedreira: chão de terra batida com tufos de grama
+          row.push(rng() < 0.55 ? TILES.DIRT : TILES.GRASS);
         } else {
           row.push(rng() < 0.14 ? TILES.GRASS_FLOWER : TILES.GRASS);
         }
@@ -53,170 +362,294 @@
       tiles.push(row);
     }
 
-    // Lagoa da fazenda (canto sudoeste da fazenda)
-    for (let y = 18; y <= 20; y++) {
-      for (let x = 4; x <= 7; x++) {
-        tiles[y][x] = TILES.WATER;
-      }
+    const set = (x, y, t) => {
+      if (inBounds(x, y)) tiles[y][x] = t;
+    };
+    // Helper em coordenadas do vale original (mantém o layout clássico intacto)
+    const V = (lx, ly, t) => set(lx + VX, ly + VY, t);
+
+    // ---------------- VALE ORIGINAL (centro do mapa) ----------------
+    for (let ly = 9; ly <= 23; ly++) {
+      for (let lx = 3; lx <= 18; lx++) V(lx, ly, TILES.DIRT);
     }
 
-    // Casa da Fazenda (x: 5..9, y: 4..7)
-    for (let y = 4; y <= 5; y++) {
-      for (let x = 5; x <= 9; x++) {
-        tiles[y][x] = TILES.HOUSE_ROOF;
+    // Lagoa da fazenda
+    for (let ly = 18; ly <= 20; ly++) {
+      for (let lx = 4; lx <= 7; lx++) V(lx, ly, TILES.WATER);
+    }
+
+    // Casa da Fazenda ampliada com interior (x: 2..9, y: 0..7; porta no mesmo lugar)
+    for (let ly = HOUSE.y0; ly <= HOUSE.y1; ly++) {
+      for (let lx = HOUSE.x0; lx <= HOUSE.x1; lx++) {
+        const edge = lx === HOUSE.x0 || lx === HOUSE.x1 || ly === HOUSE.y0 || ly === HOUSE.y1;
+        V(lx, ly, edge ? TILES.HOUSE_WALL : TILES.HOUSE_FLOOR);
       }
     }
-    for (let y = 6; y <= 7; y++) {
-      for (let x = 5; x <= 9; x++) {
-        tiles[y][x] = TILES.HOUSE_WALL;
-      }
-    }
-    tiles[7][7] = TILES.DOOR;
-    tiles[7][10] = TILES.SHIPPING_BIN;
-    tiles[7][12] = TILES.WELL;
-    tiles[7][14] = TILES.LAMP;
+    V(7, 7, TILES.DOOR);
+    for (const [lx, ly, t] of HOUSE_FURNITURE) V(lx, ly, t);
+    V(10, 7, TILES.SHIPPING_BIN);
+    V(12, 7, TILES.WELL);
+    V(14, 7, TILES.LAMP);
 
     // Caminho da fazenda até a ponte
-    for (let y = 8; y <= 12; y++) {
-      tiles[y][7] = TILES.PATH;
-    }
-    for (let x = 7; x <= 20; x++) {
-      tiles[12][x] = TILES.PATH;
-      tiles[13][x] = TILES.PATH;
+    for (let ly = 8; ly <= 12; ly++) V(7, ly, TILES.PATH);
+    for (let lx = 7; lx <= 20; lx++) {
+      V(lx, 12, TILES.PATH);
+      V(lx, 13, TILES.PATH);
     }
 
-    // Ponte de madeira (x: 20..24, y: 12..13)
-    for (let y = 12; y <= 13; y++) {
-      for (let x = 20; x <= 24; x++) {
-        tiles[y][x] = TILES.BRIDGE;
-      }
+    // Ponte de madeira principal
+    for (let ly = 12; ly <= 13; ly++) {
+      for (let lx = 20; lx <= 24; lx++) V(lx, ly, TILES.BRIDGE);
     }
 
-    // Píer de pesca (x: 19..22, y: 17)
-    for (let x = 19; x <= 22; x++) {
-      tiles[17][x] = TILES.PIER;
-    }
-    tiles[16][19] = TILES.PATH;
-    tiles[15][19] = TILES.PATH;
-    tiles[14][19] = TILES.PATH;
+    // Píer de pesca do rio
+    for (let lx = 19; lx <= 22; lx++) V(lx, 17, TILES.PIER);
+    V(19, 16, TILES.PATH);
+    V(19, 15, TILES.PATH);
+    V(19, 14, TILES.PATH);
 
     // Caminho principal da Vila
-    for (let x = 25; x <= 36; x++) {
-      tiles[12][x] = TILES.PATH;
-      tiles[13][x] = TILES.PATH;
+    for (let lx = 25; lx <= 36; lx++) {
+      V(lx, 12, TILES.PATH);
+      V(lx, 13, TILES.PATH);
     }
-    // Praça central (x: 29..34, y: 10..15)
-    for (let y = 10; y <= 15; y++) {
-      for (let x = 29; x <= 34; x++) {
-        tiles[y][x] = TILES.PATH;
-      }
+    // Praça central
+    for (let ly = 10; ly <= 15; ly++) {
+      for (let lx = 29; lx <= 34; lx++) V(lx, ly, TILES.PATH);
     }
 
-    // Armazém do Pedro (x: 28..33, y: 4..7)
-    for (let y = 4; y <= 5; y++) {
-      for (let x = 28; x <= 33; x++) {
-        tiles[y][x] = TILES.SHOP_ROOF;
-      }
+    // Armazém do Pedro
+    for (let ly = 4; ly <= 5; ly++) {
+      for (let lx = 28; lx <= 33; lx++) V(lx, ly, TILES.SHOP_ROOF);
     }
-    for (let y = 6; y <= 7; y++) {
-      for (let x = 28; x <= 33; x++) {
-        tiles[y][x] = TILES.SHOP_WALL;
-      }
+    for (let ly = 6; ly <= 7; ly++) {
+      for (let lx = 28; lx <= 33; lx++) V(lx, ly, TILES.SHOP_WALL);
     }
-    tiles[7][30] = TILES.SHOP_COUNTER;
-    tiles[7][31] = TILES.SHOP_COUNTER;
-    tiles[8][30] = TILES.PATH;
-    tiles[8][31] = TILES.PATH;
-    tiles[9][30] = TILES.PATH;
-    tiles[9][31] = TILES.PATH;
+    V(30, 7, TILES.SHOP_COUNTER);
+    V(31, 7, TILES.SHOP_COUNTER);
+    V(30, 8, TILES.PATH);
+    V(31, 8, TILES.PATH);
+    V(30, 9, TILES.PATH);
+    V(31, 9, TILES.PATH);
 
     // Canteiros de flores e lampiões na vila
-    tiles[10][28] = TILES.FLOWER_BED;
-    tiles[10][35] = TILES.FLOWER_BED;
-    tiles[15][28] = TILES.FLOWER_BED;
-    tiles[15][35] = TILES.FLOWER_BED;
-    tiles[11][28] = TILES.LAMP;
-    tiles[11][35] = TILES.LAMP;
-    tiles[14][28] = TILES.LAMP;
-    tiles[14][35] = TILES.LAMP;
+    V(28, 10, TILES.FLOWER_BED);
+    V(35, 10, TILES.FLOWER_BED);
+    V(28, 15, TILES.FLOWER_BED);
+    V(35, 15, TILES.FLOWER_BED);
+    V(28, 11, TILES.LAMP);
+    V(35, 11, TILES.LAMP);
+    V(28, 14, TILES.LAMP);
+    V(35, 14, TILES.LAMP);
 
     // Caminho para o Bosque Sul
-    for (let y = 16; y <= 22; y++) {
-      tiles[y][31] = TILES.PATH;
-    }
+    for (let ly = 16; ly <= 22; ly++) V(31, ly, TILES.PATH);
 
-    // Cercado das bordas do vale
-    for (let x = 0; x < MAP_WIDTH; x++) {
-      if (x < 21 || x > 23) {
-        tiles[0][x] = TILES.FENCE;
-        tiles[MAP_HEIGHT - 1][x] = TILES.FENCE;
+    // ---------------- REGIÕES NOVAS DO MUNDO ABERTO ----------------
+    // Natureza pura: sem estradas de pedra fora da vila (rio e lagos podem ser atravessados nadando)
+
+    // Lago Espelhado (oeste) com píer
+    for (let y = 0; y < MAP_HEIGHT; y++) {
+      for (let x = 0; x < MAP_WIDTH; x++) {
+        if (isInEllipse(x, y, REGIONS.lake)) {
+          tiles[y][x] = TILES.WATER;
+        }
       }
     }
+    for (let x = 12; x <= 15; x++) set(x, 33, TILES.PIER);
+    set(16, 32, TILES.LAMP);
+
+    // Cerca da borda do mundo (o rio sai pelo sul livremente; no norte o paredão da cachoeira fecha a borda)
+    const fenceIfOpen = (x, y) => {
+      if (tiles[y][x] !== TILES.WATER && tiles[y][x] !== TILES.CLIFF) tiles[y][x] = TILES.FENCE;
+    };
+    for (let x = 0; x < MAP_WIDTH; x++) {
+      fenceIfOpen(x, 0);
+      fenceIfOpen(x, MAP_HEIGHT - 1);
+    }
     for (let y = 0; y < MAP_HEIGHT; y++) {
-      tiles[y][0] = TILES.FENCE;
-      tiles[y][MAP_WIDTH - 1] = TILES.FENCE;
+      fenceIfOpen(0, y);
+      fenceIfOpen(MAP_WIDTH - 1, y);
     }
 
     return tiles;
   }
 
+  function isOpenGround(t) {
+    return t === TILES.GRASS || t === TILES.GRASS_FLOWER || t === TILES.DIRT;
+  }
+
+  function isNearTile(tiles, x, y, radius, pred) {
+    for (let dy = -radius; dy <= radius; dy++) {
+      for (let dx = -radius; dx <= radius; dx++) {
+        const nx = x + dx;
+        const ny = y + dy;
+        if (inBounds(nx, ny) && pred(tiles[ny][nx])) return true;
+      }
+    }
+    return false;
+  }
+
+  // Objetos do vale original (mesma distribuição clássica em coordenadas locais)
+  function legacyObjectAt(tiles, x, y, rng) {
+    const { lx, ly } = toLocal(x, y);
+    if (lx < 2 || ly < 2 || lx >= LEGACY_MAP_WIDTH - 2 || ly >= LEGACY_MAP_HEIGHT - 2) return null;
+    const t = tiles[y][x];
+    if ((lx === 7 && ly === 8) || (lx === 30 && ly === 9) || (lx === 20 && ly === 16) || (lx === 33 && ly === 14)) {
+      return null;
+    }
+    const isLegacyFarm = lx >= 2 && lx <= 19 && ly >= 4 && ly <= 24;
+    if (isLegacyFarm) {
+      const isStarterClear = lx >= 4 && lx <= 12 && ly >= 8 && ly <= 14;
+      if (isStarterClear) return null;
+      if (t === TILES.DIRT) {
+        const roll = rng();
+        if (roll < 0.08) return { type: 'tree', hp: 4 };
+        if (roll < 0.17) return { type: 'rock', hp: 2 };
+        if (roll < 0.30) return { type: 'weed', hp: 1 };
+      } else if (rng() < 0.22) {
+        return { type: 'tree', hp: 4 };
+      }
+    } else if (lx >= 25 && ly >= 17 && ly <= 25) {
+      const roll = rng();
+      if (roll < 0.14 && lx !== 31) return { type: 'tree', hp: 4 };
+      if (roll < 0.19 && lx !== 31) return { type: 'rock', hp: 2 };
+    } else if (lx >= 25 && ly <= 3) {
+      if (rng() < 0.25) return { type: 'tree', hp: 4 };
+    }
+    return null;
+  }
+
+  // Objetos das regiões novas do mundo aberto
+  function wildObjectAt(tiles, x, y, rng) {
+    const t = tiles[y][x];
+    const edgeDist = Math.min(x, y, MAP_WIDTH - 1 - x, MAP_HEIGHT - 1 - y);
+    // Clareira em volta da cachoeira e margens livres ao longo do rio (dá para ver a água)
+    if (isNearWaterfall(x, y) || isNearRiver(x, y, 1)) {
+      rng();
+      return null;
+    }
+    // Nada colado em caminhos, pontes, píeres e lampiões (mantém trilhas abertas)
+    if (isNearTile(tiles, x, y, 1, (n) => n === TILES.PATH || n === TILES.BRIDGE || n === TILES.PIER || n === TILES.LAMP || n === TILES.FLOWER_BED)) {
+      return null;
+    }
+    const roll = rng();
+
+    // Mata densa nas bordas do mundo (fronteira natural)
+    if (edgeDist <= 3) {
+      return roll < 0.62 - edgeDist * 0.1 ? { type: 'tree', hp: 4 } : null;
+    }
+
+    if (x >= REGIONS.quarryMinX && y > 12 && y < 60) {
+      if (roll < 0.20) return { type: 'rock', hp: 3, rich: true };
+      if (roll < 0.27) return { type: 'rock', hp: 2 };
+      if (roll < 0.33) return { type: 'tree', hp: 4 };
+      if (roll < 0.36) return { type: 'weed', hp: 1 };
+      return null;
+    }
+    if (y <= REGIONS.northForestMaxY) {
+      if (roll < 0.27) return { type: 'tree', hp: 4 };
+      if (roll < 0.31) return { type: 'rock', hp: 2 };
+      if (roll < 0.36 && t !== TILES.DIRT) return { type: 'weed', hp: 1 };
+      return null;
+    }
+    if (y >= REGIONS.southForestMinY) {
+      if (roll < 0.22) return { type: 'tree', hp: 4 };
+      if (roll < 0.26) return { type: 'rock', hp: 2 };
+      if (roll < 0.30) return { type: 'weed', hp: 1 };
+      return null;
+    }
+    if (x <= REGIONS.meadowMaxX) {
+      if (isFarmArea(x, y)) {
+        if (roll < 0.05) return { type: 'tree', hp: 4 };
+        if (roll < 0.09) return { type: 'rock', hp: 2 };
+        if (roll < 0.20) return { type: 'weed', hp: 1 };
+        return null;
+      }
+      if (roll < 0.06) return { type: 'tree', hp: 4 };
+      if (roll < 0.10) return { type: 'weed', hp: 1 };
+      return null;
+    }
+    // Faixas intermediárias (entre a vila e a pedreira)
+    if (roll < 0.12) return { type: 'tree', hp: 4 };
+    if (roll < 0.15) return { type: 'rock', hp: 2 };
+    return null;
+  }
+
   function generateInitialObjects(tiles, seed = 98765) {
-    const rng = makeRng(seed);
+    const rngLegacy = makeRng(seed);
+    const rngWild = makeRng(seed ^ 0x5bd1e995);
     const objects = {};
 
-    // Área limpa inicial perto da casa e caminho (x: 4..12, y: 8..14)
-    const isStarterClear = (x, y) => (x >= 4 && x <= 12 && y >= 8 && y <= 14);
-
-    for (let y = 2; y < MAP_HEIGHT - 2; y++) {
-      for (let x = 2; x < MAP_WIDTH - 2; x++) {
+    for (let y = 1; y < MAP_HEIGHT - 1; y++) {
+      for (let x = 1; x < MAP_WIDTH - 1; x++) {
         const t = tiles[y][x];
-        if (SOLID_TILES.has(t) || t === TILES.PATH || t === TILES.BRIDGE || t === TILES.PIER || t === TILES.DOOR || t === TILES.FLOWER_BED) {
-          continue;
-        }
-        // Não bloquear portas / saídas / NPCs
-        if ((x === 7 && y === 8) || (x === 30 && y === 9) || (x === 20 && y === 16) || (x === 33 && y === 14)) {
-          continue;
-        }
-
-        if (isFarmArea(x, y)) {
-          if (isStarterClear(x, y)) continue;
-          if (t === TILES.DIRT) {
-            const roll = rng();
-            if (roll < 0.08) {
-              objects[tileKey(x, y)] = { type: 'tree', hp: 4 };
-            } else if (roll < 0.17) {
-              objects[tileKey(x, y)] = { type: 'rock', hp: 2 };
-            } else if (roll < 0.30) {
-              objects[tileKey(x, y)] = { type: 'weed', hp: 1 };
-            }
-          } else if (t === TILES.GRASS || t === TILES.GRASS_FLOWER) {
-            if (rng() < 0.22) {
-              objects[tileKey(x, y)] = { type: 'tree', hp: 4 };
-            }
-          }
-        } else if (x >= 25 && y >= 17 && y <= 25) {
-          // Bosque sul
-          const roll = rng();
-          if (roll < 0.14 && x !== 31) {
-            objects[tileKey(x, y)] = { type: 'tree', hp: 4 };
-          } else if (roll < 0.19 && x !== 31) {
-            objects[tileKey(x, y)] = { type: 'rock', hp: 2 };
-          }
-        } else if (x >= 25 && y <= 3) {
-          if (rng() < 0.25) {
-            objects[tileKey(x, y)] = { type: 'tree', hp: 4 };
-          }
-        }
+        if (SOLID_TILES.has(t) || !isOpenGround(t)) continue;
+        const obj = isInLegacyValley(x, y)
+          ? legacyObjectAt(tiles, x, y, rngLegacy)
+          : wildObjectAt(tiles, x, y, rngWild);
+        if (obj) objects[tileKey(x, y)] = obj;
       }
     }
 
-    // Plantio inicial simpático: 3 espaços já arados ou limpos perto da casa? Deixar limpo para o jogador arar!
-    // Adicionar 3 frutas iniciais no bosque sul
-    objects[tileKey(29, 20)] = { type: 'forage', itemId: 'wild_berry' };
-    objects[tileKey(34, 21)] = { type: 'forage', itemId: 'golden_flower' };
-    objects[tileKey(27, 23)] = { type: 'forage', itemId: 'mushroom' };
+    // Frutas iniciais no bosque sul e na floresta norte
+    const starters = [
+      [VX + 29, VY + 20, 'wild_berry'],
+      [VX + 34, VY + 21, 'golden_flower'],
+      [VX + 27, VY + 23, 'mushroom'],
+      [VX + 30, 14, 'mushroom'],
+      [VX + 40, 16, 'wild_berry'],
+      [20, 26, 'golden_flower'],
+      [12, 42, 'golden_flower']
+    ];
+    for (const [fx, fy, itemId] of starters) {
+      if (inBounds(fx, fy) && isOpenGround(tiles[fy][fx])) {
+        objects[tileKey(fx, fy)] = { type: 'forage', itemId };
+      }
+    }
 
     return objects;
+  }
+
+  // Pontos de coleta silvestre que renascem a cada amanhecer (determinísticos)
+  let cachedForageSpots = null;
+  function getForageSpots() {
+    if (cachedForageSpots) return cachedForageSpots;
+    const tiles = createBaseMap();
+    const rng = makeRng(424242);
+    const spots = [
+      [VX + 28, VY + 19], [VX + 34, VY + 20], [VX + 26, VY + 22], [VX + 36, VY + 23],
+      [VX + 32, VY + 24], [VX + 29, VY + 24], [VX + 37, VY + 19]
+    ];
+    const zones = [
+      { x0: 4, x1: 92, y0: 4, y1: REGIONS.northForestMaxY, n: 16, pool: ['mushroom', 'wild_berry', 'mushroom'] },
+      { x0: 4, x1: 92, y0: REGIONS.southForestMinY, y1: MAP_HEIGHT - 5, n: 14, pool: ['wild_berry', 'mushroom', 'golden_flower'] },
+      { x0: 4, x1: REGIONS.meadowMaxX, y0: 22, y1: 50, n: 10, pool: ['golden_flower', 'wild_berry'] }
+    ];
+    const pools = {};
+    for (const z of zones) {
+      let tries = 0;
+      let placed = 0;
+      while (placed < z.n && tries < 400) {
+        tries++;
+        const x = z.x0 + Math.floor(rng() * (z.x1 - z.x0 + 1));
+        const y = z.y0 + Math.floor(rng() * (z.y1 - z.y0 + 1));
+        if (!inBounds(x, y)) continue;
+        const t = tiles[y][x];
+        if (t !== TILES.GRASS && t !== TILES.GRASS_FLOWER) continue;
+        if (isFarmArea(x, y)) continue;
+        spots.push([x, y]);
+        pools[tileKey(x, y)] = z.pool;
+        placed++;
+      }
+    }
+    cachedForageSpots = spots.map(([x, y]) => ({
+      x,
+      y,
+      pool: pools[tileKey(x, y)] || ['wild_berry', 'golden_flower', 'mushroom']
+    }));
+    return cachedForageSpots;
   }
 
   function isAdjacentToWater(tiles, x, y) {
@@ -234,15 +667,52 @@
     return false;
   }
 
+  // Cercas estilo Minecraft: conectam com qualquer cerca vizinha (cerca de borda ou cerca colocada)
+  function isFenceAt(tiles, objects, x, y) {
+    if (!inBounds(x, y)) return false;
+    if (tiles[y][x] === TILES.FENCE) return true;
+    const obj = objects && objects[tileKey(x, y)];
+    return !!(obj && obj.type === 'wood_fence');
+  }
+
+  function getFenceConnections(tiles, objects, x, y) {
+    return {
+      n: isFenceAt(tiles, objects, x, y - 1),
+      s: isFenceAt(tiles, objects, x, y + 1),
+      w: isFenceAt(tiles, objects, x - 1, y),
+      e: isFenceAt(tiles, objects, x + 1, y)
+    };
+  }
+
   const exportsObj = {
     makeRng,
     tileKey,
     inBounds,
     isFarmArea,
+    isInLegacyValley,
     getLocationName,
     createBaseMap,
     generateInitialObjects,
-    isAdjacentToWater
+    getForageSpots,
+    isAdjacentToWater,
+    isFenceAt,
+    getFenceConnections,
+    getRiver,
+    getWaterSdf,
+    cliffDepthAt,
+    isRiverTile,
+    isNearRiver,
+    getRiverFlowAt,
+    isNearWaterfall,
+    WATERFALL,
+    RIVER_NORTH,
+    RIVER_SOUTH,
+    isInsideHouse,
+    HOUSE,
+    HOUSE_FURNITURE,
+    REGIONS,
+    RIVER_X0,
+    RIVER_X1
   };
 
   if (typeof module !== 'undefined' && module.exports) {

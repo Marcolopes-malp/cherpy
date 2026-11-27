@@ -3,8 +3,13 @@
 
   const TILE_SIZE = 48;
   const RENDER_SCALE = 1;
-  const MAP_WIDTH = 42;
-  const MAP_HEIGHT = 28;
+  // Mundo aberto ampliado: a vila original (42x28) fica no centro de um vale de 96x72
+  const MAP_WIDTH = 96;
+  const MAP_HEIGHT = 72;
+  const LEGACY_MAP_WIDTH = 42;
+  const LEGACY_MAP_HEIGHT = 28;
+  const VILLAGE_OFFSET_X = 27;
+  const VILLAGE_OFFSET_Y = 22;
   const DAYS_PER_SEASON = 10;
   const INVENTORY_SIZE = 24;
   const HOTBAR_SIZE = 12;
@@ -30,8 +35,27 @@
     WELL: 'well',
     LAMP: 'lamp',
     FENCE: 'fence',
-    FLOWER_BED: 'flower_bed'
+    FLOWER_BED: 'flower_bed',
+    // Interior da casa da fazenda
+    HOUSE_FLOOR: 'house_floor',
+    BED: 'bed',
+    DESK: 'desk',
+    STORAGE: 'storage_chest',
+    STOVE: 'stove',
+    KITCHEN: 'kitchen_counter',
+    FIREPLACE: 'fireplace',
+    BOOKSHELF: 'bookshelf',
+    WARDROBE: 'wardrobe',
+    TABLE: 'table',
+    // Paredão de pedra da cachoeira
+    CLIFF: 'cliff'
   };
+
+  // Móveis da casa (sólidos, interativos com E)
+  const FURNITURE_TILES = new Set([
+    TILES.BED, TILES.DESK, TILES.STORAGE, TILES.STOVE, TILES.KITCHEN,
+    TILES.FIREPLACE, TILES.BOOKSHELF, TILES.WARDROBE, TILES.TABLE
+  ]);
 
   const SOLID_TILES = new Set([
     TILES.WATER,
@@ -43,7 +67,9 @@
     TILES.SHIPPING_BIN,
     TILES.WELL,
     TILES.LAMP,
-    TILES.FENCE
+    TILES.FENCE,
+    TILES.CLIFF,
+    ...FURNITURE_TILES
   ]);
 
   const CROPS = {
@@ -516,6 +542,56 @@
       energyRestore: 65,
       description: 'Sobremesa caseira deliciosa. Restaura 65 de energia.'
     },
+    veggie_soup: {
+      id: 'veggie_soup',
+      name: 'Sopa de Legumes',
+      category: 'consumable',
+      dish: true,
+      color: '#e3a33d',
+      sellPrice: 95,
+      energyRestore: 70,
+      description: 'Caldo quentinho de chirívia e batata. Restaura 70 de energia.'
+    },
+    roasted_fish: {
+      id: 'roasted_fish',
+      name: 'Peixe Assado',
+      category: 'consumable',
+      dish: true,
+      color: '#d98b4a',
+      sellPrice: 80,
+      energyRestore: 60,
+      description: 'Sardinha assada na brasa com ervas. Restaura 60 de energia.'
+    },
+    mushroom_stew: {
+      id: 'mushroom_stew',
+      name: 'Ensopado de Cogumelos',
+      category: 'consumable',
+      dish: true,
+      color: '#9a6a43',
+      sellPrice: 150,
+      energyRestore: 85,
+      description: 'Cogumelos do bosque com batata. Restaura 85 de energia.'
+    },
+    corn_bread: {
+      id: 'corn_bread',
+      name: 'Pão de Milho',
+      category: 'consumable',
+      dish: true,
+      color: '#f0c44e',
+      sellPrice: 90,
+      energyRestore: 50,
+      description: 'Pão fofinho de fubá caseiro. Restaura 50 de energia.'
+    },
+    pumpkin_pie: {
+      id: 'pumpkin_pie',
+      name: 'Torta de Abóbora',
+      category: 'consumable',
+      dish: true,
+      color: '#e2772f',
+      sellPrice: 320,
+      energyRestore: 100,
+      description: 'A sobremesa mais famosa do outono. Restaura 100 de energia.'
+    },
     sprinkler: {
       id: 'sprinkler',
       name: 'Aspersor',
@@ -542,6 +618,31 @@
       description: 'Cerca decorativa para organizar sua fazenda.'
     }
   };
+
+  // Receitas do fogão da casa
+  const COOKING_RECIPES = [
+    { id: 'cook_veggie_soup', outputId: 'veggie_soup', outputQty: 1, ingredients: [{ id: 'parsnip', qty: 1 }, { id: 'potato', qty: 1 }] },
+    { id: 'cook_roasted_fish', outputId: 'roasted_fish', outputQty: 1, ingredients: [{ id: 'sardine', qty: 1 }, { id: 'wood', qty: 1 }] },
+    { id: 'cook_mushroom_stew', outputId: 'mushroom_stew', outputQty: 1, ingredients: [{ id: 'mushroom', qty: 2 }, { id: 'potato', qty: 1 }] },
+    { id: 'cook_corn_bread', outputId: 'corn_bread', outputQty: 1, ingredients: [{ id: 'corn', qty: 2 }] },
+    { id: 'cook_pumpkin_pie', outputId: 'pumpkin_pie', outputQty: 1, ingredients: [{ id: 'pumpkin', qty: 1 }, { id: 'wild_berry', qty: 2 }] },
+    { id: 'cook_berry_pie', outputId: 'berry_pie', outputQty: 1, ingredients: [{ id: 'wild_berry', qty: 3 }] }
+  ];
+
+  // Cores de camisa do guarda-roupa
+  const SHIRT_COLORS = ['#c94c38', '#2d6fa3', '#4f9e2d', '#8d4ea3', '#e0a53a', '#2b9178', '#5b4a3a', '#e5e0d2'];
+
+  // Livros da estante: dicas do vale
+  const BOOK_TIPS = [
+    'Diário do Avô: "Regue as plantas toda manhã. Em dias de chuva, o céu faz isso por você."',
+    'Almanaque do Vale: as pedras da Pedreira da Montanha, a leste, escondem muito cobre.',
+    'Guia do Pescador: quando chove, o Peixe-Gato aparece com muito mais frequência.',
+    'Receitas da Vovó: Sopa de Legumes leva só uma chirívia e uma batata. Simples e restaura bastante energia!',
+    'Botânica de Luna: os cogumelos crescem à sombra das árvores da Floresta do Norte.',
+    'Manual da Fazenda: aspersores regam os 4 vizinhos sozinhos ao amanhecer.',
+    'Anotação na margem: "Dá para atravessar o rio nadando, mas a ponte da vila é mais rápida."',
+    'Lenda do Vale: dizem que a Carpa Dourada só aparece para quem tem paciência no outono.'
+  ];
 
   const CRAFTING_RECIPES = [
     {
@@ -609,8 +710,8 @@
       id: 'pedro',
       name: 'Pedro',
       role: 'Comerciante do Armazém',
-      homeX: 30,
-      homeY: 9,
+      homeX: 57,
+      homeY: 31,
       shirtColor: '#2d6fa3',
       hairColor: '#5c381c',
       skinColor: '#f3c196',
@@ -639,8 +740,8 @@
       id: 'marina',
       name: 'Marina',
       role: 'Pescadora do Rio',
-      homeX: 20,
-      homeY: 16,
+      homeX: 47,
+      homeY: 38,
       shirtColor: '#2b9178',
       hairColor: '#b93f28',
       skinColor: '#f6c8a4',
@@ -668,8 +769,8 @@
       id: 'luna',
       name: 'Luna',
       role: 'Botânica da Praça',
-      homeX: 33,
-      homeY: 14,
+      homeX: 60,
+      homeY: 36,
       shirtColor: '#8d4ea3',
       hairColor: '#f0cc66',
       skinColor: '#f8d0b2',
@@ -717,6 +818,10 @@
     RENDER_SCALE,
     MAP_WIDTH,
     MAP_HEIGHT,
+    LEGACY_MAP_WIDTH,
+    LEGACY_MAP_HEIGHT,
+    VILLAGE_OFFSET_X,
+    VILLAGE_OFFSET_Y,
     DAYS_PER_SEASON,
     INVENTORY_SIZE,
     HOTBAR_SIZE,
@@ -727,6 +832,10 @@
     CROPS,
     ITEMS,
     CRAFTING_RECIPES,
+    COOKING_RECIPES,
+    SHIRT_COLORS,
+    BOOK_TIPS,
+    FURNITURE_TILES,
     SHOP_UPGRADES,
     NPCS,
     getShopSeedIdsForSeason,

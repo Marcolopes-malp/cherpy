@@ -2,6 +2,7 @@
   'use strict';
 
   const { TILE_SIZE, TILES, CROPS, ITEMS } = root.ValeDourado.DATA;
+  const DATA_FURNITURE = root.ValeDourado.DATA.FURNITURE_TILES;
   const S = TILE_SIZE; // 48px nativo por tile
 
   const SEASON_PALETTES = {
@@ -310,7 +311,101 @@
     }
   }
 
+  // Interior da casa visto de cima (Mapa 2D): assoalho de tábuas + móveis
+  function buildHouseInteriorTile(ctx, tile, gx, gy) {
+    const out = '#3b1f09';
+    // Assoalho
+    ctx.fillStyle = '#b98252';
+    ctx.fillRect(0, 0, S, S);
+    for (let row = 0; row < 4; row++) {
+      ctx.fillStyle = row % 2 ? '#a9744a' : '#c08a58';
+      ctx.fillRect(0, row * 12 + 1, S, 10);
+      ctx.fillStyle = 'rgba(59,31,9,0.35)';
+      ctx.fillRect(((row * 17 + gx * 7) % 40) + 4, row * 12 + 1, 2, 10);
+    }
+    if (tile === TILES.HOUSE_FLOOR) return;
+    if (tile === TILES.BED) {
+      fillRoundRect(ctx, 2, 4, S - 4, S - 8, 6, '#8a5428', out, 2);
+      fillRoundRect(ctx, 5, 7, S - 10, S - 14, 5, '#f4efe2', out, 1.4);
+      if ((gx % 2) === 0) fillRoundRect(ctx, 8, 12, 14, 24, 4, '#ffffff', out, 1.2);
+      else fillRoundRect(ctx, 4, 7, S - 12, S - 14, 4, '#bd3d32', out, 1.4);
+      return;
+    }
+    if (tile === TILES.DESK) {
+      fillRoundRect(ctx, 6, 6, S - 12, S - 12, 4, '#8f5a2c', out, 2);
+      fillRoundRect(ctx, 14, 14, 16, 12, 2, '#f6f1e4', out, 1);
+      fillCircle(ctx, 34, 32, 4, '#ffd76a', out, 1);
+      return;
+    }
+    if (tile === TILES.STORAGE) {
+      fillRoundRect(ctx, 6, 9, S - 12, S - 18, 5, '#8b5426', out, 2);
+      ctx.fillStyle = '#c9963f';
+      ctx.fillRect(12, 9, 4, S - 18);
+      ctx.fillRect(S - 16, 9, 4, S - 18);
+      fillRoundRect(ctx, S / 2 - 4, S / 2 - 4, 8, 8, 2, '#f2c94c', out, 1.2);
+      return;
+    }
+    if (tile === TILES.STOVE) {
+      fillRoundRect(ctx, 5, 5, S - 10, S - 10, 5, '#2c2c30', '#111', 2);
+      fillCircle(ctx, 17, 18, 6, '#4a4a50', '#111', 1.5);
+      fillCircle(ctx, 31, 30, 7, '#c27a3a', out, 1.5);
+      return;
+    }
+    if (tile === TILES.KITCHEN) {
+      fillRoundRect(ctx, 5, 5, S - 10, S - 10, 4, '#9a6a3c', out, 2);
+      fillRoundRect(ctx, 10, 10, 16, 12, 2, '#d8b37c', out, 1);
+      fillCircle(ctx, 32, 30, 4, '#e8503a', out, 1);
+      fillCircle(ctx, 25, 34, 4, '#f2c94c', out, 1);
+      return;
+    }
+    if (tile === TILES.FIREPLACE) {
+      fillRoundRect(ctx, 3, 3, S - 6, S - 10, 4, '#8d8a84', '#3f3d3a', 2);
+      fillRoundRect(ctx, 12, 14, S - 24, 18, 4, '#2a1a10', '#111', 1.5);
+      fillCircle(ctx, S / 2, 24, 6, '#ff9a2e');
+      fillCircle(ctx, S / 2, 22, 3, '#ffe27a');
+      return;
+    }
+    if (tile === TILES.BOOKSHELF) {
+      fillRoundRect(ctx, 4, 4, S - 8, 22, 3, '#6b3f1d', out, 2);
+      const cols = ['#9e2e26', '#2f5d94', '#3f7a35', '#c7952f', '#7a3b72'];
+      for (let k = 0; k < 6; k++) {
+        ctx.fillStyle = cols[k % cols.length];
+        ctx.fillRect(7 + k * 6, 7, 5, 16);
+      }
+      return;
+    }
+    if (tile === TILES.WARDROBE) {
+      fillRoundRect(ctx, 4, 4, S - 8, 26, 4, '#7b4a22', out, 2);
+      ctx.fillStyle = out;
+      ctx.fillRect(S / 2 - 1, 6, 2, 22);
+      fillCircle(ctx, S / 2 - 5, 17, 2, '#f2c94c');
+      fillCircle(ctx, S / 2 + 5, 17, 2, '#f2c94c');
+      return;
+    }
+    if (tile === TILES.TABLE) {
+      fillCircle(ctx, S / 2, S / 2, 17, '#9a6233', out, 2);
+      fillCircle(ctx, S / 2 + 5, S / 2 - 3, 5, '#ff8fb1', out, 1);
+      fillEllipse(ctx, S / 2 - 6, S / 2 + 4, 6, 4, '#d9a35b', out, 1);
+    }
+  }
+
   function buildBuildingTile(ctx, tile, gx, gy, season, pal) {
+    if (tile === TILES.CLIFF) {
+      // Paredão de pedra visto de cima: blocos arredondados com musgo
+      ctx.fillStyle = '#6f6c66';
+      ctx.fillRect(0, 0, S, S);
+      const h = ((gx * 73856093) ^ (gy * 19349663)) >>> 0;
+      fillRoundRect(ctx, 2 + (h % 5), 3, 26, 22, 8, '#8a867e', '#4a4741', 1.6);
+      fillRoundRect(ctx, 20, 18 + (h % 4), 26, 26, 9, '#7b7770', '#4a4741', 1.6);
+      fillRoundRect(ctx, 4, 26, 18, 18, 7, '#938f86', '#4a4741', 1.4);
+      fillEllipse(ctx, 14 + (h % 7), 9, 9, 4, season === 'Inverno' ? '#eef4fb' : '#5d9a44');
+      fillEllipse(ctx, 34, 24 + (h % 5), 8, 3.5, season === 'Inverno' ? '#eef4fb' : '#4f8a3a');
+      return;
+    }
+    if (tile === TILES.HOUSE_FLOOR || (DATA_FURNITURE && DATA_FURNITURE.has(tile))) {
+      buildHouseInteriorTile(ctx, tile, gx, gy);
+      return;
+    }
     if (tile === TILES.HOUSE_ROOF) {
       const grad = ctx.createLinearGradient(0, 0, 0, S);
       grad.addColorStop(0, '#c74c3b');
@@ -498,8 +593,77 @@
     return c;
   }
 
+  // Pratos do fogão da casa: tigela, prato com peixe, pão ou torta
+  function drawDishIcon(ctx, def) {
+    const out = '#382010';
+    const col = def.color || '#e3a33d';
+    const id = def.id;
+    if (id === 'veggie_soup' || id === 'mushroom_stew') {
+      fillEllipse(ctx, 32, 40, 22, 12, '#f2e6cf', out, 2.2);
+      fillEllipse(ctx, 32, 34, 20, 8, col, out, 2);
+      if (id === 'mushroom_stew') {
+        fillEllipse(ctx, 25, 33, 5, 3, '#c9a27a', out, 1.2);
+        fillEllipse(ctx, 37, 32, 5, 3, '#c9a27a', out, 1.2);
+      } else {
+        fillCircle(ctx, 26, 33, 3, '#f08a2e', out, 1);
+        fillCircle(ctx, 37, 33, 3, '#7cc24a', out, 1);
+        fillCircle(ctx, 32, 36, 2.5, '#f5e07a', out, 1);
+      }
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255,255,255,0.8)';
+      ctx.lineWidth = 2.4;
+      ctx.lineCap = 'round';
+      for (const sx of [24, 32, 40]) {
+        ctx.beginPath();
+        ctx.moveTo(sx, 24);
+        ctx.quadraticCurveTo(sx - 4, 18, sx, 12);
+        ctx.stroke();
+      }
+      ctx.restore();
+      return;
+    }
+    if (id === 'roasted_fish') {
+      fillEllipse(ctx, 32, 40, 24, 11, '#f2e6cf', out, 2.2);
+      fillEllipse(ctx, 30, 36, 16, 7, col, out, 2);
+      ctx.save();
+      ctx.fillStyle = col;
+      ctx.strokeStyle = out;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(45, 36); ctx.lineTo(54, 29); ctx.lineTo(54, 43); ctx.closePath();
+      ctx.fill(); ctx.stroke();
+      ctx.restore();
+      fillCircle(ctx, 20, 34, 1.8, '#1d1206');
+      fillEllipse(ctx, 36, 45, 5, 2, '#5aa83c', out, 1);
+      return;
+    }
+    if (id === 'corn_bread') {
+      fillRoundRect(ctx, 12, 26, 40, 22, 9, col, out, 2.2);
+      for (const sx of [22, 32, 42]) fillEllipse(ctx, sx, 30, 4, 2, '#fff2b8');
+      return;
+    }
+    // Tortas
+    fillEllipse(ctx, 32, 40, 24, 11, '#c98a4b', out, 2.2);
+    fillEllipse(ctx, 32, 36, 21, 8, col, out, 2);
+    for (let k = 0; k < 4; k++) {
+      ctx.save();
+      ctx.strokeStyle = '#f3d29a';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(14 + k * 10, 31);
+      ctx.lineTo(20 + k * 10, 41);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
   function drawItemIcon(ctx, itemId) {
     const out = '#382010';
+    const dishDef = ITEMS[itemId];
+    if (dishDef && dishDef.dish) {
+      drawDishIcon(ctx, dishDef);
+      return;
+    }
     if (itemId === 'hoe') {
       ctx.save();
       ctx.lineCap = 'round';
@@ -1098,6 +1262,21 @@
   function drawWorldObject(ctx, gx, gy, obj, season, sun = null, animTick = 0) {
     const x = gx * S;
     const y = gy * S;
+
+    // Cerca conectada estilo Minecraft (vista de cima no Mapa 2D)
+    if (obj.type === 'wood_fence' && obj._conns) {
+      const c = obj._conns;
+      const mid = S / 2;
+      drawDirectionalShadow(ctx, x + mid, y + 40, 9, 4, sun);
+      for (const railY of [17, 29]) {
+        if (c.w) fillRoundRect(ctx, x - 1, y + railY, mid + 2, 6, 2, '#9e6231', '#3b1f09', 1.4);
+        if (c.e) fillRoundRect(ctx, x + mid - 1, y + railY, mid + 2, 6, 2, '#9e6231', '#3b1f09', 1.4);
+      }
+      if (c.n) fillRoundRect(ctx, x + mid - 3, y - 2, 6, mid + 2, 2, '#9e6231', '#3b1f09', 1.4);
+      if (c.s) fillRoundRect(ctx, x + mid - 3, y + mid, 6, mid + 2, 2, '#9e6231', '#3b1f09', 1.4);
+      fillRoundRect(ctx, x + mid - 5, y + 8, 10, 34, 3, '#7d4b21', '#3b1f09', 1.8);
+      return;
+    }
 
     if (obj.type === 'tree') {
       drawDirectionalShadow(ctx, x + 24, y + 40, 19, 8, sun);
