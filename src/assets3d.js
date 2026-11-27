@@ -127,6 +127,162 @@
         materials: 'Tecido de linho fosco terracota, palha dourada e madeira rústica',
         style: 'Prop Cozy Fantasy rico em personalidade'
       }
+    },
+    {
+      id: 'quaternius_big_barn',
+      name: 'Celeiro Grande (Quaternius)',
+      category: 'Arquitetura',
+      blocks: {
+        subject: 'Celeiro rural clássico de dois andares (Farm Buildings Pack)',
+        geometry: 'Portas duplas em X, janelas de sótão, telhado de duas águas e molduras brancas',
+        proportions: 'Silhueta imponente e equilibrada para abrigar animais e feno',
+        materials: 'Madeira pintada de vermelho campestre fosco, acabamento creme e telhado escuro',
+        style: 'Low-poly estilizado limpo com sombreamento facetado artesanal'
+      }
+    },
+    {
+      id: 'quaternius_chicken_coop',
+      name: 'Galinheiro Rural (Quaternius)',
+      category: 'Estrutura',
+      blocks: {
+        subject: 'Galinheiro de madeira elevado com rampa (Farm Buildings Pack)',
+        geometry: 'Cabine elevada sobre pilares, rampas de acesso laterais e ninho acoplado',
+        proportions: 'Escala compacta e acolhedora para aves de fazenda',
+        materials: 'Madeira marrom quente, pintura vermelha e telhas escuras foscas',
+        style: 'Low-poly estilizado campestre'
+      }
+    },
+    {
+      id: 'quaternius_tower_windmill',
+      name: 'Moinho de Vento (Quaternius)',
+      category: 'Arquitetura',
+      blocks: {
+        subject: 'Torre de moinho de vento medieval em pedra e madeira (Farm Buildings Pack)',
+        geometry: 'Corpo cônico de alvenaria, varanda circular de madeira e quatro pás amplas',
+        proportions: 'Torre alta de destaque na paisagem da vila',
+        materials: 'Pedra rústica cinza, vigas de carvalho e velas de madeira clara',
+        style: 'Low-poly estilizado medieval campestre'
+      }
+    },
+    {
+      id: 'quaternius_silo_house',
+      name: 'Silo & Paiol (Quaternius)',
+      category: 'Estrutura',
+      blocks: {
+        subject: 'Silo cilíndrico de grãos com paiol lateral (Farm Buildings Pack)',
+        geometry: 'Torre cilíndrica com escada externa, cúpula metálica e anexo de madeira',
+        proportions: 'Verticalidade marcante para armazenar colheitas do vale',
+        materials: 'Madeira vermelha pintada, cúpula cinza fosca e vigas marrons',
+        style: 'Low-poly estilizado rural'
+      }
+    },
+    {
+      id: 'animal_cow',
+      name: 'Vaquinha Malhada (Farm Animals)',
+      category: 'Animal',
+      blocks: {
+        subject: 'Vaca leiteira estilizada malhada preto e branco',
+        geometry: 'Corpo robusto low-poly com chifres curtos, focinho rosado e manchas orgânicas',
+        proportions: 'Silhueta amigável e carismática para pastagens Cozy',
+        materials: 'Pelagem fosca pintada por vértice sem brilho plástico',
+        style: 'Low-poly estilizado campestre'
+      }
+    },
+    {
+      id: 'animal_sheep',
+      name: 'Ovelhinha Fofa (Farm Animals)',
+      category: 'Animal',
+      blocks: {
+        subject: 'Ovelha lanosa estilizada de face escura',
+        geometry: 'Corpo fofo facetado de lã creme com orelhas caídas e cascos escuros',
+        proportions: 'Volume arredondado e acolhedor',
+        materials: 'Lã fosca artesanal com sombreamento suave',
+        style: 'Low-poly estilizado campestre'
+      }
+    },
+    {
+      id: 'animal_pig',
+      name: 'Porquinho Rosado (Farm Animals)',
+      category: 'Animal',
+      blocks: {
+        subject: 'Porco campestre estilizado com focinho achatado',
+        geometry: 'Corpo roliço low-poly, orelhas caídas, rabinho enrolado e cascos escuros',
+        proportions: 'Compacto e simpático em escala rural',
+        materials: 'Pele rosada fosca suave com detalhes em vértice',
+        style: 'Low-poly estilizado campestre'
+      }
+    },
+    {
+      id: 'animal_chicken',
+      name: 'Galinha Caipira (Farm Animals)',
+      category: 'Animal',
+      blocks: {
+        subject: 'Galinha marrom estilizada com crista vermelha',
+        geometry: 'Corpo arredondado com penas na cauda, bico amarelo e crista destacada',
+        proportions: 'Pequena e ágil junto ao galinheiro',
+        materials: 'Plumagem marrom fosca e crista acetinada',
+        style: 'Low-poly estilizado campestre'
+      }
+    },
+    {
+      id: 'animal_duck',
+      name: 'Patinho Branco (Farm Animals)',
+      category: 'Animal',
+      blocks: {
+        subject: 'Pato branco estilizado de bico laranja',
+        geometry: 'Corpo hidrodinâmico com asas fechadas, bico largo e pés palmados',
+        proportions: 'Silhueta graciosa para lagos e margens do rio',
+        materials: 'Plumagem branca creme fosca com bico laranja vivo',
+        style: 'Low-poly estilizado campestre'
+      }
+    },
+    {
+      id: 'kenney_pumpkin',
+      name: 'Abóbora Colhida (Kenney Food Kit)',
+      category: 'Colheita',
+      blocks: {
+        subject: 'Abóbora de outono recém-colhida com cabinho verde',
+        geometry: 'Gomos arredondados facetados, topo afundado e talo curto',
+        proportions: 'Larga e achatada, cabe nas mãos e nos canteiros',
+        materials: 'Casca laranja fosca com sombreamento por gomo assado da paleta',
+        style: 'Low-poly estilizado de cozinha aconchegante'
+      }
+    },
+    {
+      id: 'kenney_berry_pie',
+      name: 'Torta de Amora (Kenney Food Kit)',
+      category: 'Comida',
+      blocks: {
+        subject: 'Torta caseira com treliça de massa dourada',
+        geometry: 'Forma redonda com borda ondulada e grade de massa sobre o recheio',
+        proportions: 'Rasa e larga como uma torta de padaria do vale',
+        materials: 'Massa assada dourada e recheio de frutas vermelhas brilhante',
+        style: 'Low-poly estilizado de cozinha aconchegante'
+      }
+    },
+    {
+      id: 'kenney_roasted_fish',
+      name: 'Peixe Assado no Prato (Kenney Food Kit)',
+      category: 'Comida',
+      blocks: {
+        subject: 'Peixe dourado assado servido em prato de cerâmica',
+        geometry: 'Prato raso facetado com peixe inteiro de cauda aberta',
+        proportions: 'Porção generosa de jantar caseiro',
+        materials: 'Pele tostada caramelo e louça branca fosca',
+        style: 'Low-poly estilizado de cozinha aconchegante'
+      }
+    },
+    {
+      id: 'kenney_stew_pot',
+      name: 'Panela de Ensopado (Kenney Food Kit)',
+      category: 'Utensílio',
+      blocks: {
+        subject: 'Panela de ferro com ensopado de legumes borbulhando',
+        geometry: 'Corpo cilíndrico com alças laterais e caldo com pedaços de legumes',
+        proportions: 'Panela de fogão a lenha para a família toda',
+        materials: 'Ferro fundido acetinado e caldo alaranjado brilhante',
+        style: 'Low-poly estilizado de cozinha aconchegante'
+      }
     }
   ];
 

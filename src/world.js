@@ -32,6 +32,222 @@
     return lx > HOUSE.x0 && lx < HOUSE.x1 && ly > HOUSE.y0 && ly < HOUSE.y1;
   }
 
+  // Construções rurais do pacote Farm Buildings (Quaternius) integradas ao vale
+  const FARM_BUILDINGS = [
+    {
+      id: 'big_barn',
+      model: 'BigBarn',
+      name: 'Celeiro Grande',
+      kind: 'barn',
+      x: 23.0,
+      z: 26.0,
+      scale: 0.70,
+      rotY: 0,
+      footprint: { x0: 20, y0: 23, x1: 25, y1: 28 },
+      wallTop: 2.6,
+      ridge: 5.4,
+      halfDepth: 2.8,
+      interactY: 2.3,
+      desc: 'Espaço amplo para vacas, porcos e ovelhas, além de reserva de feno.'
+    },
+    {
+      id: 'silo_house',
+      model: 'Silo_House',
+      name: 'Silo & Paiol',
+      kind: 'silo',
+      x: 18.0,
+      z: 27.0,
+      scale: 0.58,
+      rotY: 0,
+      footprint: { x0: 16, y0: 26, x1: 19, y1: 27 },
+      wallTop: 5.1,
+      ridge: 5.3,
+      halfDepth: 1.1,
+      interactY: 2.2,
+      desc: 'Armazena grãos, milho e forragem colhidos no vale.'
+    },
+    {
+      id: 'chicken_coop',
+      model: 'ChickenCoop',
+      name: 'Galinheiro',
+      kind: 'coop',
+      x: 40.5,
+      z: 25.5,
+      scale: 0.90,
+      rotY: 0,
+      footprint: { x0: 39, y0: 24, x1: 41, y1: 26 },
+      wallTop: 1.3,
+      ridge: 1.7,
+      halfDepth: 1.0,
+      interactY: 1.5,
+      desc: 'Abrigo aconchegante para galinhas e patos da fazenda.'
+    },
+    {
+      id: 'pasture_well',
+      model: 'Well',
+      name: 'Poço do Pasto',
+      kind: 'well',
+      x: 26.5,
+      z: 32.5,
+      scale: 0.86,
+      rotY: 0,
+      footprint: { x0: 26, y0: 32, x1: 26, y1: 32 },
+      wallTop: 1.3,
+      ridge: 1.9,
+      halfDepth: 0.7,
+      interactY: 1.4,
+      desc: 'Água fresca no pasto para encher seu regador.'
+    },
+    {
+      id: 'open_barn',
+      model: 'OpenBarn',
+      name: 'Galpão Aberto',
+      kind: 'open_barn',
+      x: 22.0,
+      z: 40.0,
+      scale: 0.66,
+      rotY: 0,
+      footprint: { x0: 20, y0: 38, x1: 23, y1: 41 },
+      wallTop: 2.1,
+      ridge: 3.1,
+      halfDepth: 1.9,
+      interactY: 2.0,
+      desc: 'Cobertura ventilada para ferramentas, carroças e descanso do gado.'
+    },
+    {
+      id: 'water_tower',
+      model: 'WaterTower',
+      name: "Caixa d'Água Rural",
+      kind: 'water_tower',
+      x: 27.0,
+      z: 39.0,
+      scale: 0.68,
+      rotY: 0,
+      footprint: { x0: 26, y0: 38, x1: 27, y1: 39 },
+      wallTop: 5.5,
+      ridge: 5.8,
+      halfDepth: 0.9,
+      interactY: 2.0,
+      desc: 'Reservatório elevado que abastece os pastos da fazenda.'
+    },
+    {
+      id: 'farm_windmill',
+      model: 'Windmill',
+      name: 'Catavento da Fazenda',
+      kind: 'windmill',
+      x: 27.0,
+      z: 42.5,
+      scale: 0.62,
+      rotY: 0,
+      spinSpeed: 1.65,
+      footprint: { x0: 26, y0: 42, x1: 27, y1: 42 },
+      wallTop: 6.0,
+      ridge: 6.2,
+      halfDepth: 0.8,
+      interactY: 2.2,
+      desc: 'Catavento movido pela brisa para bombear água da fazenda.'
+    },
+    {
+      id: 'tower_windmill',
+      model: 'TowerWindmill',
+      name: 'Moinho de Vento da Vila',
+      kind: 'windmill',
+      x: 65.0,
+      z: 26.5,
+      scale: 0.64,
+      rotY: 0,
+      spinSpeed: 0.72,
+      footprint: { x0: 63, y0: 25, x1: 66, y1: 27 },
+      wallTop: 5.5,
+      ridge: 5.7,
+      halfDepth: 1.6,
+      interactY: 2.4,
+      desc: 'Moinho de pedra da vila que gira ao vento e mói grãos do vale.'
+    },
+    {
+      id: 'village_silo',
+      model: 'Silo',
+      name: 'Silo da Vila',
+      kind: 'silo',
+      x: 68.0,
+      z: 26.0,
+      scale: 0.56,
+      rotY: 0,
+      footprint: { x0: 67, y0: 25, x1: 68, y1: 26 },
+      wallTop: 5.0,
+      ridge: 5.2,
+      halfDepth: 1.0,
+      interactY: 2.2,
+      desc: 'Silo comunitário ao lado do moinho para estocar farinha e sementes.'
+    },
+    {
+      id: 'small_barn',
+      model: 'SmallBarn',
+      name: 'Estábulo da Vila',
+      kind: 'barn',
+      x: 66.0,
+      z: 38.0,
+      scale: 0.68,
+      rotY: 0,
+      footprint: { x0: 64, y0: 36, x1: 67, y1: 39 },
+      wallTop: 2.1,
+      ridge: 3.4,
+      halfDepth: 2.0,
+      interactY: 2.0,
+      desc: 'Pequeno celeiro de apoio ao armazém e viajantes do vale.'
+    }
+  ];
+
+  const FARM_FENCES = [
+    { id: 'pf_w1', model: 'Fence',  x: 16.5, z: 30.5, scale: 0.508, rotY: Math.PI / 2, footprint: { x0: 16, y0: 29, x1: 16, y1: 31 } },
+    { id: 'pf_w2', model: 'Fence2', x: 16.5, z: 39.5, scale: 0.508, rotY: Math.PI / 2, footprint: { x0: 16, y0: 38, x1: 16, y1: 40 } },
+    { id: 'pf_n1', model: 'Fence',  x: 18.5, z: 22.5, scale: 0.508, rotY: 0, footprint: { x0: 17, y0: 22, x1: 19, y1: 22 } },
+    { id: 'pf_n2', model: 'Fence2', x: 21.5, z: 22.5, scale: 0.508, rotY: 0, footprint: { x0: 20, y0: 22, x1: 22, y1: 22 } },
+    { id: 'pf_n3', model: 'Fence',  x: 24.5, z: 22.5, scale: 0.508, rotY: 0, footprint: { x0: 23, y0: 22, x1: 25, y1: 22 } },
+    { id: 'pf_s1', model: 'Fence',  x: 18.5, z: 42.5, scale: 0.508, rotY: 0, footprint: { x0: 17, y0: 42, x1: 19, y1: 42 } },
+    { id: 'pf_s2', model: 'Fence2', x: 21.5, z: 42.5, scale: 0.508, rotY: 0, footprint: { x0: 20, y0: 42, x1: 22, y1: 42 } },
+    { id: 'pf_c1', model: 'Fence',  x: 40.5, z: 23.5, scale: 0.508, rotY: 0, footprint: { x0: 39, y0: 23, x1: 41, y1: 23 } },
+    { id: 'pf_c2', model: 'Fence2', x: 42.5, z: 25.5, scale: 0.508, rotY: Math.PI / 2, footprint: { x0: 42, y0: 24, x1: 42, y1: 26 } }
+  ];
+
+  let structureTileMap = null;
+  function getStructureTileMap() {
+    if (structureTileMap) return structureTileMap;
+    structureTileMap = new Map();
+    for (const b of FARM_BUILDINGS) {
+      const fp = b.footprint;
+      for (let y = fp.y0; y <= fp.y1; y++) {
+        for (let x = fp.x0; x <= fp.x1; x++) {
+          structureTileMap.set(tileKey(x, y), { kind: 'building', building: b });
+        }
+      }
+    }
+    for (const f of FARM_FENCES) {
+      const fp = f.footprint;
+      for (let y = fp.y0; y <= fp.y1; y++) {
+        for (let x = fp.x0; x <= fp.x1; x++) {
+          const k = tileKey(x, y);
+          if (!structureTileMap.has(k)) structureTileMap.set(k, { kind: 'fence', fence: f });
+        }
+      }
+    }
+    return structureTileMap;
+  }
+
+  function getBuildingAtTile(tx, ty) {
+    const entry = getStructureTileMap().get(tileKey(tx, ty));
+    return entry && entry.kind === 'building' ? entry.building : null;
+  }
+
+  function isStructureTile(tx, ty) {
+    return getStructureTileMap().has(tileKey(tx, ty));
+  }
+
+  function isStructureWellTile(tx, ty) {
+    const b = getBuildingAtTile(tx, ty);
+    return !!(b && b.kind === 'well');
+  }
+
   // Trecho reto do Rio Cristalino dentro da vila clássica (ponte e píer originais continuam no lugar)
   const RIVER_X0 = VX + 21;
   const RIVER_X1 = VX + 23;
@@ -585,7 +801,7 @@
     for (let y = 1; y < MAP_HEIGHT - 1; y++) {
       for (let x = 1; x < MAP_WIDTH - 1; x++) {
         const t = tiles[y][x];
-        if (SOLID_TILES.has(t) || !isOpenGround(t)) continue;
+        if (SOLID_TILES.has(t) || !isOpenGround(t) || isStructureTile(x, y)) continue;
         const obj = isInLegacyValley(x, y)
           ? legacyObjectAt(tiles, x, y, rngLegacy)
           : wildObjectAt(tiles, x, y, rngWild);
@@ -604,7 +820,7 @@
       [12, 42, 'golden_flower']
     ];
     for (const [fx, fy, itemId] of starters) {
-      if (inBounds(fx, fy) && isOpenGround(tiles[fy][fx])) {
+      if (inBounds(fx, fy) && isOpenGround(tiles[fy][fx]) && !isStructureTile(fx, fy)) {
         objects[tileKey(fx, fy)] = { type: 'forage', itemId };
       }
     }
@@ -638,7 +854,7 @@
         if (!inBounds(x, y)) continue;
         const t = tiles[y][x];
         if (t !== TILES.GRASS && t !== TILES.GRASS_FLOWER) continue;
-        if (isFarmArea(x, y)) continue;
+        if (isFarmArea(x, y) || isStructureTile(x, y)) continue;
         spots.push([x, y]);
         pools[tileKey(x, y)] = z.pool;
         placed++;
@@ -660,7 +876,7 @@
       const nx = x + dx;
       const ny = y + dy;
       if (!inBounds(nx, ny)) continue;
-      if (tiles[ny][nx] === TILES.WATER || tiles[ny][nx] === TILES.WELL) {
+      if (tiles[ny][nx] === TILES.WATER || tiles[ny][nx] === TILES.WELL || isStructureWellTile(nx, ny)) {
         return true;
       }
     }
@@ -708,6 +924,11 @@
     RIVER_NORTH,
     RIVER_SOUTH,
     isInsideHouse,
+    FARM_BUILDINGS,
+    FARM_FENCES,
+    getBuildingAtTile,
+    isStructureTile,
+    isStructureWellTile,
     HOUSE,
     HOUSE_FURNITURE,
     REGIONS,

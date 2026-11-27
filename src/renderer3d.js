@@ -1,8 +1,8 @@
 (function (root) {
   'use strict';
 
-  const { DATA, STATE, SPRITES, ASSETS3D, WORLD } = root.ValeDourado;
-  const { MAP_WIDTH, MAP_HEIGHT, TILES, ITEMS, CROPS, NPCS } = DATA;
+  const { DATA, STATE, SPRITES, ASSETS3D, WORLD, FARM_MODELS, ANIMAL_MODELS, FOOD_MODELS } = root.ValeDourado;
+  const { MAP_WIDTH, MAP_HEIGHT, TILES, ITEMS, CROPS, NPCS, ANIMALS } = DATA;
   const VX = DATA.VILLAGE_OFFSET_X || 0;
   const VY = DATA.VILLAGE_OFFSET_Y || 0;
   const MAT = ASSETS3D ? ASSETS3D.PBR_MATERIALS : {
@@ -186,11 +186,18 @@
     uniform vec3 uScale;
     uniform float uRotY;
     uniform float uRotX;
+    uniform float uRotZ;
     uniform float uWindStrength;
     uniform float uTime;
 
     void main() {
-      vec3 p = aPos * uScale;
+      vec3 p = aPos;
+      if (abs(uRotZ) > 0.001) {
+        float cz = cos(uRotZ);
+        float sz = sin(uRotZ);
+        p = vec3(p.x * cz - p.y * sz, p.x * sz + p.y * cz, p.z);
+      }
+      p = p * uScale;
       if (abs(uRotX) > 0.001) {
         float cx = cos(uRotX);
         float sx = sin(uRotX);
@@ -236,6 +243,7 @@
     uniform vec3 uScale;
     uniform float uRotY;
     uniform float uRotX;
+    uniform float uRotZ;
     uniform float uWindStrength;
     uniform float uTime;
     uniform float uIsWater;
@@ -248,8 +256,16 @@
     varying vec4 vLightSpacePos;
 
     void main() {
-      vec3 p = aPos * uScale;
+      vec3 p = aPos;
       vec3 n = aNorm;
+
+      if (abs(uRotZ) > 0.001) {
+        float cz = cos(uRotZ);
+        float sz = sin(uRotZ);
+        p = vec3(p.x * cz - p.y * sz, p.x * sz + p.y * cz, p.z);
+        n = vec3(n.x * cz - n.y * sz, n.x * sz + n.y * cz, n.z);
+      }
+      p = p * uScale;
 
       if (abs(uRotX) > 0.001) {
         float cx = cos(uRotX);
@@ -1051,6 +1067,206 @@
     return mb;
   }
 
+  function getFarmMatProps(modelName, matName) {
+    if (modelName === 'Windmill' && (matName === 'Grey' || matName === 'DarkGrey')) {
+      return MAT.BRUSHED_STEEL;
+    }
+    if (matName === 'Grey' || matName === 'DarkGrey') return MAT.ROUGH_STONE;
+    if (matName === 'RoofBlack') return MAT.TERRACOTTA;
+    if (matName === 'Brown' || matName === 'DarkBrown' || matName === 'LightBrown') return MAT.ROUGH_WOOD;
+    if (matName === 'Black') return MAT.CAST_IRON;
+    return MAT.PLASTER_WALL;
+  }
+
+  function appendFarmModelPart(mb, modelName, partName, ox = 0, oy = 0, oz = 0, scale = 1, rotY = 0, season = 'Primavera') {
+    if (!FARM_MODELS || !FARM_MODELS.models) return false;
+    const model = FARM_MODELS.models[modelName];
+    const part = model && model.parts && model.parts[partName];
+    if (!part) return false;
+
+    const palette = FARM_MODELS.palette || {};
+    const verts = part.v;
+    const c = Math.cos(rotY);
+    const s = Math.sin(rotY);
+    const wUv = [0.01, 0.01];
+    const isWinter = season === 'Inverno';
+    const isMetalRoof = modelName === 'Silo' || modelName === 'Silo_House' || modelName === 'WaterTower';
+
+    for (const [matName, indices] of Object.entries(part.mats)) {
+      const baseCol = palette[matName] || [0.85, 0.85, 0.85];
+      mb.setMat(getFarmMatProps(modelName, matName));
+      const isRoof = matName === 'RoofBlack' || (matName === 'Grey' && isMetalRoof);
+
+      for (let k = 0; k < indices.length; k += 3) {
+        const tx = (vi) => {
+          const lx = verts[vi] * scale;
+          const ly = verts[vi + 1] * scale;
+          const lz = verts[vi + 2] * scale;
+          return [lx * c - lz * s + ox, ly + oy, lx * s + lz * c + oz];
+        };
+        const p0 = tx(indices[k] * 3);
+        const p1 = tx(indices[k + 1] * 3);
+        const p2 = tx(indices[k + 2] * 3);
+
+        const e1x = p1[0] - p0[0], e1y = p1[1] - p0[1], e1z = p1[2] - p0[2];
+        const e2x = p2[0] - p0[0], e2y = p2[1] - p0[1], e2z = p2[2] - p0[2];
+        let nx = e1y * e2z - e1z * e2y;
+        let ny = e1z * e2x - e1x * e2z;
+        let nz = e1x * e2y - e1y * e2x;
+        const nl = Math.hypot(nx, ny, nz) || 1;
+        nx /= nl; ny /= nl; nz /= nl;
+
+        let col = baseCol;
+        if (isWinter && isRoof && ny > 0.35) {
+          col = [
+            baseCol[0] * 0.25 + 0.72,
+            baseCol[1] * 0.25 + 0.74,
+            baseCol[2] * 0.25 + 0.76
+          ];
+        }
+        mb.pushTri(p0, p1, p2, [nx, ny, nz], wUv, wUv, wUv, col);
+      }
+    }
+    return true;
+  }
+
+  function appendAnimalModel(mb, species, scale = 1, ox = 0, oy = 0, oz = 0, rotY = 0) {
+    if (!ANIMAL_MODELS || !ANIMAL_MODELS[species]) return false;
+    const def = ANIMAL_MODELS[species];
+    const verts = def.v;
+    const norms = def.n;
+    const cols = def.c;
+    const tris = def.t;
+    const c = Math.cos(rotY);
+    const s = Math.sin(rotY);
+    const wUv = [0.01, 0.01];
+    mb.setMat(MAT.MATTE_FABRIC);
+    for (let k = 0; k < tris.length; k += 3) {
+      const i0 = tris[k] * 3;
+      const i1 = tris[k + 1] * 3;
+      const i2 = tris[k + 2] * 3;
+      const pt = (i) => {
+        const lx = verts[i] * scale, ly = verts[i + 1] * scale, lz = verts[i + 2] * scale;
+        return [lx * c - lz * s + ox, ly + oy, lx * s + lz * c + oz];
+      };
+      const nm = (i) => [norms[i] * c - norms[i + 2] * s, norms[i + 1], norms[i] * s + norms[i + 2] * c];
+      const cl = (i) => [cols[i], cols[i + 1], cols[i + 2]];
+      mb.pushTriCustomNorms(
+        pt(i0), pt(i1), pt(i2),
+        nm(i0), nm(i1), nm(i2),
+        wUv, wUv, wUv,
+        cl(i0), cl(i1), cl(i2)
+      );
+    }
+    return true;
+  }
+
+  // -------------------- KENNEY FOOD KIT (CC0): colheitas, pratos e utensílios --------------------
+  // Cores por vértice já vêm assadas do colormap (scripts/build_food_models.py).
+  function isLeafGreen(col) {
+    return col[1] > col[0] + 0.15 && col[1] > col[2] + 0.05;
+  }
+
+  // Encaixa um modelo do kit com a base no chão (y=0) e centro em x/z.
+  // opts: fit (maior dimensão final) ou scale, x/y/z, rotY, mat,
+  //       tint (multiplica todas as cores), recolor (pinta só o que não é folha verde, preservando o sombreado)
+  function appendFoodModel(mb, name, opts = {}) {
+    const def = FOOD_MODELS && FOOD_MODELS.models ? FOOD_MODELS.models[name] : null;
+    if (!def) return false;
+    const lo = def.min;
+    const hi = def.max;
+    const maxDim = Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) || 1;
+    const scale = typeof opts.scale === 'number' ? opts.scale : (opts.fit ? opts.fit / maxDim : 1);
+    const cx = (lo[0] + hi[0]) * 0.5;
+    const cz = (lo[2] + hi[2]) * 0.5;
+    const ox = opts.x || 0, oy = opts.y || 0, oz = opts.z || 0;
+    const rotY = opts.rotY || 0;
+    const c = Math.cos(rotY);
+    const s = Math.sin(rotY);
+    const tint = opts.tint || null;
+    const recolor = opts.recolor || null;
+
+    const colCache = new Map();
+    const colorOf = (ci) => {
+      let col = colCache.get(ci);
+      if (col) return col;
+      col = FOOD_MODELS.palette[ci] || [0.8, 0.8, 0.8];
+      if (recolor && !isLeafGreen(col)) {
+        const k = (0.3 * col[0] + 0.59 * col[1] + 0.11 * col[2]) / 0.8;
+        col = [recolor[0] * k, recolor[1] * k, recolor[2] * k];
+      }
+      if (tint) col = [col[0] * tint[0], col[1] * tint[1], col[2] * tint[2]];
+      col = [Math.min(1, col[0]), Math.min(1, col[1]), Math.min(1, col[2])];
+      colCache.set(ci, col);
+      return col;
+    };
+
+    const v = def.v, n = def.n, ci = def.c, t = def.t;
+    const wUv = [0.01, 0.01];
+    const pt = (i) => {
+      const lx = (v[i * 3] - cx) * scale;
+      const ly = (v[i * 3 + 1] - lo[1]) * scale;
+      const lz = (v[i * 3 + 2] - cz) * scale;
+      return [lx * c - lz * s + ox, ly + oy, lx * s + lz * c + oz];
+    };
+    const nm = (i) => [n[i * 3] * c - n[i * 3 + 2] * s, n[i * 3 + 1], n[i * 3] * s + n[i * 3 + 2] * c];
+    mb.setMat(opts.mat || MAT.GLOSSY_FRUIT);
+    for (let k = 0; k < t.length; k += 3) {
+      const a = t[k], b = t[k + 1], d = t[k + 2];
+      mb.pushTriCustomNorms(pt(a), pt(b), pt(d), nm(a), nm(b), nm(d), wUv, wUv, wUv, colorOf(ci[a]), colorOf(ci[b]), colorOf(ci[d]));
+    }
+    return true;
+  }
+
+  // Item do jogo -> modelo(s) do Food Kit (mão em 1ª pessoa e Estúdio 3D).
+  // fit = tamanho de exibição (mundo); na mão em 1ª pessoa tudo é multiplicado por FOOD_HAND_SCALE.
+  const FOOD_HAND_SCALE = 0.55;
+  const FOOD_ITEM_MODELS = {
+    pumpkin: [{ model: 'pumpkin', fit: 0.30 }],
+    corn: [{ model: 'corn', fit: 0.28 }],
+    strawberry: [{ model: 'strawberry', fit: 0.20 }],
+    melon: [{ model: 'watermelon', fit: 0.27 }],
+    parsnip: [{ model: 'radish', fit: 0.32, recolor: hexToRgb(CROPS.parsnip.color) }],
+    winter_root: [{ model: 'beet', fit: 0.30, recolor: hexToRgb(CROPS.winter_root.color) }],
+    cranberry: [{ model: 'cherries', fit: 0.22 }],
+    wild_berry: [{ model: 'grapes', fit: 0.26 }],
+    sardine: [{ model: 'fish', fit: 0.30, tint: [1.0, 1.02, 1.08] }],
+    trout: [{ model: 'fish', fit: 0.32, tint: [1.32, 1.12, 0.98] }],
+    catfish: [{ model: 'fish', fit: 0.34, tint: [1.08, 0.94, 0.66] }],
+    golden_carp: [{ model: 'fish', fit: 0.32, tint: [2.3, 1.75, 0.5] }],
+    coffee: [{ model: 'cup-coffee', fit: 0.20 }],
+    berry_pie: [{ model: 'pie', fit: 0.30, mat: MAT.STRAW_WOVEN }],
+    pumpkin_pie: [{ model: 'mincemeat-pie', fit: 0.30, mat: MAT.STRAW_WOVEN }],
+    veggie_soup: [{ model: 'bowl-soup', fit: 0.28 }],
+    mushroom_stew: [{ model: 'bowl-broth', fit: 0.28 }],
+    corn_bread: [{ model: 'loaf', fit: 0.26, mat: MAT.STRAW_WOVEN, tint: [1.12, 1.08, 0.82] }],
+    roasted_fish: [
+      { model: 'plate', fit: 0.32 },
+      { model: 'fish', fit: 0.24, y: 0.032, rotY: Math.PI / 2, tint: [1.9, 1.2, 0.55] }
+    ]
+  };
+
+  function appendFoodItem(mb, itemId, scaleMul = 1, ox = 0, oy = 0, oz = 0, rotY = 0) {
+    const parts = FOOD_ITEM_MODELS[itemId];
+    if (!parts) return false;
+    let ok = false;
+    const c = Math.cos(rotY), s = Math.sin(rotY);
+    for (const p of parts) {
+      const lx = (p.x || 0) * scaleMul, lz = (p.z || 0) * scaleMul;
+      ok = appendFoodModel(mb, p.model, {
+        fit: p.fit * scaleMul,
+        x: lx * c - lz * s + ox,
+        y: (p.y || 0) * scaleMul + oy,
+        z: lx * s + lz * c + oz,
+        rotY: (p.rotY || 0) + rotY,
+        tint: p.tint,
+        recolor: p.recolor,
+        mat: p.mat
+      }) || ok;
+    }
+    return ok;
+  }
+
   function buildIsolatedAssetBuilder(assetId) {
     const mb = new MeshBuilder();
 
@@ -1175,6 +1391,57 @@
       mb.addSphere(0, 0.98, 0, 0.16, 0.16, 0.16, 6, 10, [0.90, 0.80, 0.56]);
       mb.addCone(0, 1.07, 0, 0.36, 0.34, 0.04, 12, [0.52, 0.34, 0.18]);
       mb.addCone(0, 1.10, 0, 0.21, 0.03, 0.32, 10, [0.52, 0.34, 0.18]);
+      return mb;
+    }
+
+    const STUDIO_FARM_MAP = {
+      quaternius_big_barn: 'BigBarn',
+      quaternius_chicken_coop: 'ChickenCoop',
+      quaternius_tower_windmill: 'TowerWindmill',
+      quaternius_silo_house: 'Silo_House'
+    };
+
+    if (STUDIO_FARM_MAP[assetId] && FARM_MODELS && FARM_MODELS.models[STUDIO_FARM_MAP[assetId]]) {
+      const mName = STUDIO_FARM_MAP[assetId];
+      const mDef = FARM_MODELS.models[mName];
+      const sz = mDef.size || [4, 4, 4];
+      const fitScale = Math.min(2.15 / Math.max(1, sz[0], sz[2]), 2.0 / Math.max(1, sz[1]));
+      appendFarmModelPart(mb, mName, 'body', 0, 0, 0, fitScale, 0, 'Primavera');
+      if (mDef.parts && mDef.parts.blades && mDef.bladePivot) {
+        const pv = mDef.bladePivot;
+        appendFarmModelPart(mb, mName, 'blades', pv[0] * fitScale, pv[1] * fitScale, pv[2] * fitScale, fitScale, 0, 'Primavera');
+      }
+      return mb;
+    }
+
+    if (assetId.startsWith('animal_') && ANIMAL_MODELS) {
+      const sp = assetId.slice('animal_'.length);
+      const aDef = ANIMAL_MODELS[sp];
+      if (aDef) {
+        const sz = aDef.size || [0.6, 0.7, 0.9];
+        const fitScale = Math.min(1.65 / Math.max(0.3, sz[0], sz[2]), 1.35 / Math.max(0.3, sz[1]));
+        appendAnimalModel(mb, sp, fitScale, 0, 0, 0, 0);
+        return mb;
+      }
+    }
+
+    // Kenney Food Kit no Estúdio 3D: pratos e colheitas em escala de vitrine
+    const STUDIO_FOOD_MAP = {
+      kenney_pumpkin: { item: 'pumpkin' },
+      kenney_berry_pie: { item: 'berry_pie' },
+      kenney_roasted_fish: { item: 'roasted_fish' },
+      kenney_stew_pot: { model: 'pot-stew', mat: MAT.CAST_IRON }
+    };
+    const foodStudio = STUDIO_FOOD_MAP[assetId];
+    if (foodStudio && FOOD_MODELS) {
+      const STUDIO_FIT = 1.55;
+      if (foodStudio.item) {
+        const parts = FOOD_ITEM_MODELS[foodStudio.item] || [];
+        const maxFit = Math.max(0.01, ...parts.map((p) => p.fit));
+        appendFoodItem(mb, foodStudio.item, STUDIO_FIT / maxFit);
+      } else {
+        appendFoodModel(mb, foodStudio.model, { fit: STUDIO_FIT, mat: foodStudio.mat });
+      }
       return mb;
     }
 
@@ -1421,6 +1688,7 @@
       uScale: gl.getUniformLocation(prog, 'uScale'),
       uRotY: gl.getUniformLocation(prog, 'uRotY'),
       uRotX: gl.getUniformLocation(prog, 'uRotX'),
+      uRotZ: gl.getUniformLocation(prog, 'uRotZ'),
       uWindStrength: gl.getUniformLocation(prog, 'uWindStrength'),
       uCamPos: gl.getUniformLocation(prog, 'uCamPos'),
       uSunDir: gl.getUniformLocation(prog, 'uSunDir'),
@@ -1488,6 +1756,7 @@
         uScale: gl.getUniformLocation(sProg, 'uScale'),
         uRotY: gl.getUniformLocation(sProg, 'uRotY'),
         uRotX: gl.getUniformLocation(sProg, 'uRotX'),
+        uRotZ: gl.getUniformLocation(sProg, 'uRotZ'),
         uWindStrength: gl.getUniformLocation(sProg, 'uWindStrength'),
         uTime: gl.getUniformLocation(sProg, 'uTime')
       };
@@ -1776,6 +2045,8 @@
     base.setMat(MAT.GLAZED_GLASS);
     base.addCone(2.9, F + 0.65, 3.8, 0.04, 0.035, 0.14, 6, [0.98, 0.95, 0.85]);
     base.addSphere(2.9, F + 0.83, 3.8, 0.025, 0.04, 0.025, 4, 6, [1.0, 0.82, 0.38]);
+    // Xícara de café ao lado do livro (Kenney Food Kit)
+    appendFoodModel(base, 'cup-coffee', { fit: 0.12, x: 3.3, y: F + 0.65, z: 3.76, rotY: -0.6 });
     base.setMat(MAT.ROUGH_WOOD);
     base.addBox(3.75, F + 0.32, 3.5, 0.34, 0.05, 0.34, warmWood);
     for (const [lx, lz] of [[3.62, 3.37], [3.88, 3.37], [3.62, 3.63], [3.88, 3.63]]) base.addBox(lx, F + 0.16, lz, 0.04, 0.32, 0.04, oak);
@@ -1797,8 +2068,14 @@
       base.addCone(sx, F + 0.36, 4.5, 0.17, 0.17, 0.05, 10, warmWood);
       base.addCone(sx, F, 4.5, 0.06, 0.05, 0.36, 6, oak);
     }
-    base.setMat(MAT.GLOSSY_FRUIT);
-    base.addSphere(5.36, F + 0.72, 4.4, 0.12, 0.07, 0.08, 5, 8, [0.86, 0.62, 0.32]);
+    // Pão caseiro num prato (Kenney Food Kit) — esfera de pão como reserva se o kit não carregar
+    if (!appendFoodModel(base, 'plate', { fit: 0.30, x: 5.34, y: F + 0.66, z: 4.4 })) {
+      base.setMat(MAT.GLOSSY_FRUIT);
+      base.addSphere(5.36, F + 0.72, 4.4, 0.12, 0.07, 0.08, 5, 8, [0.86, 0.62, 0.32]);
+    } else {
+      appendFoodModel(base, 'loaf-round', { fit: 0.20, x: 5.34, y: F + 0.69, z: 4.4, rotY: 0.5, mat: MAT.STRAW_WOVEN });
+    }
+    appendFoodModel(base, 'cup-coffee', { fit: 0.11, x: 5.66, y: F + 0.66, z: 4.3, rotY: 2.2 });
     base.setMat(MAT.TERRACOTTA);
     base.addCone(5.64, F + 0.66, 4.62, 0.07, 0.05, 0.16, 7, [0.64, 0.34, 0.22]);
     fol.addCanopyPuff(5.64, F + 0.88, 4.62, 0.12, 0.09, 0.12, [5.64, F + 0.8, 4.62], [0.16, 0.42, 0.18], [0.28, 0.62, 0.24], [0.45, 0.78, 0.28]);
@@ -1813,21 +2090,38 @@
     base.addBox(3.1, F + 0.36, 5.5, 0.78, 0.72, 0.8, [0.18, 0.18, 0.2]);
     base.addBox(3.51, F + 0.3, 5.5, 0.03, 0.34, 0.5, [0.32, 0.3, 0.3]);
     base.addBox(3.1, F + 0.735, 5.5, 0.82, 0.03, 0.84, [0.12, 0.12, 0.13]);
-    base.setMat(MAT.BRUSHED_COPPER);
-    base.addCone(3.18, F + 0.75, 5.62, 0.16, 0.15, 0.18, 10, [0.80, 0.48, 0.24]);
+    // Panela de ensopado e frigideira (Kenney Food Kit) — panela de cobre como reserva
+    if (!appendFoodModel(base, 'pot-stew', { fit: 0.36, x: 3.15, y: F + 0.75, z: 5.62, rotY: Math.PI / 2, mat: MAT.CAST_IRON })) {
+      base.setMat(MAT.BRUSHED_COPPER);
+      base.addCone(3.18, F + 0.75, 5.62, 0.16, 0.15, 0.18, 10, [0.80, 0.48, 0.24]);
+    }
+    appendFoodModel(base, 'frying-pan', { fit: 0.32, x: 3.24, y: F + 0.75, z: 5.3, rotY: Math.PI / 2, mat: MAT.CAST_IRON });
     box(2.88, 2.98, F + 0.75, TOP, 5.24, 5.34, [0.16, 0.16, 0.18], MAT.CAST_IRON);
 
     // Bancada da cozinha com tábua e cesta de legumes (3,6)
     base.setMat(MAT.VARNISHED_WOOD);
     base.addBox(3.1, F + 0.34, 6.68, 0.8, 0.68, 1.22, warmWood);
     base.addBox(3.12, F + 0.7, 6.68, 0.86, 0.05, 1.28, [0.66, 0.47, 0.28]);
-    base.setMat(MAT.ROUGH_WOOD);
-    base.addBox(3.15, F + 0.735, 6.4, 0.38, 0.025, 0.28, [0.78, 0.6, 0.38]);
+    // Tábua de corte, faqueiro e cesta de legumes (Kenney Food Kit) — formas simples como reserva
+    const hasKitchenKit = appendFoodModel(base, 'cutting-board', { fit: 0.40, x: 3.16, y: F + 0.725, z: 6.4, mat: MAT.VARNISHED_WOOD });
+    if (!hasKitchenKit) {
+      base.setMat(MAT.ROUGH_WOOD);
+      base.addBox(3.15, F + 0.735, 6.4, 0.38, 0.025, 0.28, [0.78, 0.6, 0.38]);
+    } else {
+      appendFoodModel(base, 'knife-block', { fit: 0.22, x: 2.86, y: F + 0.725, z: 6.16, rotY: Math.PI / 2, mat: MAT.VARNISHED_WOOD });
+      appendFoodModel(base, 'cheese', { fit: 0.13, x: 3.2, y: F + 0.755, z: 6.46, rotY: 0.7 });
+    }
     base.setMat(MAT.MATTE_FABRIC);
     base.addCone(3.12, F + 0.725, 6.95, 0.17, 0.2, 0.12, 9, [0.66, 0.50, 0.28]);
-    base.setMat(MAT.GLOSSY_FRUIT);
-    for (const [vx, vz, vc] of [[3.06, 6.92, [0.95, 0.35, 0.2]], [3.18, 6.99, [0.95, 0.82, 0.3]], [3.12, 6.86, [0.42, 0.7, 0.26]]]) {
-      base.addSphere(vx, F + 0.88, vz, 0.06, 0.05, 0.06, 4, 6, vc);
+    if (hasKitchenKit) {
+      appendFoodModel(base, 'apple', { fit: 0.10, x: 3.05, y: F + 0.80, z: 6.9 });
+      appendFoodModel(base, 'carrot', { fit: 0.20, x: 3.2, y: F + 0.79, z: 7.0, rotY: 0.8 });
+      appendFoodModel(base, 'cabbage', { fit: 0.12, x: 3.12, y: F + 0.80, z: 6.82, rotY: 1.9 });
+    } else {
+      base.setMat(MAT.GLOSSY_FRUIT);
+      for (const [vx, vz, vc] of [[3.06, 6.92, [0.95, 0.35, 0.2]], [3.18, 6.99, [0.95, 0.82, 0.3]], [3.12, 6.86, [0.42, 0.7, 0.26]]]) {
+        base.addSphere(vx, F + 0.88, vz, 0.06, 0.05, 0.06, 4, 6, vc);
+      }
     }
 
     // Quadro na parede leste e vaso de planta no canto
@@ -1888,10 +2182,20 @@
     mb.setMat(MAT.VARNISHED_WOOD);
     mb.addBox(28.6, 0.22, 8.45, 0.62, 0.38, 0.52, [0.58, 0.36, 0.17]);
     mb.addBox(33.4, 0.22, 8.45, 0.62, 0.38, 0.52, [0.58, 0.36, 0.17]);
-    mb.setMat(MAT.GLOSSY_FRUIT);
-    mb.addSphere(28.5, 0.45, 8.45, 0.11, 0.10, 0.11, 5, 7, [0.90, 0.26, 0.20]);
-    mb.addSphere(28.7, 0.45, 8.45, 0.11, 0.10, 0.11, 5, 7, [0.96, 0.78, 0.20]);
-    mb.addSphere(33.4, 0.46, 8.45, 0.15, 0.13, 0.15, 5, 7, [0.94, 0.48, 0.14]);
+    // Maçãs, abóboras e sacas do Kenney Food Kit nos caixotes (esferas como reserva)
+    if (FOOD_MODELS) {
+      for (const [ax, az, ar] of [[28.45, 8.36, 0.2], [28.68, 8.4, 1.4], [28.56, 8.58, 2.8], [28.78, 8.6, 4.1]]) {
+        appendFoodModel(mb, 'apple', { fit: 0.17, x: ax, y: 0.41, z: az, rotY: ar });
+      }
+      appendFoodModel(mb, 'pumpkin', { fit: 0.36, x: 33.28, y: 0.41, z: 8.42, rotY: 0.5 });
+      appendFoodModel(mb, 'pumpkin', { fit: 0.24, x: 33.58, y: 0.41, z: 8.56, rotY: 2.0 });
+      appendFoodModel(mb, 'bag', { fit: 0.42, x: 28.12, y: 0, z: 8.78, rotY: 0.35, mat: MAT.MATTE_FABRIC });
+    } else {
+      mb.setMat(MAT.GLOSSY_FRUIT);
+      mb.addSphere(28.5, 0.45, 8.45, 0.11, 0.10, 0.11, 5, 7, [0.90, 0.26, 0.20]);
+      mb.addSphere(28.7, 0.45, 8.45, 0.11, 0.10, 0.11, 5, 7, [0.96, 0.78, 0.20]);
+      mb.addSphere(33.4, 0.46, 8.45, 0.15, 0.13, 0.15, 5, 7, [0.94, 0.48, 0.14]);
+    }
     mbFol.addCanopyPuff(33.9, 0.32, 8.3, 0.28, 0.22, 0.28, [33.9, 0.2, 8.3], [0.16, 0.42, 0.18], [0.28, 0.62, 0.24], [0.46, 0.78, 0.28]);
   }
 
@@ -1956,6 +2260,8 @@
     let meadowMesh = null;
     let houseUpperMesh = null;  // metade de cima das paredes + forro da casa
     let houseRoofMesh = null;   // telhado da casa (some na vista em corte)
+    let worldSpinners = [];     // pás giratórias de moinhos e cataventos
+    let bladeMeshCache = {};
     let objectsBatchKey = '';
     let skyDomeMesh = null;
     let starFieldMesh = null;
@@ -2282,6 +2588,37 @@
       meshes.fp_mushroom = protoBuilders.mushroom.build(gl);
       meshes.fp_flower = protoBuilders.golden_flower.build(gl);
       meshes.fp_weed = protoBuilders.weed.build(gl);
+
+      if (ANIMAL_MODELS) {
+        for (const sp of Object.keys(ANIMAL_MODELS)) {
+          const mbAni = new MeshBuilder(MAT.MATTE_FABRIC);
+          appendAnimalModel(mbAni, sp, 1, 0, 0, 0, 0);
+          meshes[`animal_${sp}`] = mbAni.build(gl);
+        }
+      }
+
+      // Kenney Food Kit: itens na mão (1ª pessoa) e colheitas maduras nos canteiros
+      if (FOOD_MODELS) {
+        for (const itemId of Object.keys(FOOD_ITEM_MODELS)) {
+          const mbFood = new MeshBuilder(MAT.GLOSSY_FRUIT);
+          if (appendFoodItem(mbFood, itemId, FOOD_HAND_SCALE)) meshes[`food_${itemId}`] = mbFood.build(gl);
+        }
+
+        const ripeSpecs = {
+          pumpkin: [{ model: 'pumpkin', fit: 0.56, rotY: 0.4 }],
+          melon: [{ model: 'watermelon', fit: 0.40, y: 0.01, rotY: 0.3 }],
+          strawberry: [[-0.14, 0.10, 0.2], [0.15, -0.05, 2.1], [0.0, 0.17, 4.0], [0.03, -0.16, 5.4]].map(([x, z, r]) => ({ model: 'strawberry', fit: 0.24, x, z, y: 0.06, rotY: r })),
+          cranberry: [[-0.12, 0.09, 0.3], [0.13, -0.04, 2.4], [0.0, -0.15, 4.4]].map(([x, z, r]) => ({ model: 'cherries', fit: 0.25, x, z, y: 0.06, rotY: r })),
+          parsnip: [{ model: 'radish', fit: 0.62, y: 0.0, rotY: 0.6, recolor: hexToRgb(CROPS.parsnip.color) }],
+          winter_root: [[-0.11, 0.07, 0.5], [0.12, -0.08, 2.6]].map(([x, z, r]) => ({ model: 'beet', fit: 0.42, x, z, y: -0.01, rotY: r, recolor: hexToRgb(CROPS.winter_root.color) }))
+        };
+        for (const [cropId, parts] of Object.entries(ripeSpecs)) {
+          const mbRipe = new MeshBuilder(MAT.GLOSSY_FRUIT);
+          let ok = false;
+          for (const p of parts) ok = appendFoodModel(mbRipe, p.model, p) || ok;
+          if (ok) meshes[`kripe_${cropId}`] = mbRipe.build(gl);
+        }
+      }
     }
 
     // -------------------- TERRENO CONTÍNUO COM ELEVAÇÕES SUAVES & HORIZONTE --------------------
@@ -2308,7 +2645,8 @@
           if (tt === TILES.HOUSE_WALL || tt === TILES.HOUSE_ROOF || tt === TILES.DOOR ||
               tt === TILES.SHOP_WALL || tt === TILES.SHOP_ROOF || tt === TILES.SHOP_COUNTER ||
               tt === TILES.DIRT || tt === TILES.SHIPPING_BIN || tt === TILES.WELL ||
-              tt === TILES.HOUSE_FLOOR || DATA.FURNITURE_TILES.has(tt) || tt === TILES.CLIFF) {
+              tt === TILES.HOUSE_FLOOR || DATA.FURNITURE_TILES.has(tt) || tt === TILES.CLIFF ||
+              (WORLD.isStructureTile && WORLD.isStructureTile(sx, sz))) {
             sumFlat += w;
           }
           totalW += w;
@@ -2712,7 +3050,8 @@
         const tz = Math.min(MAP_HEIGHT - 1, Math.max(0, Math.floor(wz)));
         const t = tiles[tz][tx];
         return t === TILES.HOUSE_WALL || t === TILES.SHOP_WALL || t === TILES.FENCE ||
-               t === TILES.WELL || t === TILES.SHIPPING_BIN;
+               t === TILES.WELL || t === TILES.SHIPPING_BIN ||
+               (WORLD.isStructureTile && WORLD.isStructureTile(tx, tz));
       };
 
       // Marcador especial de material do terreno contínuo (`metallic: -1.0` ativa splatting orgânico no shader!)
@@ -2775,6 +3114,40 @@
         roofMb.appendBuilder(hp.roof, VX, 0, VY);
         houseUpperMesh = upperMb.build(gl);
         houseRoofMesh = roofMb.build(gl);
+      }
+
+      // 2b. Construções e Cercas Rurais (Pacote Farm Buildings — Quaternius)
+      worldSpinners = [];
+      for (const b of Object.values(bladeMeshCache)) disposeMesh(b);
+      bladeMeshCache = {};
+      if (FARM_MODELS && FARM_MODELS.models) {
+        for (const b of WORLD.FARM_BUILDINGS || []) {
+          const baseY = Math.max(-0.02, getTileWeightsAndHeight(b.x, b.z, tiles).h) - 0.03;
+          const ok = appendFarmModelPart(mbs[chunkIndexOf(b.x, b.z)], b.model, 'body', b.x, baseY, b.z, b.scale, b.rotY || 0, season);
+          const mDef = FARM_MODELS.models[b.model];
+          if (ok && mDef && mDef.parts && mDef.parts.blades && mDef.bladePivot) {
+            if (!bladeMeshCache[b.model]) {
+              const mbBlade = new MeshBuilder(MAT.ROUGH_WOOD);
+              appendFarmModelPart(mbBlade, b.model, 'blades', 0, 0, 0, 1, 0, season);
+              bladeMeshCache[b.model] = mbBlade.build(gl);
+            }
+            const pv = mDef.bladePivot;
+            const c = Math.cos(b.rotY || 0), s = Math.sin(b.rotY || 0);
+            const lx = pv[0] * b.scale, ly = pv[1] * b.scale, lz = pv[2] * b.scale;
+            worldSpinners.push({
+              mesh: bladeMeshCache[b.model],
+              pos: [lx * c - lz * s + b.x, ly + baseY, lx * s + lz * c + b.z],
+              scale: [b.scale, b.scale, b.scale],
+              rotY: b.rotY || 0,
+              speed: b.spinSpeed || 0.9
+            });
+          }
+        }
+
+        for (const f of WORLD.FARM_FENCES || []) {
+          const baseY = Math.max(-0.02, getTileWeightsAndHeight(f.x, f.z, tiles).h) - 0.02;
+          appendFarmModelPart(mbs[chunkIndexOf(f.x, f.z)], f.model, 'body', f.x, baseY, f.z, f.scale, f.rotY || 0, season);
+        }
       }
 
       // Pontos de luz quente: alpendre da casa, lustre de dentro, porta do armazém (a lareira entra só acesa)
@@ -3303,7 +3676,7 @@
     let lastWidth = 1;
     let lastHeight = 1;
 
-    function bindShadowAndDraw(mesh, sLoc, offset, scale = [1, 1, 1], rotY = 0, wind = 0, rotX = 0) {
+    function bindShadowAndDraw(mesh, sLoc, offset, scale = [1, 1, 1], rotY = 0, wind = 0, rotX = 0, rotZ = 0) {
       if (!mesh || mesh.count === 0) return;
       if (vaoExt) {
         if (!mesh.shadowVao) {
@@ -3324,6 +3697,7 @@
       setU3(sLoc.uScale, scale);
       setU1(sLoc.uRotY, rotY);
       setU1(sLoc.uRotX, rotX);
+      setU1(sLoc.uRotZ, rotZ);
       setU1(sLoc.uWindStrength, wind);
       gl.drawArrays(gl.TRIANGLES, 0, mesh.count);
     }
@@ -3343,6 +3717,7 @@
       setU3(loc.uScale, scale);
       setU1(loc.uRotY, rotY);
       setU1(loc.uRotX, opts.rotX || 0.0);
+      setU1(loc.uRotZ, opts.rotZ || 0.0);
       setU1(loc.uWindStrength, opts.wind || 0.0);
       setU3(loc.uTint, tint);
       setU1(loc.uUnlit, opts.unlit ? 1.0 : 0.0);
@@ -3498,7 +3873,17 @@
       { x0: VX + 27.8, x1: VX + 34.2, z0: VY + 3.8, z1: VY + 8.2, wallTop: 1.8, ridge: 3.6, zMid: VY + 6.0, halfDepth: 2.3 },
       // Paredão da cachoeira: 3 linhas de pedra no meio (x 16..25), 2 linhas nas pontas (x 13..15 e 26..28)
       { x0: 15.6, x1: 25.4, z0: -3.0, z1: 3.05, wallTop: 4.7, ridge: 4.7, zMid: 0, halfDepth: 10 },
-      { x0: 12.6, x1: 29.4, z0: -3.0, z1: 2.05, wallTop: 4.7, ridge: 4.7, zMid: 0, halfDepth: 10 }
+      { x0: 12.6, x1: 29.4, z0: -3.0, z1: 2.05, wallTop: 4.7, ridge: 4.7, zMid: 0, halfDepth: 10 },
+      ...(WORLD.FARM_BUILDINGS || []).map((b) => ({
+        x0: b.footprint.x0 - 0.15,
+        x1: b.footprint.x1 + 1.15,
+        z0: b.footprint.y0 - 0.15,
+        z1: b.footprint.y1 + 1.15,
+        wallTop: b.wallTop || 2.5,
+        ridge: b.ridge || 4.0,
+        zMid: b.z,
+        halfDepth: b.halfDepth || 2.0
+      }))
     ];
     function blockerContains(b, p) {
       if (p[0] < b.x0 || p[0] > b.x1 || p[2] < b.z0 || p[2] > b.z1) return false;
@@ -3668,6 +4053,14 @@
         itemTint = [0.58, 0.24, 0.78];
       }
 
+      // Modelo do Kenney Food Kit tem prioridade (já vem com as cores certas)
+      const foodMesh = meshes[`food_${activeDef.id}`];
+      if (foodMesh) {
+        itemMesh = foodMesh;
+        itemScale = [1, 1, 1];
+        itemTint = [1, 1, 1];
+      }
+
       bindAttribAndDraw(
         itemMesh,
         [baseX - 0.03, baseY + 0.01, baseZ - 0.03],
@@ -3681,6 +4074,16 @@
     function drawRipeCropBySpecies(cropId, wx, wy, wz, bob, windAmp) {
       const def = CROPS[cropId];
       if (!def) return;
+      // Colheitas com modelo do Kenney Food Kit: folhagem balançando + fruto/raiz do kit
+      const kMesh = meshes[`kripe_${cropId}`];
+      if (kMesh) {
+        const isRoot = cropId === 'parsnip' || cropId === 'winter_root';
+        if (!isRoot) {
+          bindAttribAndDraw(meshes.crop_3_leaf, [wx, wy + 0.03, wz], [1, 1, 1], 0, [1, 1, 1], { wind: windAmp * 0.7 });
+        }
+        bindAttribAndDraw(kMesh, [wx, wy + 0.02 + bob * (isRoot ? 0.3 : 0.6), wz], [1, 1, 1], 0, [1, 1, 1], { wind: isRoot ? windAmp * 0.5 : 0 });
+        return;
+      }
       if (cropId === 'pumpkin') {
         bindAttribAndDraw(meshes.ripe_pumpkin, [wx, wy + 0.02 + bob, wz]);
       } else if (cropId === 'corn') {
@@ -3769,8 +4172,20 @@
           bindShadowAndDraw(meshes.char_torso, shadowFBO.sLoc, [pos.x + 0.5, nGy, pos.y + 0.5], [1, 1, 1], dirToRotY[pos.dir] || 0);
           bindShadowAndDraw(meshes.char_head, shadowFBO.sLoc, [pos.x + 0.5, nGy, pos.y + 0.5]);
         }
+        for (const ani of Object.values(state.animalStates || {})) {
+          const amesh = meshes[`animal_${ani.species}`];
+          if (!amesh || !isBoxVisible(ani.x, -0.3, ani.y, ani.x + 1, 1.4, ani.y + 1, lightPlanes)) continue;
+          const ax = ani.x + 0.5, az = ani.y + 0.5;
+          const atile = state.tiles[Math.round(ani.y)] && state.tiles[Math.round(ani.y)][Math.round(ani.x)];
+          const agy = atile === TILES.WATER ? -0.20 : Math.max(-0.02, getTileWeightsAndHeight(ax, az, state.tiles).h);
+          const hop = ani.moving ? Math.abs(Math.sin((ani.walkPhase || 0) * 4.5)) * (ani.species === 'chicken' || ani.species === 'duck' ? 0.055 : 0.024) : 0;
+          bindShadowAndDraw(amesh, shadowFBO.sLoc, [ax, agy + hop, az], [1, 1, 1], ani.rotY || 0);
+        }
         bindShadowAndDraw(houseUpperMesh, shadowFBO.sLoc, [0, 0, 0]);
         bindShadowAndDraw(houseRoofMesh, shadowFBO.sLoc, [0, 0, 0]);
+        for (const sp of worldSpinners) {
+          bindShadowAndDraw(sp.mesh, shadowFBO.sLoc, sp.pos, sp.scale, sp.rotY, 0, 0, uTimeVal * sp.speed);
+        }
         bindShadowAndDraw(meshes.char_torso, shadowFBO.sLoc, [state.player.x + 0.5, playerGroundY + playerJumpY, state.player.y + 0.5], [1, 1, 1], -(camCfg.yaw || 0) + Math.PI);
         bindShadowAndDraw(meshes.char_hat, shadowFBO.sLoc, [state.player.x + 0.5, playerGroundY + playerJumpY, state.player.y + 0.5]);
 
@@ -3927,6 +4342,11 @@
         });
       }
       for (const vc of visibleChunks) if (vc.stat) bindAttribAndDraw(vc.stat, [0, 0, 0]);
+      for (const sp of worldSpinners) {
+        if (Math.hypot(sp.pos[0] - eye[0], sp.pos[2] - eye[2]) <= CULL_DIST) {
+          bindAttribAndDraw(sp.mesh, sp.pos, sp.scale, sp.rotY, [1, 1, 1], { rotZ: uTimeVal * sp.speed });
+        }
+      }
       // Casa: em 3ª pessoa com o jogador dentro, telhado e metade de cima das paredes somem (vista em corte)
       const houseCutaway = WORLD.isInsideHouse(state.player.x, state.player.y) && camCfg.mode !== 'first';
       if (!houseCutaway) {
@@ -4008,6 +4428,32 @@
           hasPack: false,
           toolMesh: null
         });
+      }
+
+      // 5a. Animais da Fazenda (FarmAnimals_v1)
+      let aniIdx = 0;
+      for (const ani of Object.values(state.animalStates || {})) {
+        const amesh = meshes[`animal_${ani.species}`];
+        if (!amesh || !isBoxVisible(ani.x, -0.3, ani.y, ani.x + 1, 1.4, ani.y + 1, viewPlanes, eye, CULL_DIST)) {
+          aniIdx++;
+          continue;
+        }
+        const ax = ani.x + 0.5, az = ani.y + 0.5;
+        const tx = Math.max(0, Math.min(MAP_WIDTH - 1, Math.round(ani.x)));
+        const tz = Math.max(0, Math.min(MAP_HEIGHT - 1, Math.round(ani.y)));
+        const inWater = state.tiles[tz][tx] === TILES.WATER;
+        const gy = inWater
+          ? -0.20 + Math.sin(runtime.animTick * 0.08 + aniIdx) * 0.015
+          : Math.max(-0.02, getTileWeightsAndHeight(ax, az, state.tiles).h);
+        const isSmallBird = ani.species === 'chicken' || ani.species === 'duck';
+        const hop = ani.moving && !inWater
+          ? Math.abs(Math.sin((ani.walkPhase || 0) * 4.5)) * (isSmallBird ? 0.055 : 0.024)
+          : 0;
+        const pitchSway = ani.moving
+          ? Math.sin((ani.walkPhase || 0) * 4.5) * 0.05
+          : Math.max(0, Math.sin(runtime.animTick * 0.045 + aniIdx * 1.9)) * (isSmallBird ? 0.16 : 0.07);
+        bindAttribAndDraw(amesh, [ax, gy + hop, az], [1, 1, 1], ani.rotY || 0, [1, 1, 1], { rotX: pitchSway });
+        aniIdx++;
       }
 
       if (camCfg.mode !== 'first') {
@@ -4133,6 +4579,18 @@
         }
       }
 
+      for (const [id, ani] of Object.entries(state.animalStates || {})) {
+        const aDef = (ANIMALS && ANIMALS[ani.species]) || { boxW: 0.7, boxH: 0.7 };
+        const half = (aDef.boxW || 0.7) * 0.5;
+        const ax = ani.x + 0.5, az = ani.y + 0.5;
+        const gy = Math.max(-0.22, getTileWeightsAndHeight(ax, az, state.tiles).h);
+        const t = intersectRayAABB(ray, ax - half, gy, az - half, ax + half, gy + (aDef.boxH || 0.7), az + half, bestT);
+        if (t !== null && t < bestT) {
+          bestT = t;
+          bestHit = { x: Math.round(ani.x), y: Math.round(ani.y), kind: 'animal', animalId: id, tall: true, boxH: aDef.boxH || 0.7, dist: t };
+        }
+      }
+
       const minTx = Math.max(0, Math.floor(ray.ox - maxReach - 1));
       const maxTx = Math.min(MAP_WIDTH - 1, Math.ceil(ray.ox + maxReach + 1));
       const minTy = Math.max(0, Math.floor(ray.oz - maxReach - 1));
@@ -4200,6 +4658,22 @@
             if (t !== null && t < bestT) {
               bestT = t;
               bestHit = { x: tx, y: ty, kind: 'wall', tall: true, boxH: 1, dist: t };
+            }
+          } else if (WORLD.isStructureTile && WORLD.isStructureTile(tx, ty)) {
+            const b = WORLD.getBuildingAtTile(tx, ty);
+            const hHit = b ? (b.interactY || 2.0) : 0.95;
+            const t = intersectRayAABB(ray, tx + 0.04, 0, ty + 0.04, tx + 0.96, hHit, ty + 0.96, bestT);
+            if (t !== null && t < bestT) {
+              bestT = t;
+              bestHit = {
+                x: tx,
+                y: ty,
+                kind: b ? (b.kind === 'well' ? 'well' : 'building') : 'pasture_fence',
+                buildingId: b ? b.id : null,
+                tall: true,
+                boxH: Math.min(1.45, hHit),
+                dist: t
+              };
             }
           }
         }
@@ -4312,6 +4786,7 @@
       gl.uniform3fv(loc.uScale, [1, 1, 1]);
       gl.uniform1f(loc.uRotY, rotY);
       gl.uniform1f(loc.uRotX, 0);
+      gl.uniform1f(loc.uRotZ, 0);
       gl.uniform1f(loc.uWindStrength, 0);
       gl.uniform3fv(loc.uTint, [1, 1, 1]);
       gl.uniform1f(loc.uUnlit, 0);

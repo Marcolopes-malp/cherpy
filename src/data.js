@@ -699,7 +699,7 @@
     {
       id: 'stamina_boost',
       name: 'Fruta Estelar do Vale',
-      description: 'Aumenta permanentemente sua energia máxima em +25 (até 2x).',
+      description: 'Aumenta permanentemente sua energia máxima em +50 (até 2x).',
       costGold: 320,
       costItems: []
     }
@@ -813,6 +813,87 @@
     return valid[Math.floor(r * valid.length) % valid.length].id;
   }
 
+  const ANIMALS = {
+    chicken: {
+      id: 'chicken',
+      speciesName: 'Galinha',
+      soundText: 'Pó-pó!',
+      speed: 0.72,
+      canSwim: false,
+      boxW: 0.55,
+      boxH: 0.55,
+      color2d: '#9c5a32',
+      accent2d: '#e8523f'
+    },
+    duck: {
+      id: 'duck',
+      speciesName: 'Pato',
+      soundText: 'Quack!',
+      speed: 0.68,
+      canSwim: true,
+      boxW: 0.55,
+      boxH: 0.50,
+      color2d: '#f5efe0',
+      accent2d: '#f2a134'
+    },
+    pig: {
+      id: 'pig',
+      speciesName: 'Porquinho',
+      soundText: 'Oinc-oinc!',
+      speed: 0.62,
+      canSwim: false,
+      boxW: 0.75,
+      boxH: 0.68,
+      color2d: '#f5b0b6',
+      accent2d: '#d97a86'
+    },
+    sheep: {
+      id: 'sheep',
+      speciesName: 'Ovelha',
+      soundText: 'Mééé!',
+      speed: 0.56,
+      canSwim: false,
+      boxW: 0.80,
+      boxH: 0.78,
+      color2d: '#f7f5ee',
+      accent2d: '#4b4540'
+    },
+    cow: {
+      id: 'cow',
+      speciesName: 'Vaquinha',
+      soundText: 'Muuu!',
+      speed: 0.50,
+      canSwim: false,
+      boxW: 0.95,
+      boxH: 1.05,
+      color2d: '#f5f2eb',
+      accent2d: '#2c2927'
+    }
+  };
+
+  const FARM_ANIMALS_SPAWNS = [
+    // Galinheiro (leste da casa)
+    { id: 'chicken_1', species: 'chicken', name: 'Pipoca',     x: 38, y: 27, radius: 3.2 },
+    { id: 'chicken_2', species: 'chicken', name: 'Coco',       x: 39, y: 27, radius: 3.2 },
+    { id: 'chicken_3', species: 'chicken', name: 'Pintadinha', x: 40, y: 27, radius: 3.2 },
+    // Lagoa da Fazenda & Lago Espelhado (patos nadadores)
+    { id: 'duck_1',    species: 'duck',    name: 'Quack',      x: 32, y: 41, radius: 2.2 },
+    { id: 'duck_2',    species: 'duck',    name: 'Pluma',      x: 33, y: 40, radius: 2.2 },
+    { id: 'duck_3',    species: 'duck',    name: 'Marreco',    x: 15, y: 34, radius: 3.6 },
+    // Pasto Principal (Celeiro Grande & Poço do Pasto)
+    { id: 'cow_1',     species: 'cow',     name: 'Mimosa',     x: 21, y: 30, radius: 4.0 },
+    { id: 'cow_2',     species: 'cow',     name: 'Estrela',    x: 24, y: 31, radius: 4.0 },
+    { id: 'sheep_1',   species: 'sheep',   name: 'Nuvem',      x: 22, y: 33, radius: 3.8 },
+    { id: 'sheep_2',   species: 'sheep',   name: 'Floco',      x: 25, y: 34, radius: 3.8 },
+    // Galpão Aberto (pasto sul-oeste)
+    { id: 'pig_1',     species: 'pig',     name: 'Torresmo',   x: 18, y: 39, radius: 3.4 },
+    { id: 'pig_2',     species: 'pig',     name: 'Bolinha',    x: 24, y: 40, radius: 3.4 },
+    // Estábulo da Vila (leste da praça)
+    { id: 'cow_3',     species: 'cow',     name: 'Malhada',    x: 64, y: 41, radius: 3.6 },
+    { id: 'sheep_3',   species: 'sheep',   name: 'Algodão',    x: 66, y: 41, radius: 3.6 },
+    { id: 'chicken_4', species: 'chicken', name: 'Canela',     x: 62, y: 38, radius: 3.0 }
+  ];
+
   const exportsObj = {
     TILE_SIZE,
     RENDER_SCALE,
@@ -838,6 +919,8 @@
     FURNITURE_TILES,
     SHOP_UPGRADES,
     NPCS,
+    ANIMALS,
+    FARM_ANIMALS_SPAWNS,
     getShopSeedIdsForSeason,
     getMixedCropForSeason
   };

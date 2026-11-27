@@ -238,6 +238,9 @@ const scripts = [
   'src/audio.js',
   'src/sprites.js',
   'src/assets3d.js',
+  'src/models_farm.js',
+  'src/models_animals.js',
+  'src/models_food.js',
   'src/renderer3d.js',
   'src/game.js'
 ];
@@ -419,6 +422,18 @@ for (let sIdx = 0; sIdx < 4; sIdx++) {
 }
 
 // Validar Metodologia V2Fun: Especificações em 5 Blocos, Mesa Giratória 360° e Exportação Binária .GLB
+const FARM_MODELS = sandbox.ValeDourado.FARM_MODELS;
+assert.ok(FARM_MODELS && Object.keys(FARM_MODELS.models).length === 13, 'Quaternius FARM_MODELS should contain all 13 models');
+const ANIMAL_MODELS = sandbox.ValeDourado.ANIMAL_MODELS;
+assert.ok(ANIMAL_MODELS && Object.keys(ANIMAL_MODELS).length === 5, 'FarmAnimals ANIMAL_MODELS should contain all 5 animals');
+const FOOD_MODELS = sandbox.ValeDourado.FOOD_MODELS;
+assert.ok(FOOD_MODELS && FOOD_MODELS.models && Object.keys(FOOD_MODELS.models).length >= 20, 'Kenney FOOD_MODELS should be loaded');
+for (const [fname, fm] of Object.entries(FOOD_MODELS.models)) {
+  assert.ok(fm.v.length > 0 && fm.v.length % 3 === 0 && fm.n.length === fm.v.length, `Food model ${fname} has invalid vertex arrays`);
+  assert.strictEqual(fm.c.length, fm.v.length / 3, `Food model ${fname} needs one palette color per vertex`);
+  assert.ok(fm.t.length > 0 && fm.t.length % 3 === 0, `Food model ${fname} has invalid triangles`);
+  assert.ok(fm.t.every((i) => i < fm.c.length) && fm.c.every((ci) => ci < FOOD_MODELS.palette.length), `Food model ${fname} has out-of-range indices`);
+}
 const A3D = sandbox.ValeDourado.ASSETS3D;
 assert.ok(A3D && A3D.ASSET_SPECS.length >= 8, 'ASSETS3D V2Fun catalog missing');
 const studio = R3D.createStudioTurntableRenderer(glCanvasMock);

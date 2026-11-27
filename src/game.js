@@ -20,6 +20,7 @@
     FURNITURE_TILES,
     SHOP_UPGRADES,
     NPCS,
+    ANIMALS,
     getShopSeedIdsForSeason
   } = DATA;
 
@@ -1389,6 +1390,57 @@
     return houseFurnitureCache.filter((f) => Math.hypot(f.x - state.player.x, f.y - state.player.y) <= maxDist);
   }
 
+  function openBuildingModal(building) {
+    if (!building) return;
+    AUDIO.playClick();
+    openModal('building', building.name);
+
+    const plantedCount = Object.keys(state.tilled || {}).filter((k) => state.tilled[k] && state.tilled[k].crop).length;
+    let storedCount = 0;
+    for (const s of [...(state.inventory || []), ...(state.storage || [])]) {
+      if (!s) continue;
+      const d = ITEMS[s.id];
+      if (d && (d.category === 'crop' || d.category === 'seed')) storedCount += s.qty;
+    }
+
+    const extraByKind = {
+      barn: `Pastagens cercadas preparadas para receber gado • Cultivos ativos no vale: <b>${plantedCount}</b>`,
+      coop: `Poleiros limpos e rampa pronta para galinhas e patos do vale.`,
+      silo: `Grãos e sementes em estoque (mochila + baú): <b>${storedCount}</b> unidades.`,
+      open_barn: `Área coberta protegida da chuva para ferramentas e feno.`,
+      water_tower: `Reservatório elevado ativo abastecendo os canais do pasto.`,
+      windmill: `Pás girando com a brisa do vale (${STATE.getSeasonName(state)}).`
+    };
+    const statusLine = extraByKind[building.kind] || 'Estrutura rural integrada ao vale.';
+    elModalContent.innerHTML = `
+      <div class="help-card" style="margin-bottom:10px;">
+        <h3>${building.name}</h3>
+        <p style="margin:6px 0 8px 0;">${building.desc || ''}</p>
+        <p style="margin:0;color:#5a3b1e;">${statusLine}</p>
+      </div>
+    `;
+  }
+
+  function getNearbyBuilding(maxDist = 2.1) {
+    if (runtime.targetTile3D && runtime.targetTile3D.buildingId && isWithinReach(runtime.targetTile3D.x, runtime.targetTile3D.y, 4.2)) {
+      const b = (WORLD.FARM_BUILDINGS || []).find((it) => it.id === runtime.targetTile3D.buildingId);
+      if (b) return { building: b, x: runtime.targetTile3D.x + 0.5, y: runtime.targetTile3D.y + 0.5 };
+    }
+    let best = null;
+    let bestDist = maxDist;
+    for (const b of WORLD.FARM_BUILDINGS || []) {
+      const fp = b.footprint;
+      const cx = Math.max(fp.x0, Math.min(fp.x1, state.player.x));
+      const cy = Math.max(fp.y0, Math.min(fp.y1, state.player.y));
+      const d = Math.hypot(state.player.x - cx, state.player.y - cy);
+      if (d <= bestDist) {
+        bestDist = d;
+        best = { building: b, x: b.x, y: fp.y1 + 0.85 };
+      }
+    }
+    return best;
+  }
+
   function openFurniture(tile) {
     AUDIO.playClick();
     if (tile === TILES.BED) openSleepPrompt();
@@ -1887,6 +1939,19 @@
     return null;
   }
 
+  function findAnimalNearTile(tx, ty) {
+    let bestId = null;
+    let bestD = 1.05;
+    for (const [id, ani] of Object.entries(state.animalStates || {})) {
+      const d = Math.hypot(ani.x - tx, ani.y - ty);
+      if (d <= bestD) {
+        bestD = d;
+        bestId = id;
+      }
+    }
+    return bestId;
+  }
+
   function tryInteractAt(tx, ty) {
     if (!inBounds(tx, ty)) return false;
 
@@ -1896,6 +1961,24 @@
       faceTowards(tx, ty);
       openNpcDialogue(npcId);
       return true;
+    }
+
+    // 1b. Bichinho da fazenda próximo (fazer carinho!)
+    const hitAnimalId = (runtime.targetTile3D && runtime.targetTile3D.animalId) || findAnimalNearTile(tx, ty);
+    if (hitAnimalId && state.animalStates && state.animalStates[hitAnimalId]) {
+      const ani = state.animalStates[hitAnimalId];
+      if (isWithinReach(ani.x, ani.y, 4.2)) {
+        faceTowards(ani.x, ani.y);
+        const res = STATE.petAnimal(state, hitAnimalId);
+        if (res.ok) {
+          AUDIO.playAnimalSound(res.species);
+          spawnParticles(ani.x, ani.y, '#ff73a8', 7);
+          const heartTag = res.firstPetToday ? ' 💕 +1' : '';
+          spawnFloatingText(ani.x, ani.y, `${res.name}: ${res.soundText}${heartTag}`, '#ffb3d1');
+          if (res.energyGain > 0) renderHud();
+          return true;
+        }
+      }
     }
 
     const tile = state.tiles[ty][tx];
@@ -1929,6 +2012,29 @@
         }
       }
       openShippingModal();
+      return true;
+    }
+
+    // 4b. Construções rurais (Celeiro, Galinheiro, Silo, Moinho, Poço do Pasto...)
+    const building = WORLD.getBuildingAtTile ? WORLD.getBuildingAtTile(tx, ty) : null;
+    if (building && isWithinReach(tx, ty, 4.2)) {
+      faceTowards(tx, ty);
+      if (building.kind === 'well') {
+        const can = state.inventory.find((s) => s && s.id === 'watering_can');
+        if (can) {
+          const maxW = state.toolsLevel.watering_can >= 2 ? 40 : 20;
+          can.maxWater = maxW;
+          can.water = maxW;
+          AUDIO.playWater();
+          spawnParticles(tx, ty, '#7cd8ff', 8);
+          spawnFloatingText(tx, ty, 'Regador cheio!', '#8ae0ff');
+          renderHotbar();
+        } else {
+          showToast('💧 Água fresca no Poço do Pasto!');
+        }
+        return true;
+      }
+      openBuildingModal(building);
       return true;
     }
 
@@ -2265,6 +2371,55 @@
     }
   }
 
+  function updateAnimals(dt) {
+    for (const ani of Object.values(state.animalStates || {})) {
+      const def = (ANIMALS && ANIMALS[ani.species]) || { speed: 0.6, canSwim: false };
+      ani.pauseTimer = (ani.pauseTimer || 0) - dt;
+      if (ani.pauseTimer <= 0) {
+        if (ani.moving) {
+          ani.moving = false;
+          ani.pauseTimer = 1.6 + Math.random() * 2.8;
+        } else {
+          ani.moving = true;
+          ani.pauseTimer = 1.2 + Math.random() * 2.2;
+          const distHome = Math.hypot(ani.x - ani.homeX, ani.y - ani.homeY);
+          if (distHome > (ani.radius || 3.2) * 0.78) {
+            // Volta suavemente para perto do pasto/galinheiro
+            const toHomeX = ani.homeX - ani.x;
+            const toHomeY = ani.homeY - ani.y;
+            ani.rotY = Math.atan2(-toHomeX, toHomeY) + (Math.random() - 0.5) * 0.5;
+          } else {
+            ani.rotY = Math.random() * Math.PI * 2;
+          }
+        }
+      }
+      if (!ani.moving) continue;
+
+      const rotY = ani.rotY || 0;
+      const vx = -Math.sin(rotY);
+      const vz = Math.cos(rotY);
+      const step = (def.speed || 0.6) * dt;
+      const nx = ani.x + vx * step;
+      const ny = ani.y + vz * step;
+      const tx = Math.round(nx);
+      const ty = Math.round(ny);
+      const blocked = STATE.isTileBlockedForMovement(state, tx, ty, { npc: !def.canSwim });
+      const distNext = Math.hypot(nx - ani.homeX, ny - ani.homeY);
+      const nearPlayer = Math.hypot(nx - state.player.x, ny - state.player.y) < 0.75;
+
+      if (blocked || distNext > (ani.radius || 3.2) || nearPlayer) {
+        ani.rotY = rotY + Math.PI * (0.65 + Math.random() * 0.7);
+        ani.pauseTimer = Math.min(ani.pauseTimer, 0.5);
+        ani.moving = false;
+      } else {
+        ani.x = nx;
+        ani.y = ny;
+        ani.walkPhase = (ani.walkPhase || 0) + dt * 2.6;
+        ani.dir = Math.abs(vx) > Math.abs(vz) ? (vx > 0 ? 'right' : 'left') : (vz > 0 ? 'down' : 'up');
+      }
+    }
+  }
+
   function updateAmbientEffects(dt) {
     // Fumaça da chaminé da casa (2D e 3D)
     if (Math.random() < dt * 2.2) {
@@ -2491,6 +2646,7 @@
 
     movePlayer(dt);
     updateNpcs(dt);
+    updateAnimals(dt);
 
     // Relógio do jogo: 10 min a cada 4.2 segundos
     runtime.timeAccumulator += dt;
@@ -2534,6 +2690,16 @@
     ctx.fillRect((VX + 5) * TILE_SIZE + ox, (VY + 5) * TILE_SIZE + oy, 5 * TILE_SIZE, 3 * TILE_SIZE);
     // Sombra do Armazém (x: 28..33, y: 4..7)
     ctx.fillRect((VX + 28) * TILE_SIZE + ox, (VY + 5) * TILE_SIZE + oy, 6 * TILE_SIZE, 3 * TILE_SIZE);
+    // Sombras das construções rurais
+    for (const b of WORLD.FARM_BUILDINGS || []) {
+      const fp = b.footprint;
+      ctx.fillRect(
+        fp.x0 * TILE_SIZE + ox,
+        fp.y0 * TILE_SIZE + oy,
+        (fp.x1 - fp.x0 + 1) * TILE_SIZE,
+        (fp.y1 - fp.y0 + 1) * TILE_SIZE
+      );
+    }
   }
 
   function renderCloudShadows(virtW, virtH) {
@@ -2639,6 +2805,18 @@
         if (pt) drawWorldTag(pt.x, pt.y, NPCS[id].name);
       }
     }
+    for (const [id, ani] of Object.entries(state.animalStates || {})) {
+      const dist = Math.hypot(ani.x - state.player.x, ani.y - state.player.y);
+      const aimed = runtime.targetTile3D && runtime.targetTile3D.animalId === id;
+      if (aimed || dist < 4.2) {
+        const def = (ANIMALS && ANIMALS[ani.species]) || { boxH: 0.7 };
+        const pt = renderer3d.projectToScreen(ani.x + 0.5, (def.boxH || 0.7) + 0.28, ani.y + 0.5);
+        if (pt) {
+          const tag = aimed || dist < 2.2 ? `[E] 💕 ${ani.name}` : ani.name;
+          drawWorldTag(pt.x, pt.y, tag);
+        }
+      }
+    }
 
     // Dicas contextuais [E] projetadas sobre pontos principais
     for (const f of getNearbyFurniture(2.4)) {
@@ -2652,6 +2830,12 @@
     if (Math.hypot(state.player.x - (VX + 30.5), state.player.y - (VY + 7.5)) < 3.8) {
       const pt = renderer3d.projectToScreen(VX + 31.0, 1.9, VY + 8.1);
       if (pt) drawWorldTag(pt.x, pt.y, '[E] Armazém do Pedro');
+    }
+    const nearBuilding = getNearbyBuilding(1.8);
+    if (nearBuilding) {
+      const b = nearBuilding.building;
+      const pt = renderer3d.projectToScreen(nearBuilding.x, Math.min(2.4, b.interactY || 1.6), nearBuilding.y);
+      if (pt) drawWorldTag(pt.x, pt.y, `[E] ${b.name}`);
     }
 
     // Textos flutuantes projetados do mundo 3D
@@ -2805,6 +2989,81 @@
       }
     }
 
+    for (const b of WORLD.FARM_BUILDINGS || []) {
+      const fp = b.footprint;
+      if (fp.x1 < startX - 1 || fp.x0 > endX + 1 || fp.y1 < startY - 1 || fp.y0 > endY + 1) continue;
+      drawQueue.push({
+        sortY: (fp.y1 + 1) * TILE_SIZE,
+        draw: () => {
+          const bx = fp.x0 * TILE_SIZE;
+          const by = fp.y0 * TILE_SIZE;
+          const bw = (fp.x1 - fp.x0 + 1) * TILE_SIZE;
+          const bh = (fp.y1 - fp.y0 + 1) * TILE_SIZE;
+          ctx.save();
+          if (b.kind === 'well') {
+            ctx.fillStyle = '#8b8a86';
+            ctx.beginPath();
+            ctx.arc(bx + bw / 2, by + bh / 2, bw * 0.38, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = '#387fb8';
+            ctx.beginPath();
+            ctx.arc(bx + bw / 2, by + bh / 2, bw * 0.24, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = '#9e4736';
+            ctx.fillRect(bx + 6, by + 4, bw - 12, bh * 0.32);
+          } else {
+            const wallCol = b.kind === 'windmill' || b.kind === 'water_tower' ? '#8c8a85' : '#9c4033';
+            const roofCol = b.kind === 'coop' ? '#7a4d2b' : b.kind === 'silo' ? '#7c8187' : '#55524f';
+            ctx.fillStyle = wallCol;
+            ctx.fillRect(bx + 4, by + bh * 0.35, bw - 8, bh * 0.62);
+            ctx.strokeStyle = '#3a2312';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(bx + 4, by + bh * 0.35, bw - 8, bh * 0.62);
+            ctx.fillStyle = roofCol;
+            ctx.fillRect(bx + 2, by + 4, bw - 4, bh * 0.52);
+            ctx.strokeRect(bx + 2, by + 4, bw - 4, bh * 0.52);
+            if (b.spinSpeed) {
+              const cxm = bx + bw / 2;
+              const cym = by + bh * 0.45;
+              const ang = runtime.animTick * 0.025 * b.spinSpeed;
+              ctx.strokeStyle = '#d9be8c';
+              ctx.lineWidth = 3;
+              for (let k = 0; k < 4; k++) {
+                const a = ang + k * (Math.PI / 2);
+                ctx.beginPath();
+                ctx.moveTo(cxm, cym);
+                ctx.lineTo(cxm + Math.cos(a) * Math.min(bw, bh) * 0.48, cym + Math.sin(a) * Math.min(bw, bh) * 0.48);
+                ctx.stroke();
+              }
+            }
+          }
+          ctx.restore();
+        }
+      });
+    }
+
+    for (const f of WORLD.FARM_FENCES || []) {
+      const fp = f.footprint;
+      if (fp.x1 < startX - 1 || fp.x0 > endX + 1 || fp.y1 < startY - 1 || fp.y0 > endY + 1) continue;
+      drawQueue.push({
+        sortY: (fp.y1 + 0.9) * TILE_SIZE,
+        draw: () => {
+          ctx.fillStyle = '#8b5732';
+          ctx.strokeStyle = '#3b210e';
+          ctx.lineWidth = 1.5;
+          if (fp.x1 > fp.x0) {
+            const ry = fp.y0 * TILE_SIZE + TILE_SIZE * 0.42;
+            ctx.fillRect(fp.x0 * TILE_SIZE + 2, ry, (fp.x1 - fp.x0 + 1) * TILE_SIZE - 4, 8);
+            ctx.strokeRect(fp.x0 * TILE_SIZE + 2, ry, (fp.x1 - fp.x0 + 1) * TILE_SIZE - 4, 8);
+          } else {
+            const rx = fp.x0 * TILE_SIZE + TILE_SIZE * 0.42;
+            ctx.fillRect(rx, fp.y0 * TILE_SIZE + 2, 8, (fp.y1 - fp.y0 + 1) * TILE_SIZE - 4);
+            ctx.strokeRect(rx, fp.y0 * TILE_SIZE + 2, 8, (fp.y1 - fp.y0 + 1) * TILE_SIZE - 4);
+          }
+        }
+      });
+    }
+
     for (const [id, pos] of Object.entries(state.npcStates)) {
       const npc = NPCS[id];
       const nearNpc = Math.hypot(pos.x - state.player.x, pos.y - state.player.y) < 7;
@@ -2821,6 +3080,39 @@
             sun
           });
           if (nearNpc) drawWorldTag(cx, cy - 56, npc.name);
+        }
+      });
+    }
+
+    for (const ani of Object.values(state.animalStates || {})) {
+      const def = (ANIMALS && ANIMALS[ani.species]) || { color2d: '#fff', accent2d: '#333' };
+      const nearAni = Math.hypot(ani.x - state.player.x, ani.y - state.player.y) < 4.5;
+      const isBird = ani.species === 'chicken' || ani.species === 'duck';
+      const rw = isBird ? 9 : ani.species === 'cow' ? 16 : 13;
+      const rh = isBird ? 8 : ani.species === 'cow' ? 12 : 10;
+      drawQueue.push({
+        sortY: (ani.y + 0.85) * TILE_SIZE,
+        draw: () => {
+          const cx = (ani.x + 0.5) * TILE_SIZE;
+          const cy = (ani.y + 0.72) * TILE_SIZE;
+          ctx.save();
+          ctx.fillStyle = 'rgba(0, 0, 0, 0.22)';
+          ctx.beginPath();
+          ctx.ellipse(cx, cy + rh * 0.55, rw * 0.9, rh * 0.45, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = def.color2d;
+          ctx.strokeStyle = '#362110';
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.ellipse(cx, cy, rw, rh, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = def.accent2d;
+          ctx.beginPath();
+          ctx.arc(cx + (ani.dir === 'left' ? -rw * 0.5 : ani.dir === 'right' ? rw * 0.5 : 0), cy - rh * 0.35, isBird ? 3.5 : 4.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+          if (nearAni) drawWorldTag(cx, cy - rh - 10, `💕 ${ani.name}`);
         }
       });
     }
@@ -2860,6 +3152,10 @@
     }
     if (Math.hypot(state.player.x - (VX + 30.5), state.player.y - (VY + 7.5)) < 3.8) {
       drawWorldTag((VX + 30.5) * TILE_SIZE, (VY + 6.8) * TILE_SIZE, '[E] Armazém do Pedro');
+    }
+    const nearBuilding2d = getNearbyBuilding(1.8);
+    if (nearBuilding2d) {
+      drawWorldTag(nearBuilding2d.x * TILE_SIZE, (nearBuilding2d.building.footprint.y0 + 0.1) * TILE_SIZE, `[E] ${nearBuilding2d.building.name}`);
     }
 
     // 4. Bóia da pesca com ondas concêntricas na água

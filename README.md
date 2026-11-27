@@ -25,11 +25,18 @@ vale-dourado/
 ├── index.html               # Entrada principal (HUD + Canvas WebGL 3D + Overlay)
 ├── style.css                # Tema visual artesanal em madeira e pergaminho
 ├── package.json             # Scripts de desenvolvimento e testes
+├── Pacotes/                 # Kits 3D originais (fonte dos conversores abaixo)
 ├── scripts/
-│   └── server.js            # Servidor HTTP local zero-dependências
+│   ├── server.js            # Servidor HTTP local zero-dependências
+│   ├── build_farm_models.py   # Quaternius Farm Buildings (.obj/.mtl) -> src/models_farm.js
+│   ├── build_animal_models.py # FarmAnimals_v1 (.fbx binário) -> src/models_animals.js
+│   └── build_food_models.py   # Kenney Food Kit (.glb + colormap) -> src/models_food.js
 ├── src/
-│   ├── data.js              # Catálogo de itens, cultivos, estações, receitas e NPCs
-│   ├── world.js             # Mundo aberto determinístico (96x72): vila, floresta, lago, pedreira
+│   ├── data.js              # Catálogo de itens, cultivos, estações, receitas, NPCs e animais
+│   ├── world.js             # Mundo aberto determinístico (96x72): vila, floresta, lago, pedreira, construções rurais
+│   ├── models_farm.js       # (gerado) 13 construções e cercas da fazenda
+│   ├── models_animals.js    # (gerado) galinha, pato, porco, ovelha e vaca
+│   ├── models_food.js       # (gerado) colheitas, pratos e utensílios de cozinha
 │   ├── state.js             # Regras de jogo, inventário, plantio, loja e save local
 │   ├── audio.js             # Efeitos sonoros procedurais (Web Audio API)
 │   ├── sprites.js           # Ícones HD, atlas procedural e modo 2D clássico
@@ -68,6 +75,25 @@ A casa tem interior de verdade (você acorda ao lado da cama). Interaja com **E*
 - 📚 **Estante**: dicas do vale • 👕 **Guarda-roupa**: cor da camisa
 
 Na câmera de 3ª pessoa, o telhado some quando você entra (vista em corte).
+
+## 🐄 Construções, Animais e Comida (kits da pasta `Pacotes/`)
+
+- **Construções rurais** (Farm Buildings — Quaternius): Celeiro Grande, Silo & Paiol, Galinheiro, Galpão Aberto, Caixa d'Água, Catavento e Poço do Pasto na fazenda; Moinho de Vento, Silo e Estábulo na vila. Moinhos giram, telhados ficam nevados no inverno, tudo tem colisão e **E** mostra detalhes. O **Poço do Pasto** enche o regador.
+- **Animais** (FarmAnimals_v1): galinhas perto do galinheiro, vacas e ovelhas no pasto, porcos no galpão e patos nadando na lagoa e no Lago Espelhado. Eles passeiam pelo cercado; com **E** você faz carinho (+1 coração por dia e um pouquinho de energia).
+- **Comida** (Kenney Food Kit): colheitas maduras nos canteiros (abóbora, melancia, morangos, oxicocos, chirívias e raízes de inverno), itens na mão em 1ª pessoa (peixes, café, tortas, sopa, ensopado, pão de milho, peixe assado), a cozinha da casa (panela no fogão, frigideira, tábua com queijo, faqueiro, cesta de legumes, pão e café na mesa) e os caixotes do Armazém.
+- **Energia**: máximo de 250 (Fruta Estelar +50); enxada, machado, picareta e regador gastam 1, a vara de pesca gasta 2. Regar solo já molhado não gasta nada.
+
+### Regenerar os modelos
+
+Os módulos `src/models_*.js` são gerados a partir de `Pacotes/` (Python 3, sem dependências):
+
+```bash
+python3 scripts/build_farm_models.py
+python3 scripts/build_animal_models.py
+python3 scripts/build_food_models.py
+```
+
+Créditos: *Farm Buildings* por Quaternius; *Food Kit* por Kenney (CC0); *FarmAnimals_v1* (licença não veio no pacote — confirme antes de publicar o jogo).
 
 ## 🎮 Controles Principais
 

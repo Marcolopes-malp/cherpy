@@ -18,7 +18,8 @@ function runTests() {
   const state = STATE.createNewGameState();
   assert.strictEqual(STATE.getSeasonName(state), 'Primavera');
   assert.strictEqual(state.gold, 150);
-  assert.strictEqual(state.energy, 100);
+  assert.strictEqual(state.energy, STATE.BASE_MAX_ENERGY);
+  assert.strictEqual(state.maxEnergy, STATE.BASE_MAX_ENERGY);
   assert.strictEqual(state.tiles.length, DATA.MAP_HEIGHT);
   assert.strictEqual(state.tiles[0].length, DATA.MAP_WIDTH);
 
@@ -540,6 +541,172 @@ function runTests() {
   assert.strictEqual(STATE.isTileBlockedForMovement(unstuck, Math.round(unstuck.player.x), Math.round(unstuck.player.y)), false);
   assert.ok(!unstuck.tilled[WORLD.tileKey(VX + 3, VY + 5)], 'Tilled soil under the new house is removed');
   assert.strictEqual(unstuck.storage.length, STATE.STORAGE_SIZE);
+
+  // 15. Rebalanceamento de estamina
+  const eState = STATE.createNewGameState();
+  assert.strictEqual(eState.maxEnergy, STATE.BASE_MAX_ENERGY);
+  assert.strictEqual(eState.energy, STATE.BASE_MAX_ENERGY);
+
+  // Enxada gasta 1 em solo válido e 0 se não atingir solo arável
+  eState.selectedSlot = 0; // Enxada
+  const ePlotX = VX + 8;
+  const ePlotY = VY + 10;
+  const eBeforeTill = eState.energy;
+  assert.strictEqual(STATE.useSelectedItemAt(eState, ePlotX, ePlotY).ok, true);
+  assert.strictEqual(eState.energy, eBeforeTill - 1, 'Hoe should spend 1 energy on valid till');
+  assert.strictEqual(STATE.useSelectedItemAt(eState, VX + 5, VY + 19).ok, false); // água
+  assert.strictEqual(eState.energy, eBeforeTill - 1, 'Hoe must refund energy when nothing is tilled');
+
+  // Regador gasta 1 energia e 1 água em solo seco; 0 ao tentar regar solo já molhado ou grama
+  eState.selectedSlot = 1; // Regador
+  const waterBefore = eState.inventory[1].water;
+  const energyBeforeWater = eState.energy;
+  assert.strictEqual(STATE.useSelectedItemAt(eState, ePlotX, ePlotY).ok, true);
+  assert.strictEqual(eState.energy, energyBeforeWater - 1, 'Watering can should spend 1 energy on dry soil');
+  assert.strictEqual(eState.inventory[1].water, waterBefore - 1, 'Watering can should spend 1 water on dry soil');
+  assert.strictEqual(STATE.useSelectedItemAt(eState, ePlotX, ePlotY).ok, false);
+  assert.strictEqual(eState.energy, energyBeforeWater - 1, 'Watering already-watered soil must spend 0 energy');
+  assert.strictEqual(eState.inventory[1].water, waterBefore - 1, 'Watering already-watered soil must spend 0 water');
+  assert.strictEqual(STATE.useSelectedItemAt(eState, VX + 9, VY + 10).ok, false);
+  assert.strictEqual(eState.energy, energyBeforeWater - 1, 'Watering un-tilled grass must spend 0 energy');
+  assert.strictEqual(eState.inventory[1].water, waterBefore - 1, 'Watering un-tilled grass must spend 0 water');
+
+  // Machado (1), Picareta (1) e Vara de Pesca (2)
+  const treeKey = Object.keys(eState.objects).find((k) => eState.objects[k].type === 'tree');
+  const rockKey = Object.keys(eState.objects).find((k) => eState.objects[k].type === 'rock');
+  assert.ok(treeKey && rockKey);
+  const [txTree, tyTree] = treeKey.split(',').map(Number);
+  const [txRock, tyRock] = rockKey.split(',').map(Number);
+
+  eState.selectedSlot = 3; // Machado
+  const eBeforeAxe = eState.energy;
+  assert.strictEqual(STATE.useSelectedItemAt(eState, txTree, tyTree).ok, true);
+  assert.strictEqual(eState.energy, eBeforeAxe - 1, 'Axe should spend 1 energy per swing');
+
+  eState.selectedSlot = 4; // Picareta
+  const eBeforePick = eState.energy;
+  assert.strictEqual(STATE.useSelectedItemAt(eState, txRock, tyRock).ok, true);
+  assert.strictEqual(eState.energy, eBeforePick - 1, 'Pickaxe should spend 1 energy per swing');
+
+  eState.selectedSlot = 5; // Vara de pesca
+  const eBeforeFish = eState.energy;
+  assert.strictEqual(STATE.useSelectedItemAt(eState, VX + 5, VY + 19).ok, true);
+  assert.strictEqual(eState.energy, eBeforeFish - 2, 'Fishing rod should spend 2 energy');
+
+  // Upgrade Fruta Estelar (+50 energia máxima)
+  eState.gold = 500;
+  const maxBeforeBoost = eState.maxEnergy;
+  assert.strictEqual(STATE.purchaseUpgrade(eState, 'stamina_boost').ok, true);
+  assert.strictEqual(eState.maxEnergy, maxBeforeBoost + STATE.STAMINA_BOOST_AMOUNT);
+  assert.strictEqual(eState.energy, eState.maxEnergy);
+
+  // Migração de save antigo com maxEnergy=100 (sem e com stamina_boost)
+  const oldEnergySave = JSON.parse(STATE.serializeState(STATE.createNewGameState()));
+  oldEnergySave.maxEnergy = 100;
+  oldEnergySave.energy = 40;
+  oldEnergySave.upgradesPurchased = [];
+  const upgradedSave = STATE.deserializeState(JSON.stringify(oldEnergySave));
+  assert.strictEqual(upgradedSave.maxEnergy, 250);
+  assert.strictEqual(upgradedSave.energy, 190);
+
+  const oldBoostSave = JSON.parse(STATE.serializeState(STATE.createNewGameState()));
+  oldBoostSave.maxEnergy = 125;
+  oldBoostSave.energy = 125;
+  oldBoostSave.upgradesPurchased = ['stamina_boost'];
+  const upgradedBoostSave = STATE.deserializeState(JSON.stringify(oldBoostSave));
+  assert.strictEqual(upgradedBoostSave.maxEnergy, 300);
+  assert.strictEqual(upgradedBoostSave.energy, 300);
+
+  // 16. Construções e cercas rurais (Farm Buildings)
+  const bState = STATE.createNewGameState();
+  assert.ok(Array.isArray(WORLD.FARM_BUILDINGS) && WORLD.FARM_BUILDINGS.length >= 9, 'Farm buildings should be registered');
+  assert.ok(Array.isArray(WORLD.FARM_FENCES) && WORLD.FARM_FENCES.length >= 5, 'Pasture fences should be registered');
+
+  // Nenhuma construção pode sobrepor água, caminho, ponte, casa, loja ou morador
+  for (const struct of [...WORLD.FARM_BUILDINGS, ...WORLD.FARM_FENCES]) {
+    const fp = struct.footprint;
+    for (let y = fp.y0; y <= fp.y1; y++) {
+      for (let x = fp.x0; x <= fp.x1; x++) {
+        const t = bState.tiles[y][x];
+        assert.ok(t === DATA.TILES.GRASS || t === DATA.TILES.GRASS_FLOWER, `Structure ${struct.id} overlaps non-grass tile ${t} at ${x},${y}`);
+        assert.strictEqual(STATE.isTileBlockedForMovement(bState, x, y), true, `Structure ${struct.id} must block movement at ${x},${y}`);
+        assert.strictEqual(bState.objects[WORLD.tileKey(x, y)], undefined, `No initial object allowed inside ${struct.id} at ${x},${y}`);
+      }
+    }
+  }
+  for (const npc of Object.values(DATA.NPCS)) {
+    assert.strictEqual(WORLD.isStructureTile(npc.homeX, npc.homeY), false, `NPC ${npc.id} cannot spawn inside a structure`);
+  }
+  // Modelo 3D centralizado na área de colisão (tile x cobre o mundo [x, x+1])
+  for (const struct of [...WORLD.FARM_BUILDINGS, ...WORLD.FARM_FENCES]) {
+    const fp = struct.footprint;
+    const cx = (fp.x0 + fp.x1 + 1) / 2;
+    const cz = (fp.y0 + fp.y1 + 1) / 2;
+    assert.ok(Math.abs(cx - struct.x) < 0.01 && Math.abs(cz - struct.z) < 0.01, `Structure ${struct.id} model must be centered on its footprint`);
+  }
+
+  // Não permite arar dentro de uma construção
+  bState.selectedSlot = 0; // Enxada
+  assert.strictEqual(STATE.canTillTile(bState, 22, 25), false, 'Cannot till inside BigBarn');
+  assert.strictEqual(STATE.useSelectedItemAt(bState, 22, 25).ok, false);
+
+  // Poço do pasto (26,32) reabastece o regador ao redor
+  bState.selectedSlot = 1; // Regador
+  bState.inventory[1].water = 3;
+  assert.strictEqual(WORLD.isAdjacentToWater(bState.tiles, 26, 33), true, 'Pasture well must count as water source');
+  const wellRefill = STATE.useSelectedItemAt(bState, 26, 33);
+  assert.strictEqual(wellRefill.ok, true);
+  assert.strictEqual(wellRefill.action, 'refill');
+  assert.strictEqual(bState.inventory[1].water, bState.inventory[1].maxWater);
+
+  // Save v4 migrado para v5 limpa árvores antigas sob construções e devolve itens do jogador ao baú
+  const v4 = JSON.parse(STATE.serializeState(STATE.createNewGameState()));
+  v4.worldVersion = 4;
+  v4.objects[WORLD.tileKey(22, 25)] = { type: 'tree', hp: 4 };
+  v4.objects[WORLD.tileKey(23, 25)] = { type: 'scarecrow', hp: 1 };
+  v4.tilled[WORLD.tileKey(21, 25)] = { watered: false, crop: { id: 'parsnip', stageDays: 1, ready: false } };
+  v4.storage = new Array(STATE.STORAGE_SIZE).fill(null);
+  const v5 = STATE.deserializeState(JSON.stringify(v4));
+  assert.strictEqual(v5.worldVersion, STATE.WORLD_VERSION);
+  assert.strictEqual(v5.objects[WORLD.tileKey(22, 25)], undefined, 'Natural tree under BigBarn is cleared');
+  assert.strictEqual(v5.objects[WORLD.tileKey(23, 25)], undefined, 'Player scarecrow under BigBarn is moved');
+  assert.strictEqual(v5.tilled[WORLD.tileKey(21, 25)], undefined, 'Tilled crop under BigBarn is moved');
+  const v5Storage = (id) => v5.storage.reduce((acc, st) => acc + (st && st.id === id ? st.qty : 0), 0);
+  assert.strictEqual(v5Storage('scarecrow'), 1, 'Moved scarecrow goes to chest');
+  assert.strictEqual(v5Storage('parsnip_seed'), 1, 'Moved crop returns as seed in chest');
+
+  // 17. Animais da fazenda (FarmAnimals_v1)
+  const aState = STATE.createNewGameState();
+  const animalList = Object.values(aState.animalStates || {});
+  assert.strictEqual(animalList.length, DATA.FARM_ANIMALS_SPAWNS.length, 'All farm animals should spawn in new game');
+  for (const ani of animalList) {
+    const def = DATA.ANIMALS[ani.species];
+    assert.ok(def, `Missing species definition for ${ani.species}`);
+    assert.strictEqual(STATE.isTileBlockedForMovement(aState, ani.x, ani.y, { npc: !def.canSwim }), false, `Animal ${ani.id} spawned on blocked tile (${ani.x},${ani.y})`);
+  }
+
+  // Carinho diário no bichinho (+1 coração, apenas 1 bônus/dia, reseta ao dormir)
+  aState.energy = 100;
+  const pet1 = STATE.petAnimal(aState, 'cow_1');
+  assert.strictEqual(pet1.ok, true);
+  assert.strictEqual(pet1.firstPetToday, true);
+  assert.strictEqual(pet1.hearts, 1);
+  assert.ok(aState.energy > 100, 'First pet of the day restores a little energy');
+  const energyAfterPet1 = aState.energy;
+  const pet2 = STATE.petAnimal(aState, 'cow_1');
+  assert.strictEqual(pet2.ok, true);
+  assert.strictEqual(pet2.firstPetToday, false);
+  assert.strictEqual(pet2.hearts, 1);
+  assert.strictEqual(aState.energy, energyAfterPet1);
+
+  STATE.advanceToNextDay(aState, { rng: () => 0.9 });
+  assert.strictEqual(aState.animalStates.cow_1.pettedToday, false, 'Petted flag resets on new day');
+
+  // Save antigo sem animalStates ganha todos os animaizinhos ao carregar
+  const oldNoAnimals = JSON.parse(STATE.serializeState(STATE.createNewGameState()));
+  delete oldNoAnimals.animalStates;
+  const loadedWithAnimals = STATE.deserializeState(JSON.stringify(oldNoAnimals));
+  assert.strictEqual(Object.keys(loadedWithAnimals.animalStates).length, DATA.FARM_ANIMALS_SPAWNS.length);
 
   console.log('Todos os testes de simulação de Vale Dourado passaram com sucesso!');
 }

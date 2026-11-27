@@ -1,11 +1,13 @@
 <!DOCTYPE html>
 <html lang="pt-BR">
+
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Vale Dourado — Jogo de Fazenda</title>
+  <title>Cherpy</title>
   <link rel="stylesheet" href="style.css?v=fps1" />
 </head>
+
 <body>
   <div id="game-shell">
     <canvas id="gl-canvas" aria-hidden="true"></canvas>
@@ -49,7 +51,7 @@
       <div class="energy-bar-track">
         <div id="hud-energy-fill" class="energy-bar-fill"></div>
       </div>
-      <div id="hud-energy-text">100/100</div>
+      <div id="hud-energy-text">250/250</div>
     </aside>
 
     <!-- Barra de Inventário / Ferramentas (Hotbar inferior) -->
@@ -124,7 +126,11 @@
   <script src="src/audio.js?v=fps1"></script>
   <script src="src/sprites.js?v=fps1"></script>
   <script src="src/assets3d.js?v=fps1"></script>
+  <script src="src/models_farm.js?v=fps1"></script>
+  <script src="src/models_animals.js?v=fps1"></script>
+  <script src="src/models_food.js?v=fps1"></script>
   <script src="src/renderer3d.js?v=fps1"></script>
   <script src="src/game.js?v=fps1"></script>
 </body>
+
 </html>

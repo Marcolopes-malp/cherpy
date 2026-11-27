@@ -119,6 +119,27 @@
     playClick() {
       this.tone(480, 0.04, 'triangle', 0.05, 420);
     }
+
+    playAnimalSound(species) {
+      if (species === 'chicken') {
+        this.tone(680, 0.06, 'triangle', 0.07, 840);
+        this.tone(720, 0.07, 'triangle', 0.07, 560, 0.08);
+      } else if (species === 'duck') {
+        this.tone(440, 0.08, 'sawtooth', 0.05, 360);
+        this.tone(460, 0.09, 'sawtooth', 0.05, 340, 0.11);
+      } else if (species === 'cow') {
+        this.tone(145, 0.28, 'sawtooth', 0.055, 115);
+        this.tone(130, 0.22, 'triangle', 0.045, 110, 0.12);
+      } else if (species === 'pig') {
+        this.tone(240, 0.08, 'sawtooth', 0.05, 320);
+        this.tone(210, 0.09, 'triangle', 0.06, 280, 0.09);
+      } else if (species === 'sheep') {
+        this.tone(360, 0.14, 'triangle', 0.06, 390);
+        this.tone(340, 0.14, 'triangle', 0.05, 310, 0.10);
+      } else {
+        this.playEat();
+      }
+    }
   }
 
   root.ValeDourado = root.ValeDourado || {};

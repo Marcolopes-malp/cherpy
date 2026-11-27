@@ -28,6 +28,8 @@
     SHIRT_COLORS,
     SHOP_UPGRADES,
     NPCS,
+    ANIMALS,
+    FARM_ANIMALS_SPAWNS,
     getMixedCropForSeason
   } = DATA;
 
@@ -41,20 +43,61 @@
     isInsideHouse,
     isNearRiver,
     isNearWaterfall,
-    isAdjacentToWater
+    isAdjacentToWater,
+    isStructureTile
   } = WORLD;
 
   const SAVE_KEY = 'vale_dourado_save_v1';
   const SAVE_VERSION = 2;
   // Revisão do layout do mundo (2 = natureza sem estradas de pedra; 3 = casa ampliada com interior;
-  // 4 = rio nascendo na cachoeira e fazendo curvas pelo vale)
-  const WORLD_VERSION = 4;
+  // 4 = rio nascendo na cachoeira e fazendo curvas pelo vale; 5 = construções rurais no vale)
+  const WORLD_VERSION = 5;
   const STORAGE_SIZE = 36;
+  const BASE_MAX_ENERGY = 250;
+  const STAMINA_BOOST_AMOUNT = 50;
   // Ponto de despertar: dentro de casa, ao lado da cama
   const PLAYER_SPAWN = { x: VILLAGE_OFFSET_X + 5, y: VILLAGE_OFFSET_Y + 2 };
 
   function createEmptyInventory() {
     return new Array(INVENTORY_SIZE).fill(null);
+  }
+
+  function createInitialAnimalStates() {
+    const out = {};
+    let idx = 0;
+    for (const sp of FARM_ANIMALS_SPAWNS || []) {
+      const ang = ((idx * 1.9) % (Math.PI * 2));
+      out[sp.id] = {
+        id: sp.id,
+        species: sp.species,
+        name: sp.name,
+        x: sp.x,
+        y: sp.y,
+        homeX: sp.x,
+        homeY: sp.y,
+        radius: sp.radius || 3.2,
+        rotY: ang,
+        dir: 'down',
+        pauseTimer: 0.8 + (idx % 4) * 0.6,
+        walkPhase: idx * 0.7,
+        pettedToday: false,
+        hearts: 0
+      };
+      idx++;
+    }
+    return out;
+  }
+
+  function ensureAnimalStates(state) {
+    if (!state.animalStates || typeof state.animalStates !== 'object') {
+      state.animalStates = createInitialAnimalStates();
+      return state.animalStates;
+    }
+    const defaults = createInitialAnimalStates();
+    for (const [id, def] of Object.entries(defaults)) {
+      if (!state.animalStates[id]) state.animalStates[id] = def;
+    }
+    return state.animalStates;
   }
 
   function createNewGameState(rng = Math.random) {
@@ -93,8 +136,8 @@
       weather: 'sunny',
       gold: 150,
       totalGoldEarned: 0,
-      energy: 100,
-      maxEnergy: 100,
+      energy: BASE_MAX_ENERGY,
+      maxEnergy: BASE_MAX_ENERGY,
       selectedSlot: 0,
       inventory,
       toolsLevel: {
@@ -115,6 +158,7 @@
       shippingBin: [], // [{ id, qty, quality, unitPrice }]
       relationships,
       npcStates,
+      animalStates: createInitialAnimalStates(),
       stats: {
         cropsHarvested: 0,
         fishCaught: 0,
@@ -222,6 +266,7 @@
     const tile = state.tiles[ty][tx];
     if (tile === TILES.WATER) return !!(opts && opts.npc);
     if (SOLID_TILES.has(tile)) return true;
+    if (isStructureTile && isStructureTile(tx, ty)) return true;
     const obj = state.objects[tileKey(tx, ty)];
     if (obj && (obj.type === 'tree' || obj.type === 'rock' || obj.type === 'wood_fence' || obj.type === 'sprinkler' || obj.type === 'scarecrow')) {
       return true;
@@ -235,6 +280,9 @@
     if (px === tx && py === ty) return true;
     for (const npc of Object.values(state.npcStates)) {
       if (Math.round(npc.x) === tx && Math.round(npc.y) === ty) return true;
+    }
+    for (const ani of Object.values(state.animalStates || {})) {
+      if (Math.round(ani.x) === tx && Math.round(ani.y) === ty) return true;
     }
     return false;
   }
@@ -259,6 +307,7 @@
     if (!inBounds(tx, ty)) return false;
     const t = state.tiles[ty][tx];
     if (t !== TILES.DIRT && t !== TILES.GRASS && t !== TILES.GRASS_FLOWER) return false;
+    if (isStructureTile && isStructureTile(tx, ty)) return false;
     const key = tileKey(tx, ty);
     if (state.objects[key]) return false;
     if (state.tilled[key]) return false;
@@ -396,7 +445,7 @@
     }
 
     if (def.toolType === 'hoe') {
-      if (!consumeEnergy(state, 2)) return { ok: false, message: 'Sem energia! Coma algo ou durma em casa.' };
+      if (!consumeEnergy(state, 1)) return { ok: false, message: 'Sem energia! Coma algo ou durma em casa.' };
       const reach = state.toolsLevel.hoe >= 2 ? 3 : 1;
       const targets = getFrontTiles(tx, ty, state.player.dir, reach);
       const tilledPositions = [];
@@ -410,7 +459,7 @@
         }
       }
       if (tilledPositions.length === 0) {
-        state.energy = Math.min(state.maxEnergy, state.energy + 2); // reembolsa se não atingiu nada
+        state.energy = Math.min(state.maxEnergy, state.energy + 1); // reembolsa se não atingiu nada
         return { ok: false, action: 'swing', tool: 'hoe', message: 'Não é possível arar aqui.' };
       }
       return { ok: true, action: 'till', positions: tilledPositions };
@@ -429,21 +478,29 @@
       if (slot.water <= 0) {
         return { ok: false, message: 'Regador vazio! Encha no poço, lagoa ou rio.' };
       }
-      if (!consumeEnergy(state, 2)) {
-        return { ok: false, message: 'Sem energia! Coma algo ou durma em casa.' };
-      }
 
       const reach = state.toolsLevel.watering_can >= 2 ? 3 : 1;
       const targets = getFrontTiles(tx, ty, state.player.dir, reach);
-      const wateredPositions = [];
+      const dryPlots = [];
       for (const pos of targets) {
         if (!inBounds(pos.x, pos.y)) continue;
         const pKey = tileKey(pos.x, pos.y);
         const plot = state.tilled[pKey];
         if (plot && !plot.watered) {
-          plot.watered = true;
-          wateredPositions.push(pos);
+          dryPlots.push({ pos, plot });
         }
+      }
+      if (dryPlots.length === 0) {
+        return { ok: false, action: 'swing', tool: 'watering_can' };
+      }
+      if (!consumeEnergy(state, 1)) {
+        return { ok: false, message: 'Sem energia! Coma algo ou durma em casa.' };
+      }
+
+      const wateredPositions = [];
+      for (const entry of dryPlots) {
+        entry.plot.watered = true;
+        wateredPositions.push(entry.pos);
       }
       slot.water = Math.max(0, slot.water - 1);
       return { ok: true, action: 'water', positions: wateredPositions, water: slot.water };
@@ -476,7 +533,7 @@
       if (!inBounds(tx, ty)) return { ok: false };
       const obj = state.objects[key];
       if (obj && (obj.type === 'tree' || obj.type === 'wood_fence' || obj.type === 'scarecrow')) {
-        if (!consumeEnergy(state, 3)) return { ok: false, message: 'Sem energia! Coma algo ou durma em casa.' };
+        if (!consumeEnergy(state, 1)) return { ok: false, message: 'Sem energia! Coma algo ou durma em casa.' };
         obj.hp = (obj.hp || 1) - 1;
         if (obj.hp <= 0) {
           delete state.objects[key];
@@ -497,7 +554,7 @@
       if (!inBounds(tx, ty)) return { ok: false };
       const obj = state.objects[key];
       if (obj && (obj.type === 'rock' || obj.type === 'sprinkler' || obj.type === 'scarecrow' || obj.type === 'wood_fence')) {
-        if (!consumeEnergy(state, 3)) return { ok: false, message: 'Sem energia!' };
+        if (!consumeEnergy(state, 1)) return { ok: false, message: 'Sem energia!' };
         obj.hp = (obj.hp || 1) - 1;
         if (obj.hp <= 0) {
           delete state.objects[key];
@@ -538,7 +595,7 @@
       if (state.tiles[ty][tx] !== TILES.WATER) {
         return { ok: false, message: 'Aponte para a água do rio ou lagoa para pescar!' };
       }
-      if (!consumeEnergy(state, 4)) {
+      if (!consumeEnergy(state, 2)) {
         return { ok: false, message: 'Sem energia para pescar!' };
       }
       const fishId = rollFishForState(state, rng);
@@ -645,7 +702,7 @@
     } else if (upg.id === 'hoe_lv2') {
       state.toolsLevel.hoe = 2;
     } else if (upg.id === 'stamina_boost') {
-      state.maxEnergy += 25;
+      state.maxEnergy += STAMINA_BOOST_AMOUNT;
       state.energy = state.maxEnergy;
     }
     return { ok: true, upgrade: upg };
@@ -726,7 +783,7 @@
     let energyGain = 0;
     if (state.house.fireOn && !state.house.warmedToday) {
       state.house.warmedToday = true;
-      energyGain = Math.min(15, state.maxEnergy - state.energy);
+      energyGain = Math.min(40, state.maxEnergy - state.energy);
       state.energy += energyGain;
     }
     return { ok: true, fireOn: state.house.fireOn, energyGain };
@@ -782,6 +839,30 @@
       line,
       points: rel.points,
       hearts: Math.floor(rel.points / 100)
+    };
+  }
+
+  function petAnimal(state, animalId) {
+    ensureAnimalStates(state);
+    const ani = state.animalStates[animalId];
+    const def = ani && ANIMALS ? ANIMALS[ani.species] : null;
+    if (!ani || !def) return { ok: false };
+    const firstPetToday = !ani.pettedToday;
+    let energyGain = 0;
+    if (firstPetToday) {
+      ani.pettedToday = true;
+      ani.hearts = Math.min(10, (ani.hearts || 0) + 1);
+      energyGain = Math.min(3, Math.max(0, state.maxEnergy - state.energy));
+      state.energy = Math.min(state.maxEnergy, state.energy + energyGain);
+    }
+    return {
+      ok: true,
+      firstPetToday,
+      species: ani.species,
+      name: ani.name,
+      soundText: def.soundText,
+      hearts: ani.hearts,
+      energyGain
     };
   }
 
@@ -913,6 +994,9 @@
       rel.talkedToday = false;
       rel.giftedToday = false;
     }
+    for (const ani of Object.values(state.animalStates || {})) {
+      ani.pettedToday = false;
+    }
 
     const summary = {
       dayTotal: state.dayTotal,
@@ -1012,9 +1096,9 @@
   function refreshWorldLayout(parsed, oldTiles, newTiles) {
     const fromVersion = parsed.worldVersion || 1;
     const isOpen = (t) => t === TILES.GRASS || t === TILES.GRASS_FLOWER || t === TILES.DIRT;
-    // Onde nenhum objeto pode ficar: água, pedra/paredes/móveis (sólidos) e o interior da casa
-    const blocksObjects = (t) => t === undefined || t === TILES.WATER || SOLID_TILES.has(t) ||
-      t === TILES.HOUSE_FLOOR || t === TILES.DOOR;
+    // Onde nenhum objeto pode ficar: água, pedra/paredes/móveis (sólidos), interior da casa e construções rurais
+    const blocksObjects = (t, x, y) => t === undefined || t === TILES.WATER || SOLID_TILES.has(t) ||
+      t === TILES.HOUSE_FLOOR || t === TILES.DOOR || (isStructureTile && isStructureTile(x, y));
     // Estradas, pontes e trechos de rio antigo que viraram terra recebem natureza de volta
     const wasRoad = (t) => t === TILES.PATH || t === TILES.BRIDGE || t === TILES.LAMP || t === TILES.FLOWER_BED || t === TILES.WATER;
     const sameSize = Array.isArray(oldTiles) && oldTiles.length === MAP_HEIGHT &&
@@ -1028,7 +1112,7 @@
     for (const k of Object.keys(parsed.objects)) {
       const [x, y] = k.split(',').map(Number);
       const nt = newTiles[y] ? newTiles[y][x] : undefined;
-      if (!blocksObjects(nt)) continue;
+      if (!blocksObjects(nt, x, y)) continue;
       const obj = parsed.objects[k];
       if (obj && PLAYER_PLACED_TYPES.has(obj.type) && ITEMS[obj.type]) refund(obj.type);
       delete parsed.objects[k];
@@ -1037,7 +1121,7 @@
     for (const k of Object.keys(parsed.tilled)) {
       const [x, y] = k.split(',').map(Number);
       const nt = newTiles[y] ? newTiles[y][x] : undefined;
-      if (nt !== undefined && isOpen(nt)) continue;
+      if (nt !== undefined && isOpen(nt) && !(isStructureTile && isStructureTile(x, y))) continue;
       const plot = parsed.tilled[k];
       const cropDef = plot && plot.crop ? CROPS[plot.crop.id] : null;
       if (cropDef) refund(plot.crop.ready && ITEMS[plot.crop.id] ? plot.crop.id : cropDef.seedId);
@@ -1104,6 +1188,17 @@
       parsed.worldVersion = WORLD_VERSION;
       // Campos novos (saves antigos)
       ensureStorage(parsed);
+      ensureAnimalStates(parsed);
+      const boostCount = Array.isArray(parsed.upgradesPurchased)
+        ? parsed.upgradesPurchased.filter((x) => x === 'stamina_boost').length
+        : 0;
+      const minMaxEnergy = BASE_MAX_ENERGY + boostCount * STAMINA_BOOST_AMOUNT;
+      if (typeof parsed.maxEnergy !== 'number' || parsed.maxEnergy < minMaxEnergy) {
+        const prevMax = typeof parsed.maxEnergy === 'number' ? parsed.maxEnergy : 100;
+        const delta = minMaxEnergy - prevMax;
+        parsed.maxEnergy = minMaxEnergy;
+        parsed.energy = Math.min(parsed.maxEnergy, (typeof parsed.energy === 'number' ? parsed.energy : 0) + delta);
+      }
       if (!parsed.house) parsed.house = { fireOn: true, warmedToday: false };
       if (parsed.player && !SHIRT_COLORS.includes(parsed.player.shirtColor)) parsed.player.shirtColor = SHIRT_COLORS[0];
       // Jogador nunca carrega preso dentro de parede/móvel
@@ -1130,6 +1225,8 @@
     WORLD_VERSION,
     PLAYER_SPAWN,
     STORAGE_SIZE,
+    BASE_MAX_ENERGY,
+    STAMINA_BOOST_AMOUNT,
     cookRecipe,
     moveToStorage,
     moveFromStorage,
@@ -1161,6 +1258,8 @@
     craftRecipe,
     giveGiftToNpc,
     talkToNpc,
+    petAnimal,
+    ensureAnimalStates,
     collectForageAt,
     eatSelectedItem,
     advanceToNextDay,
