@@ -406,6 +406,109 @@ r3.renderScene(testState, testRuntime, { mode: 'first', yaw: 2.68, pitch: -0.25,
 const fpHit = r3.raycastTarget(480, 300, testState, 5.2);
 assert.ok(fpHit && Number.isFinite(fpHit.x) && Number.isFinite(fpHit.y), 'First-person 3D raycastTarget should hit terrain/object');
 
+// Mira exata: a área de seleção é o próprio modelo desenhado e o alcance vai até o ponto acertado
+{
+  const { TILES, MAP_WIDTH, MAP_HEIGHT } = sandbox.ValeDourado.DATA;
+  const WORLD = sandbox.ValeDourado.WORLD;
+  const ps = sandbox.ValeDourado.STATE.createNewGameState();
+  ps.npcStates = {};
+  ps.animalStates = {};
+  ps.tilled = {};
+  // Faixa de terreno natural (5 x 11 tiles) longe de construções; vira grama lisa para o teste
+  const NATURAL = new Set([TILES.GRASS, TILES.GRASS_FLOWER, TILES.DIRT]);
+  let area = null;
+  for (let y = 5; y < MAP_HEIGHT - 15 && !area; y++) {
+    for (let x = 6; x < MAP_WIDTH - 6 && !area; x++) {
+      let ok = true;
+      for (let dy = -3; dy <= 12 && ok; dy++) {
+        for (let dx = -5; dx <= 5 && ok; dx++) {
+          if (!NATURAL.has(ps.tiles[y + dy][x + dx]) || WORLD.isStructureTile(x + dx, y + dy)) ok = false;
+        }
+      }
+      if (ok) area = { x, y };
+    }
+  }
+  assert.ok(area, 'Aim tests need a free natural-ground area');
+  for (let dy = -3; dy <= 12; dy++) {
+    for (let dx = -5; dx <= 5; dx++) {
+      ps.tiles[area.y + dy][area.x + dx] = TILES.GRASS;
+      delete ps.objects[`${area.x + dx},${area.y + dy}`];
+    }
+  }
+  // Carvalho (espécie 0: copa alta e larga) — a espécie vem do hash do tile, igual ao renderer
+  let treeAt = null;
+  for (let dy = 0; dy <= 2 && !treeAt; dy++) {
+    for (let dx = -1; dx <= 1 && !treeAt; dx++) {
+      const ox = area.x + dx, oy = area.y + dy;
+      if ((((ox * 31) + (oy * 17)) >>> 0) % 3 === 0) treeAt = { x: ox, y: oy };
+    }
+  }
+  assert.ok(treeAt, 'Aim tests need an oak tile');
+  const treeKey = `${treeAt.x},${treeAt.y}`;
+  ps.objects[treeKey] = { type: 'tree', hp: 10 };
+  const tcx = treeAt.x + 0.5, tcz = treeAt.y + 0.5;
+
+  // Coloca o jogador `back` tiles ao sul do alvo e mira a câmera de 1ª pessoa no ponto P
+  const aimAt = (back, P, reach) => {
+    ps.player.x = treeAt.x;
+    ps.player.y = treeAt.y + back;
+    const base = { mode: 'first', yaw: 0, pitch: 0, dist: 9.5 };
+    const eye = r3.debugCameraVectors(ps, base).eye;
+    const dx = P[0] - eye[0], dy = P[1] - eye[1], dz = P[2] - eye[2];
+    const cfg = Object.assign({}, base, { yaw: Math.atan2(dx, -dz), pitch: Math.atan2(dy, Math.hypot(dx, dz)) });
+    r3.renderScene(ps, testRuntime, cfg);
+    return reach === undefined ? r3.raycastTarget(480, 300, ps) : r3.raycastTarget(480, 300, ps, reach);
+  };
+
+  // 1. Tronco: seleciona a árvore
+  const trunk = aimAt(3, [tcx, 0.45, tcz]);
+  assert.ok(trunk && trunk.kind === 'tree' && trunk.x === treeAt.x && trunk.y === treeAt.y, `Aiming at the trunk must select the tree (got ${JSON.stringify(trunk && trunk.kind)})`);
+  assert.ok(trunk.box && trunk.box[4] > 2.0 && trunk.box[3] - trunk.box[0] > 1.4, 'Tree outline must wrap the whole model (canopy included)');
+  for (let i = 0; i < 3; i++) {
+    assert.ok(trunk.point[i] >= trunk.box[i] - 1e-6 && trunk.point[i] <= trunk.box[i + 3] + 1e-6, 'Hit point must lie inside the drawn outline');
+  }
+
+  // 2. Chão no vão ao lado do tronco (mesmo tile da árvore): não pega a árvore nem o tile
+  const gap = aimAt(3, [tcx + 0.47, 0.0, tcz + 0.3]);
+  assert.strictEqual(gap, null, `Aiming at the ground beside the trunk must not select anything (got ${JSON.stringify(gap && { kind: gap.kind, x: gap.x, y: gap.y })})`);
+
+  // 3. Copa que passa por cima do tile vizinho: seleciona a árvore
+  const canopy = aimAt(3, [tcx, 1.7, tcz]);
+  assert.ok(canopy && canopy.kind === 'tree' && canopy.x === treeAt.x && canopy.y === treeAt.y, 'Aiming at the canopy must select the tree');
+  assert.ok(canopy.point[2] > treeAt.y + 1, 'The canopy hit must happen over the neighbour tile (model wider than its tile)');
+
+  // 4. Céu logo acima da copa: nada
+  assert.strictEqual(aimAt(3, [tcx, 3.6, tcz]), null, 'Aiming above the tree must not select it');
+
+  // 5. Longe demais: mesma mira no tronco, mas fora do alcance
+  assert.strictEqual(aimAt(6, [tcx, 0.45, tcz]), null, 'A tree beyond reach must not be selectable');
+  const farWithReach = aimAt(6, [tcx, 0.45, tcz], 10);
+  assert.ok(farWithReach && farWithReach.kind === 'tree', 'Reach is measured to the exact hit point (larger reach selects it)');
+
+  // 6. Pedra: o corpo seleciona; logo acima do topo, não
+  delete ps.objects[treeKey];
+  ps.objects[treeKey] = { type: 'rock', hp: 3 };
+  const rock = aimAt(3, [tcx, 0.15, tcz]);
+  assert.ok(rock && rock.kind === 'rock' && rock.x === treeAt.x && rock.y === treeAt.y, 'Aiming at the rock must select it');
+  assert.ok(rock.box[4] - rock.box[1] < 0.7 && rock.box[3] - rock.box[0] < 1.0, 'Rock outline must hug the rock model');
+  const overRock = aimAt(3, [tcx, rock.box[4] + 0.08, tcz]);
+  assert.ok(!overRock || overRock.kind !== 'rock', 'Aiming just above the rock must not select it');
+
+  // 7. Mato e coleta: o mesmo vale para tudo que tem ação
+  ps.objects[treeKey] = { type: 'weed', hp: 1 };
+  const weed = aimAt(2, [tcx, 0.12, tcz]);
+  assert.ok(weed && weed.kind === 'weed', 'Aiming at the weed must select it');
+  assert.ok(!aimAt(2, [tcx + 0.48, 0.0, tcz + 0.46]) || aimAt(2, [tcx + 0.48, 0.0, tcz + 0.46]).kind !== 'weed', 'Ground corner beside the weed must not select it');
+
+  // Custo da mira em 3ª pessoa (raio longo desde a câmera orbital)
+  ps.objects[treeKey] = { type: 'tree', hp: 10 };
+  r3.renderScene(ps, testRuntime, { mode: 'orbit', yaw: 0, pitch: -0.46, dist: 10.6 });
+  const t0 = Date.now();
+  for (let i = 0; i < 200; i++) r3.raycastTarget(480, 300, ps);
+  const msPerRay = (Date.now() - t0) / 200;
+  assert.ok(msPerRay < 4, `Raycast too slow: ${msPerRay.toFixed(2)} ms`);
+}
+
 // Testar Viewmodel em 1ª pessoa com semente, recurso, consumível e mão vazia
 testState.inventory[0] = { id: 'parsnip_seed', qty: 5, quality: 0 };
 testState.selectedSlot = 0;

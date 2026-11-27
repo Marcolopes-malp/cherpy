@@ -78,6 +78,8 @@
   const DEFAULT_FPS_LIMIT = 180;
   // Escala da resolução do mundo 3D (HUD continua nítido); menor = mais FPS em telas Retina/4K
   const RENDER_SCALES = [1, 0.75, 0.5];
+  // Alcance da mira 3D: distância máxima do olho do jogador até o ponto exato acertado no modelo
+  const INTERACT_REACH = 3.5;
 
   const SETTINGS_KEY = 'vale_dourado_settings_v1';
   const settings = loadSettings();
@@ -1952,19 +1954,23 @@
     return bestId;
   }
 
-  function tryInteractAt(tx, ty) {
+  // `hit` é o alvo da mira 3D: com ele, NPC e bichinho só respondem se foram eles que a mira acertou
+  function tryInteractAt(tx, ty, hit = null) {
     if (!inBounds(tx, ty)) return false;
+    const exact = !!(hit && hit.kind);
 
-    // 1. NPC próximo
-    const npcId = findNpcNearTile(tx, ty);
-    if (npcId && isWithinReach(state.npcStates[npcId].x, state.npcStates[npcId].y, 4.2)) {
+    // 1. NPC
+    const npcId = exact ? (hit.kind === 'npc' ? hit.npcId : null) : findNpcNearTile(tx, ty);
+    if (npcId && state.npcStates[npcId] && isWithinReach(state.npcStates[npcId].x, state.npcStates[npcId].y, 4.2)) {
       faceTowards(tx, ty);
       openNpcDialogue(npcId);
       return true;
     }
 
-    // 1b. Bichinho da fazenda próximo (fazer carinho!)
-    const hitAnimalId = (runtime.targetTile3D && runtime.targetTile3D.animalId) || findAnimalNearTile(tx, ty);
+    // 1b. Bichinho da fazenda (fazer carinho!)
+    const hitAnimalId = exact
+      ? (hit.kind === 'animal' ? hit.animalId : null)
+      : ((runtime.targetTile3D && runtime.targetTile3D.animalId) || findAnimalNearTile(tx, ty));
     if (hitAnimalId && state.animalStates && state.animalStates[hitAnimalId]) {
       const ani = state.animalStates[hitAnimalId];
       if (isWithinReach(ani.x, ani.y, 4.2)) {
@@ -2156,16 +2162,17 @@
     renderHotbar();
   }
 
+  // getTargetTileForHighlight já devolve só alvos dentro do alcance (exato na 3D, tile vizinho na 2D)
   function performPrimaryAction() {
     if (!isGameplayActive()) return;
     const hit = getTargetTileForHighlight();
-    if (hit && isWithinReach(hit.x, hit.y, 4.2)) {
+    if (hit) {
       const slot = state.inventory[state.selectedSlot];
       const def = slot ? ITEMS[slot.id] : null;
-      if (!def || (!['tool', 'seed', 'placeable'].includes(def.category) && tryInteractAt(hit.x, hit.y))) {
+      if (!def || (!['tool', 'seed', 'placeable'].includes(def.category) && tryInteractAt(hit.x, hit.y, hit))) {
         if (!def) {
           runtime.swingTimer = 0.22;
-          tryInteractAt(hit.x, hit.y);
+          tryInteractAt(hit.x, hit.y, hit);
         }
         return;
       }
@@ -2178,8 +2185,8 @@
   function performSecondaryAction() {
     if (!isGameplayActive()) return;
     const hit = getTargetTileForHighlight();
-    if (hit && isWithinReach(hit.x, hit.y, 4.2)) {
-      if (tryInteractAt(hit.x, hit.y)) return;
+    if (hit) {
+      if (tryInteractAt(hit.x, hit.y, hit)) return;
       const slot = state.inventory[state.selectedSlot];
       const def = slot ? ITEMS[slot.id] : null;
       if (def && (def.category === 'seed' || def.category === 'placeable' || def.energyRestore)) {
@@ -2193,7 +2200,9 @@
   function triggerInteractKey() {
     if (isUiBlocked()) return;
     const hit = getTargetTileForHighlight();
-    if (hit && isWithinReach(hit.x, hit.y, 4.2) && tryInteractAt(hit.x, hit.y)) return;
+    if (hit && tryInteractAt(hit.x, hit.y, hit)) return;
+    // Na 3D só vale o que a mira acerta; procurar em volta do jogador é coisa do modo 2D (sem mira)
+    if (is3DView()) return;
     const facing = getFacingTile();
     if (tryInteractAt(facing.x, facing.y)) return;
     const px = Math.round(state.player.x);
@@ -2812,7 +2821,8 @@
         const def = (ANIMALS && ANIMALS[ani.species]) || { boxH: 0.7 };
         const pt = renderer3d.projectToScreen(ani.x + 0.5, (def.boxH || 0.7) + 0.28, ani.y + 0.5);
         if (pt) {
-          const tag = aimed || dist < 2.2 ? `[E] 💕 ${ani.name}` : ani.name;
+          // [E] só aparece no bichinho que a mira está acertando (é o único que responde)
+          const tag = aimed ? `[E] 💕 ${ani.name}` : ani.name;
           drawWorldTag(pt.x, pt.y, tag);
         }
       }
@@ -3310,13 +3320,16 @@
     ctx.fillRect(runtime.camera.x - 10, runtime.camera.y - 10, virtW + 20, virtH + 20);
   }
 
+  function is3DView() {
+    return !!renderer3d && runtime.cam.mode !== '2d';
+  }
+
+  // Alvo da mira. Na 3D o raio testa o próprio modelo do objeto e o alcance é medido até o ponto exato
+  // acertado (INTERACT_REACH a partir do olho do jogador): fora do modelo ou longe demais não seleciona nada.
   function getTargetTileForHighlight() {
-    if (renderer3d && runtime.cam.mode !== '2d') {
-      const hit = renderer3d.raycastTarget(runtime.viewW / 2, runtime.viewH / 2, state, 5.2);
-      if (hit && inBounds(hit.x, hit.y) && isWithinReach(hit.x, hit.y, 4.2)) {
-        return hit;
-      }
-      return null;
+    if (is3DView()) {
+      const hit = renderer3d.raycastTarget(runtime.viewW / 2, runtime.viewH / 2, state, INTERACT_REACH);
+      return hit && inBounds(hit.x, hit.y) ? hit : null;
     }
     if (runtime.mouse.active) {
       const tx = Math.floor((runtime.mouse.screenX / RENDER_SCALE + runtime.camera.x) / TILE_SIZE);
@@ -3641,6 +3654,11 @@
       e.preventDefault();
       if (runtime.fishing && runtime.fishing.phase === 'catching') {
         runtime.fishing.holding = true;
+      } else if (is3DView()) {
+        // Na 3D o botão usa o mesmo alvo exato da mira
+        const hit = getTargetTileForHighlight();
+        if (hit) triggerUseAction(hit.x, hit.y, true);
+        else runtime.swingTimer = 0.22;
       } else {
         const f = getFacingTile();
         triggerUseAction(f.x, f.y, true);

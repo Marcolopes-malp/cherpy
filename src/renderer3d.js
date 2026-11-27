@@ -1521,6 +1521,26 @@
     return [u0, v0, u1, v1];
   }
 
+  // Balcão da loja e caixa de entregas: a mesma geometria serve para o desenho e para a mira
+  function appendShopCounter(mb, cx, cz) {
+    mb.setMat(MAT.VARNISHED_WOOD);
+    const woodUv = slotUv(ATLAS_SLOTS.WOOD);
+    mb.addBox(cx, 0.38, cz + 0.55, 0.98, 0.76, 0.78, [1, 1, 1], woodUv, woodUv);
+    mb.setMat(MAT.GLOSSY_FRUIT);
+    mb.addSphere(cx - 0.20, 0.82, cz + 0.55, 0.10, 0.08, 0.10, 4, 6, [0.90, 0.28, 0.20]);
+    mb.addSphere(cx + 0.16, 0.82, cz + 0.55, 0.10, 0.08, 0.10, 4, 6, [0.96, 0.82, 0.22]);
+  }
+
+  function appendShippingBin(mb, cx, cz) {
+    mb.setMat(MAT.VARNISHED_WOOD);
+    const woodUv = slotUv(ATLAS_SLOTS.WOOD);
+    mb.addBox(cx, 0.32, cz, 0.86, 0.64, 0.74, [0.86, 0.68, 0.50], woodUv, woodUv);
+    mb.setMat(MAT.ROUGH_WOOD);
+    mb.addStorybookRoof(cx, 0.62, cz, 0.94, 0.22, 0.84, [0.58, 0.35, 0.17], [0.58, 0.35, 0.17], [0.36, 0.21, 0.11]);
+    mb.setMat(MAT.BRUSHED_COPPER);
+    mb.addBox(cx, 0.54, cz + 0.39, 0.18, 0.15, 0.06, [0.94, 0.76, 0.26]);
+  }
+
   function buildAtlasTexture(gl, season) {
     const c = document.createElement('canvas');
     c.width = 1024;
@@ -2270,6 +2290,8 @@
     let builtSeason = null;
 
     const protoBuilders = {};
+    // Modelos usados só pela mira (a mesma geometria que o mundo desenha para esses tiles)
+    const pickProtos = {};
 
     function initSharedMeshes() {
       const mbSph = new MeshBuilder(MAT.GLOSSY_FRUIT);
@@ -2397,6 +2419,25 @@
       mbMu.addSphere(0.10, 0.31, -0.05, 0.045, 0.025, 0.045, 3, 5, [0.98, 0.95, 0.88]);
       protoBuilders.mushroom = mbMu;
 
+      // Veios de cobre reluzentes das pedras ricas da pedreira (relativos ao centro do tile, sem giro)
+      const mbVein = new MeshBuilder(MAT.BRUSHED_COPPER);
+      mbVein.addSphere(0.12, 0.26, -0.08, 0.08, 0.06, 0.08, 4, 6, [0.92, 0.52, 0.26]);
+      mbVein.addSphere(-0.14, 0.18, 0.10, 0.06, 0.05, 0.06, 4, 6, [0.86, 0.46, 0.22]);
+      protoBuilders.rock_vein = mbVein;
+
+      const mbCounterPick = new MeshBuilder();
+      appendShopCounter(mbCounterPick, 0, 0);
+      pickProtos.shop_counter = mbCounterPick;
+      const mbBinPick = new MeshBuilder();
+      appendShippingBin(mbBinPick, 0, 0);
+      pickProtos.shipping_bin = mbBinPick;
+      pickProtos.well = buildIsolatedAssetBuilder('well');
+
+      // Aresta do contorno de seleção: cubo unitário esticado para cada uma das 12 arestas
+      const mbEdge = new MeshBuilder();
+      mbEdge.addBox(0, 0, 0, 1, 1, 1, [0.10, 0.09, 0.07]);
+      meshes.selector_edge = mbEdge.build(gl);
+
       // Ferramentas 3D
       for (const tType of ['hoe', 'watering_can', 'scythe', 'axe', 'pickaxe', 'fishing_rod']) {
         meshes[`tool_${tType}`] = buildToolMeshBuilder(tType).build(gl);
@@ -2515,19 +2556,6 @@
       mbSel.addBox(-0.48, 0.03, 0, 0.03, 0.025, 0.96, [0.12, 0.10, 0.08]);
       mbSel.addBox(0.48, 0.03, 0, 0.03, 0.025, 0.96, [0.12, 0.10, 0.08]);
       meshes.selector = mbSel.build(gl);
-
-      const mbSelTall = new MeshBuilder();
-      const stCol = [0.10, 0.09, 0.07];
-      for (const sy of [0.03, 0.88]) {
-        mbSelTall.addBox(0, sy, -0.44, 0.88, 0.02, 0.022, stCol);
-        mbSelTall.addBox(0, sy, 0.44, 0.88, 0.02, 0.022, stCol);
-        mbSelTall.addBox(-0.44, sy, 0, 0.022, 0.02, 0.88, stCol);
-        mbSelTall.addBox(0.44, sy, 0, 0.022, 0.02, 0.88, stCol);
-      }
-      for (const [sx, sz] of [[-0.44, -0.44], [0.44, -0.44], [-0.44, 0.44], [0.44, 0.44]]) {
-        mbSelTall.addBox(sx, 0.455, sz, 0.022, 0.86, 0.022, stCol);
-      }
-      meshes.selector_tall = mbSelTall.build(gl);
 
       // Modelos 3D de 1ª Pessoa (Braço Direito + Sementes, Blocos, Recursos e Comidas estilo Minecraft!)
       const mbFpArm = new MeshBuilder(MAT.MATTE_FABRIC);
@@ -3319,20 +3347,9 @@
 
           // Estruturas individuais fora da Casa e do Armazém
           if (t === TILES.SHOP_COUNTER) {
-            mb.setMat(MAT.VARNISHED_WOOD);
-            const woodUv = slotUv(ATLAS_SLOTS.WOOD);
-            mb.addBox(cx, 0.38, cz + 0.55, 0.98, 0.76, 0.78, [1, 1, 1], woodUv, woodUv);
-            mb.setMat(MAT.GLOSSY_FRUIT);
-            mb.addSphere(cx - 0.20, 0.82, cz + 0.55, 0.10, 0.08, 0.10, 4, 6, [0.90, 0.28, 0.20]);
-            mb.addSphere(cx + 0.16, 0.82, cz + 0.55, 0.10, 0.08, 0.10, 4, 6, [0.96, 0.82, 0.22]);
+            appendShopCounter(mb, cx, cz);
           } else if (t === TILES.SHIPPING_BIN) {
-            mb.setMat(MAT.VARNISHED_WOOD);
-            const woodUv = slotUv(ATLAS_SLOTS.WOOD);
-            mb.addBox(cx, 0.32, cz, 0.86, 0.64, 0.74, [0.86, 0.68, 0.50], woodUv, woodUv);
-            mb.setMat(MAT.ROUGH_WOOD);
-            mb.addStorybookRoof(cx, 0.62, cz, 0.94, 0.22, 0.84, [0.58, 0.35, 0.17], [0.58, 0.35, 0.17], [0.36, 0.21, 0.11]);
-            mb.setMat(MAT.BRUSHED_COPPER);
-            mb.addBox(cx, 0.54, cz + 0.39, 0.18, 0.15, 0.06, [0.94, 0.76, 0.26]);
+            appendShippingBin(mb, cx, cz);
           } else if (t === TILES.WELL) {
             mb.appendBuilder(buildIsolatedAssetBuilder('well'), cx, 0, cz);
           } else if (t === TILES.LAMP) {
@@ -3424,37 +3441,37 @@
       return [+k.slice(0, comma), +k.slice(comma + 1)];
     }
 
+    // Peças 3D de um objeto do mapa: [modelo, x, y, z, escala, giroY].
+    // O lote de desenho e a mira usam esta mesma lista, então a área de seleção é exatamente o modelo visível.
+    function objectParts(state, ox, oy, obj) {
+      const wx = ox + 0.5;
+      const wz = oy + 0.5;
+      const surfH = getTileWeightsAndHeight(wx, wz, state.tiles).h;
+      const vHash = ((ox * 31) + (oy * 17)) >>> 0;
+      const rot = (vHash % 8) * 0.785;
+
+      if (obj.type === 'tree') {
+        const sc = 0.92 + (vHash % 5) * 0.06;
+        return [[protoBuilders[`tree_${vHash % 3}`], wx, surfH, wz, sc, rot]];
+      }
+      if (obj.type === 'rock') {
+        const parts = [[protoBuilders[`rock_${vHash % 3}`], wx, surfH, wz, obj.rich ? 1.12 : 1.0, rot]];
+        if (obj.rich) parts.push([protoBuilders.rock_vein, wx, surfH, wz, 1.0, 0]);
+        return parts;
+      }
+      if (obj.type === 'weed') return [[protoBuilders.weed, wx, surfH, wz, 1.0, rot]];
+      if (obj.type === 'wood_fence') return null; // cercas têm lote próprio (conexões com vizinhas)
+      if (obj.type === 'forage' && protoBuilders[obj.itemId]) return [[protoBuilders[obj.itemId], wx, surfH, wz, 1.0, rot]];
+      if (protoBuilders[obj.type]) return [[protoBuilders[obj.type], wx, surfH, wz, 1.0, 0]];
+      return null;
+    }
+
     function buildObjectChunk(state, list) {
       const mbBatch = new MeshBuilder();
       for (const [ox, oy, obj] of list) {
-        const wx = ox + 0.5;
-        const wz = oy + 0.5;
-        const surfH = getTileWeightsAndHeight(wx, wz, state.tiles).h;
-        const vHash = ((ox * 31) + (oy * 17)) >>> 0;
-        const rot = (vHash % 8) * 0.785;
-
-        if (obj.type === 'tree') {
-          const sp = vHash % 3;
-          const sc = 0.92 + (vHash % 5) * 0.06;
-          mbBatch.appendBuilder(protoBuilders[`tree_${sp}`], wx, surfH, wz, sc, rot);
-        } else if (obj.type === 'rock') {
-          const rk = vHash % 3;
-          mbBatch.appendBuilder(protoBuilders[`rock_${rk}`], wx, surfH, wz, obj.rich ? 1.12 : 1.0, rot);
-          if (obj.rich) {
-            // Veios de cobre reluzentes nas pedras da pedreira
-            mbBatch.setMat(MAT.BRUSHED_COPPER);
-            mbBatch.addSphere(wx + 0.12, surfH + 0.26, wz - 0.08, 0.08, 0.06, 0.08, 4, 6, [0.92, 0.52, 0.26]);
-            mbBatch.addSphere(wx - 0.14, surfH + 0.18, wz + 0.10, 0.06, 0.05, 0.06, 4, 6, [0.86, 0.46, 0.22]);
-          }
-        } else if (obj.type === 'weed') {
-          mbBatch.appendBuilder(protoBuilders.weed, wx, surfH, wz, 1.0, rot);
-        } else if (obj.type === 'wood_fence') {
-          continue; // cercas têm lote próprio (conexões com vizinhas)
-        } else if (obj.type === 'forage' && protoBuilders[obj.itemId]) {
-          mbBatch.appendBuilder(protoBuilders[obj.itemId], wx, surfH, wz, 1.0, rot);
-        } else if (protoBuilders[obj.type]) {
-          mbBatch.appendBuilder(protoBuilders[obj.type], wx, surfH, wz, 1.0, 0);
-        }
+        const parts = objectParts(state, ox, oy, obj);
+        if (!parts) continue;
+        for (const [src, px, py, pz, sc, rot] of parts) mbBatch.appendBuilder(src, px, py, pz, sc, rot);
       }
       return mbBatch.build(gl);
     }
@@ -3675,6 +3692,9 @@
     let lastInvViewProj = mat4Identity();
     let lastWidth = 1;
     let lastHeight = 1;
+    // Quadro de animação do último desenho: a mira usa a mesma pose dos bichos e das colheitas
+    let lastAnimTick = 0;
+    const DIR_TO_ROT_Y = { down: 0, right: -Math.PI / 2, up: Math.PI, left: Math.PI / 2 };
 
     function bindShadowAndDraw(mesh, sLoc, offset, scale = [1, 1, 1], rotY = 0, wind = 0, rotX = 0, rotZ = 0) {
       if (!mesh || mesh.count === 0) return;
@@ -4071,35 +4091,57 @@
       );
     }
 
-    function drawRipeCropBySpecies(cropId, wx, wy, wz, bob, windAmp) {
+    // Peças da colheita madura: { mesh, pos, tint, wind } (wind = fração do vento da cena).
+    // O desenho e a mira usam a mesma lista.
+    const WHITE = [1, 1, 1];
+    function ripeCropParts(cropId, wx, wy, wz, bob) {
       const def = CROPS[cropId];
-      if (!def) return;
+      if (!def) return [];
       // Colheitas com modelo do Kenney Food Kit: folhagem balançando + fruto/raiz do kit
       const kMesh = meshes[`kripe_${cropId}`];
       if (kMesh) {
         const isRoot = cropId === 'parsnip' || cropId === 'winter_root';
-        if (!isRoot) {
-          bindAttribAndDraw(meshes.crop_3_leaf, [wx, wy + 0.03, wz], [1, 1, 1], 0, [1, 1, 1], { wind: windAmp * 0.7 });
-        }
-        bindAttribAndDraw(kMesh, [wx, wy + 0.02 + bob * (isRoot ? 0.3 : 0.6), wz], [1, 1, 1], 0, [1, 1, 1], { wind: isRoot ? windAmp * 0.5 : 0 });
-        return;
+        const parts = [];
+        if (!isRoot) parts.push({ mesh: meshes.crop_3_leaf, pos: [wx, wy + 0.03, wz], tint: WHITE, wind: 0.7 });
+        parts.push({ mesh: kMesh, pos: [wx, wy + 0.02 + bob * (isRoot ? 0.3 : 0.6), wz], tint: WHITE, wind: isRoot ? 0.5 : 0 });
+        return parts;
       }
       if (cropId === 'pumpkin') {
-        bindAttribAndDraw(meshes.ripe_pumpkin, [wx, wy + 0.02 + bob, wz]);
-      } else if (cropId === 'corn') {
-        bindAttribAndDraw(meshes.ripe_corn, [wx, wy + 0.02, wz], [1, 1, 1], 0, [1, 1, 1], { wind: windAmp * 0.7 });
-      } else if (cropId === 'strawberry' || cropId === 'blueberry' || cropId === 'cranberry') {
-        bindAttribAndDraw(meshes.crop_3_leaf, [wx, wy + 0.03, wz], [1, 1, 1], 0, [1, 1, 1], { wind: windAmp * 0.7 });
-        bindAttribAndDraw(meshes.ripe_berries, [wx, wy + 0.03 + bob, wz], [1, 1, 1], 0, hexToRgb(def.color));
-      } else if (cropId === 'parsnip' || cropId === 'winter_root') {
-        bindAttribAndDraw(meshes.ripe_root, [wx, wy + 0.02 + bob * 0.5, wz], [1, 1, 1], 0, hexToRgb(def.color), { wind: windAmp * 0.6 });
-      } else if (cropId === 'frost_bloom') {
-        bindAttribAndDraw(meshes.crop_3_leaf, [wx, wy + 0.03, wz]);
-        bindAttribAndDraw(meshes.ripe_frost, [wx, wy + 0.04 + bob, wz]);
-      } else {
-        bindAttribAndDraw(meshes.crop_3_leaf, [wx, wy + 0.03, wz], [1, 1, 1], 0, [1, 1, 1], { wind: windAmp * 0.7 });
-        bindAttribAndDraw(meshes.crop_3_fruit, [wx, wy + 0.04 + bob, wz], [1, 1, 1], 0, hexToRgb(def.color));
+        return [{ mesh: meshes.ripe_pumpkin, pos: [wx, wy + 0.02 + bob, wz], tint: WHITE, wind: 0 }];
       }
+      if (cropId === 'corn') {
+        return [{ mesh: meshes.ripe_corn, pos: [wx, wy + 0.02, wz], tint: WHITE, wind: 0.7 }];
+      }
+      if (cropId === 'strawberry' || cropId === 'blueberry' || cropId === 'cranberry') {
+        return [
+          { mesh: meshes.crop_3_leaf, pos: [wx, wy + 0.03, wz], tint: WHITE, wind: 0.7 },
+          { mesh: meshes.ripe_berries, pos: [wx, wy + 0.03 + bob, wz], tint: hexToRgb(def.color), wind: 0 }
+        ];
+      }
+      if (cropId === 'parsnip' || cropId === 'winter_root') {
+        return [{ mesh: meshes.ripe_root, pos: [wx, wy + 0.02 + bob * 0.5, wz], tint: hexToRgb(def.color), wind: 0.6 }];
+      }
+      if (cropId === 'frost_bloom') {
+        return [
+          { mesh: meshes.crop_3_leaf, pos: [wx, wy + 0.03, wz], tint: WHITE, wind: 0 },
+          { mesh: meshes.ripe_frost, pos: [wx, wy + 0.04 + bob, wz], tint: WHITE, wind: 0 }
+        ];
+      }
+      return [
+        { mesh: meshes.crop_3_leaf, pos: [wx, wy + 0.03, wz], tint: WHITE, wind: 0.7 },
+        { mesh: meshes.crop_3_fruit, pos: [wx, wy + 0.04 + bob, wz], tint: hexToRgb(def.color), wind: 0 }
+      ];
+    }
+
+    function drawRipeCropBySpecies(cropId, wx, wy, wz, bob, windAmp) {
+      for (const p of ripeCropParts(cropId, wx, wy, wz, bob)) {
+        bindAttribAndDraw(p.mesh, p.pos, WHITE, 0, p.tint, { wind: windAmp * p.wind });
+      }
+    }
+
+    // Balanço vertical da colheita madura (mesmo valor no desenho e na mira)
+    function ripeCropBob(tx, ty, animTick) {
+      return Math.sin(animTick * 0.08 + tx + ty) * 0.02;
     }
 
     function renderScene(state, runtime, camCfg) {
@@ -4120,7 +4162,8 @@
       const { eye, target, focus } = computeCameraVectors(state, camCfg, runtime.walkPhase || 0);
       const windAmp = state.weather === 'rainy' ? 0.085 : 0.045;
       const uTimeVal = runtime.animTick * 0.016;
-      const dirToRotY = { down: 0, right: -Math.PI / 2, up: Math.PI, left: Math.PI / 2 };
+      const dirToRotY = DIR_TO_ROT_Y;
+      lastAnimTick = runtime.animTick || 0;
       const playerGroundY = getPlayerWalkHeight(state.player.x + 0.5, state.player.y + 0.5, state.tiles);
       const playerSwimming = playerGroundY < -0.2;
       const playerJumpY = camCfg.jumpY || 0;
@@ -4391,22 +4434,21 @@
         const wx = tx + 0.5;
         const wz = ty + 0.5;
         const wy = getTileWeightsAndHeight(wx, wz, state.tiles).h;
-        const bob = Math.sin(runtime.animTick * 0.08 + tx + ty) * 0.02;
-        drawRipeCropBySpecies(plot.crop.id, wx, wy, wz, bob, windAmp);
+        drawRipeCropBySpecies(plot.crop.id, wx, wy, wz, ripeCropBob(tx, ty, runtime.animTick), windAmp);
       }
 
-      // 4. Contorno sutil de bloco/objeto focado (estilo Minecraft!)
+      // 4. Contorno do alvo (estilo Minecraft): caixa justa do modelo mirado = a mesma área que a mira testa
       if (runtime.targetTile3D) {
-        const mx = runtime.targetTile3D.x + 0.5;
-        const mz = runtime.targetTile3D.y + 0.5;
-        const tTarget = state.tiles[runtime.targetTile3D.y] && state.tiles[runtime.targetTile3D.y][runtime.targetTile3D.x];
-        const my = (tTarget === TILES.HOUSE_FLOOR || tTarget === TILES.DOOR || DATA.FURNITURE_TILES.has(tTarget))
-          ? HOUSE_FLOOR_Y
-          : Math.max(-0.14, getTileWeightsAndHeight(mx, mz, state.tiles).h);
-        if (runtime.targetTile3D.tall) {
-          const hScale = runtime.targetTile3D.boxH || 0.9;
-          bindAttribAndDraw(meshes.selector_tall, [mx, my, mz], [1, hScale, 1], 0, [1, 1, 1], { unlit: true, alpha: 0.55 });
+        if (runtime.targetTile3D.box) {
+          drawSelectionBox(runtime.targetTile3D.box);
         } else {
+          // Chão/água: quadrado do tile
+          const mx = runtime.targetTile3D.x + 0.5;
+          const mz = runtime.targetTile3D.y + 0.5;
+          const tTarget = state.tiles[runtime.targetTile3D.y] && state.tiles[runtime.targetTile3D.y][runtime.targetTile3D.x];
+          const my = (tTarget === TILES.HOUSE_FLOOR || tTarget === TILES.DOOR || DATA.FURNITURE_TILES.has(tTarget))
+            ? HOUSE_FLOOR_Y
+            : Math.max(-0.14, getTileWeightsAndHeight(mx, mz, state.tiles).h);
           bindAttribAndDraw(meshes.selector, [mx, my + 0.015, mz], [1, 1, 1], 0, [1, 1, 1], { unlit: true, alpha: 0.62 });
         }
       }
@@ -4438,21 +4480,8 @@
           aniIdx++;
           continue;
         }
-        const ax = ani.x + 0.5, az = ani.y + 0.5;
-        const tx = Math.max(0, Math.min(MAP_WIDTH - 1, Math.round(ani.x)));
-        const tz = Math.max(0, Math.min(MAP_HEIGHT - 1, Math.round(ani.y)));
-        const inWater = state.tiles[tz][tx] === TILES.WATER;
-        const gy = inWater
-          ? -0.20 + Math.sin(runtime.animTick * 0.08 + aniIdx) * 0.015
-          : Math.max(-0.02, getTileWeightsAndHeight(ax, az, state.tiles).h);
-        const isSmallBird = ani.species === 'chicken' || ani.species === 'duck';
-        const hop = ani.moving && !inWater
-          ? Math.abs(Math.sin((ani.walkPhase || 0) * 4.5)) * (isSmallBird ? 0.055 : 0.024)
-          : 0;
-        const pitchSway = ani.moving
-          ? Math.sin((ani.walkPhase || 0) * 4.5) * 0.05
-          : Math.max(0, Math.sin(runtime.animTick * 0.045 + aniIdx * 1.9)) * (isSmallBird ? 0.16 : 0.07);
-        bindAttribAndDraw(amesh, [ax, gy + hop, az], [1, 1, 1], ani.rotY || 0, [1, 1, 1], { rotX: pitchSway });
+        const pose = animalPose(state, ani, aniIdx, runtime.animTick);
+        bindAttribAndDraw(amesh, [pose.x, pose.y, pose.z], WHITE, pose.rotY, WHITE, { rotX: pose.rotX });
         aniIdx++;
       }
 
@@ -4500,32 +4529,82 @@
       bindVao(null);
     }
 
-    function drawCharacter3D(wx, wy, wz, rotY, walkPhase, swingTimer, opts) {
+    // 12 arestas finas em volta da caixa [minX, minY, minZ, maxX, maxY, maxZ]
+    const SELECTION_EDGE_OPTS = { unlit: true, alpha: 0.6 };
+    function drawSelectionBox(b) {
+      const pad = 0.012, th = 0.022;
+      const x0 = b[0] - pad, y0 = b[1] - pad, z0 = b[2] - pad;
+      const x1 = b[3] + pad, y1 = b[4] + pad, z1 = b[5] + pad;
+      const cx = (x0 + x1) * 0.5, cy = (y0 + y1) * 0.5, cz = (z0 + z1) * 0.5;
+      const sx = x1 - x0 + th, sy = y1 - y0 + th, sz = z1 - z0 + th;
+      const edge = meshes.selector_edge;
+      for (const y of [y0, y1]) {
+        for (const z of [z0, z1]) bindAttribAndDraw(edge, [cx, y, z], [sx, th, th], 0, WHITE, SELECTION_EDGE_OPTS);
+        for (const x of [x0, x1]) bindAttribAndDraw(edge, [x, y, cz], [th, th, sz], 0, WHITE, SELECTION_EDGE_OPTS);
+      }
+      for (const x of [x0, x1]) {
+        for (const z of [z0, z1]) bindAttribAndDraw(edge, [x, cy, z], [th, sy, th], 0, WHITE, SELECTION_EDGE_OPTS);
+      }
+    }
+
+    // Peças do personagem: { mesh, pos, scale, tint, rotX }. O desenho e a mira (NPCs) usam a mesma lista.
+    const TOOL_SCALE = [0.82, 0.82, 0.82];
+    function characterParts(wx, wy, wz, rotY, walkPhase, swingTimer, opts) {
       const bob = walkPhase > 0 ? Math.abs(Math.sin(walkPhase * 0.45)) * 0.06 : 0;
       const stride = walkPhase > 0 ? Math.sin(walkPhase * 0.45) * 0.09 : 0;
       const armSwing = swingTimer > 0 ? 0.22 : -stride;
       const c = Math.cos(rotY), s = Math.sin(rotY);
       const off = (lx, ly, lz) => [wx + lx * c - lz * s, wy + ly, wz + lx * s + lz * c];
+      const body = [wx, wy + bob, wz];
 
-      bindAttribAndDraw(meshes.char_leg, off(-0.11, 0.28, stride), [1, 1, 1], rotY);
-      bindAttribAndDraw(meshes.char_leg, off(0.11, 0.28, -stride), [1, 1, 1], rotY);
-      bindAttribAndDraw(meshes.char_arm, off(-0.26, 0.58 + bob, -armSwing), [1, 1, 1], rotY, opts.shirt);
-      bindAttribAndDraw(meshes.char_arm, off(0.26, 0.58 + bob, armSwing), [1, 1, 1], rotY, opts.shirt);
-      bindAttribAndDraw(meshes.char_torso, [wx, wy + bob, wz], [1, 1, 1], rotY, opts.shirt);
+      const parts = [
+        { mesh: meshes.char_leg, pos: off(-0.11, 0.28, stride), scale: WHITE, tint: WHITE, rotX: 0 },
+        { mesh: meshes.char_leg, pos: off(0.11, 0.28, -stride), scale: WHITE, tint: WHITE, rotX: 0 },
+        { mesh: meshes.char_arm, pos: off(-0.26, 0.58 + bob, -armSwing), scale: WHITE, tint: opts.shirt, rotX: 0 },
+        { mesh: meshes.char_arm, pos: off(0.26, 0.58 + bob, armSwing), scale: WHITE, tint: opts.shirt, rotX: 0 },
+        { mesh: meshes.char_torso, pos: body, scale: WHITE, tint: opts.shirt, rotX: 0 }
+      ];
       if (opts.hasPack) {
-        bindAttribAndDraw(meshes.char_pack, [wx, wy + bob, wz], [1, 1, 1], rotY);
-        bindAttribAndDraw(meshes.char_scarf, [wx, wy + bob, wz], [1, 1, 1], rotY);
+        parts.push({ mesh: meshes.char_pack, pos: body, scale: WHITE, tint: WHITE, rotX: 0 });
+        parts.push({ mesh: meshes.char_scarf, pos: body, scale: WHITE, tint: WHITE, rotX: 0 });
       }
-      bindAttribAndDraw(meshes.char_head, [wx, wy + bob, wz], [1, 1, 1], rotY);
-      bindAttribAndDraw(meshes.char_hair, [wx, wy + bob, wz], [1, 1, 1], rotY, opts.hair);
-      if (opts.hasHat) {
-        bindAttribAndDraw(meshes.char_hat, [wx, wy + bob, wz], [1, 1, 1], rotY);
-      }
+      parts.push({ mesh: meshes.char_head, pos: body, scale: WHITE, tint: WHITE, rotX: 0 });
+      parts.push({ mesh: meshes.char_hair, pos: body, scale: WHITE, tint: opts.hair, rotX: 0 });
+      if (opts.hasHat) parts.push({ mesh: meshes.char_hat, pos: body, scale: WHITE, tint: WHITE, rotX: 0 });
       if (opts.toolMesh) {
         const swingX = swingTimer > 0 ? 1.15 : 0.45;
-        bindAttribAndDraw(opts.toolMesh, off(0.28, 0.34 + bob, 0.14 + armSwing), [0.82, 0.82, 0.82], rotY, [1, 1, 1], { rotX: swingX });
+        parts.push({ mesh: opts.toolMesh, pos: off(0.28, 0.34 + bob, 0.14 + armSwing), scale: TOOL_SCALE, tint: WHITE, rotX: swingX });
+      }
+      return parts;
+    }
+
+    function drawCharacter3D(wx, wy, wz, rotY, walkPhase, swingTimer, opts) {
+      for (const p of characterParts(wx, wy, wz, rotY, walkPhase, swingTimer, opts)) {
+        bindAttribAndDraw(p.mesh, p.pos, p.scale, rotY, p.tint, { rotX: p.rotX });
       }
     }
+
+    // Pose do bichinho (posição, giro e balanço): a mesma no desenho e na mira
+    function animalPose(state, ani, aniIdx, animTick) {
+      const ax = ani.x + 0.5, az = ani.y + 0.5;
+      const tx = Math.max(0, Math.min(MAP_WIDTH - 1, Math.round(ani.x)));
+      const tz = Math.max(0, Math.min(MAP_HEIGHT - 1, Math.round(ani.y)));
+      const inWater = state.tiles[tz][tx] === TILES.WATER;
+      const gy = inWater
+        ? -0.20 + Math.sin(animTick * 0.08 + aniIdx) * 0.015
+        : Math.max(-0.02, getTileWeightsAndHeight(ax, az, state.tiles).h);
+      const isSmallBird = ani.species === 'chicken' || ani.species === 'duck';
+      const hop = ani.moving && !inWater
+        ? Math.abs(Math.sin((ani.walkPhase || 0) * 4.5)) * (isSmallBird ? 0.055 : 0.024)
+        : 0;
+      const pitchSway = ani.moving
+        ? Math.sin((ani.walkPhase || 0) * 4.5) * 0.05
+        : Math.max(0, Math.sin(animTick * 0.045 + aniIdx * 1.9)) * (isSmallBird ? 0.16 : 0.07);
+      return { x: ax, y: gy + hop, z: az, rotY: ani.rotY || 0, rotX: pitchSway };
+    }
+
+    // NPCs são desenhados parados (sem passada) e sem mochila/chapéu
+    const NPC_PICK_OPTS = { shirt: [1, 1, 1], hair: [1, 1, 1], hasHat: false, hasPack: false, toolMesh: null };
 
     function getScreenRay(screenX, screenY) {
       const ndcX = (screenX / Math.max(1, lastWidth)) * 2 - 1;
@@ -4563,141 +4642,343 @@
       return tMin;
     }
 
-    function raycastTarget(screenX, screenY, state, maxReach = 5.2) {
-      const ray = getScreenRay(screenX, screenY);
-      if (!ray || !state) return null;
+    // -------------------- MIRA EXATA (hitbox = modelo desenhado) --------------------
+    // O raio testa os triângulos do próprio modelo que aparece na tela, não uma caixa aproximada:
+    // mirar no vão ao lado do tronco, acima da pedra ou atrás da copa não seleciona o objeto.
+    const pickDataCache = new WeakMap();
+    function getPickData(src) {
+      const v = src.rawVerts || src.verts || [];
+      let d = pickDataCache.get(src);
+      if (d && d.n === v.length) return d;
+      let minX = Infinity, minY = Infinity, minZ = Infinity;
+      let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+      for (let i = 0; i < v.length; i += 13) {
+        const x = v[i], y = v[i + 1], z = v[i + 2];
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (y < minY) minY = y; if (y > maxY) maxY = y;
+        if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+      }
+      d = { v, n: v.length, b: [minX, minY, minZ, maxX, maxY, maxZ] };
+      pickDataCache.set(src, d);
+      return d;
+    }
 
-      let bestHit = null;
-      let bestT = maxReach;
+    // Leva o raio do mundo para o espaço local do modelo, desfazendo (na ordem inversa) o que o shader
+    // faz: escala -> giro X -> giro Y -> translação. O parâmetro t continua medido no mundo.
+    const localRay = { ox: 0, oy: 0, oz: 0, dx: 0, dy: 0, dz: 0 };
+    function toLocalRay(ray, ox, oy, oz, scale, rotY, rotX) {
+      const cy = Math.cos(rotY), sy = Math.sin(rotY);
+      const px = ray.ox - ox, py = ray.oy - oy, pz = ray.oz - oz;
+      let lx = px * cy + pz * sy, ly = py, lz = -px * sy + pz * cy;
+      let dx = ray.dx * cy + ray.dz * sy, dy = ray.dy, dz = -ray.dx * sy + ray.dz * cy;
+      if (Math.abs(rotX) > 0.001) {
+        const cx = Math.cos(rotX), sx = Math.sin(rotX);
+        const ly2 = ly * cx + lz * sx, lz2 = -ly * sx + lz * cx;
+        const dy2 = dy * cx + dz * sx, dz2 = -dy * sx + dz * cx;
+        ly = ly2; lz = lz2; dy = dy2; dz = dz2;
+      }
+      const sX = typeof scale === 'number' ? scale : scale[0];
+      const sY = typeof scale === 'number' ? scale : scale[1];
+      const sZ = typeof scale === 'number' ? scale : scale[2];
+      localRay.ox = lx / sX; localRay.oy = ly / sY; localRay.oz = lz / sZ;
+      localRay.dx = dx / sX; localRay.dy = dy / sY; localRay.dz = dz / sZ;
+      return localRay;
+    }
+
+    // Folhagem (material WAXY_FOLIAGE, metallic 1.5) colada na câmera some por dithering no shader;
+    // a mira ignora as mesmas folhas para não "pegar" algo invisível.
+    const FOLIAGE_FADE_T = 0.68;
+    function isFoliageVert(v, i) { return v[i + 12] > 1.2; }
+
+    // Möller–Trumbore dos dois lados (o mundo desenha sem back-face culling)
+    function rayTriangles(lr, v, maxT, worldRay, skipFoliage) {
+      let best = maxT;
+      let hit = false;
+      const ox = lr.ox, oy = lr.oy, oz = lr.oz, dx = lr.dx, dy = lr.dy, dz = lr.dz;
+      for (let i = 0; i + 38 < v.length; i += 39) {
+        const foliage = isFoliageVert(v, i);
+        if (foliage && skipFoliage) continue;
+        const ax = v[i], ay = v[i + 1], az = v[i + 2];
+        const e1x = v[i + 13] - ax, e1y = v[i + 14] - ay, e1z = v[i + 15] - az;
+        const e2x = v[i + 26] - ax, e2y = v[i + 27] - ay, e2z = v[i + 28] - az;
+        const px = dy * e2z - dz * e2y, py = dz * e2x - dx * e2z, pz = dx * e2y - dy * e2x;
+        const det = e1x * px + e1y * py + e1z * pz;
+        if (det > -1e-12 && det < 1e-12) continue;
+        const inv = 1 / det;
+        const tx = ox - ax, ty = oy - ay, tz = oz - az;
+        const u = (tx * px + ty * py + tz * pz) * inv;
+        if (u < 0 || u > 1) continue;
+        const qx = ty * e1z - tz * e1y, qy = tz * e1x - tx * e1z, qz = tx * e1y - ty * e1x;
+        const w = (dx * qx + dy * qy + dz * qz) * inv;
+        if (w < 0 || u + w > 1) continue;
+        const t = (e2x * qx + e2y * qy + e2z * qz) * inv;
+        if (t <= 0.05 || t >= best) continue;
+        if (foliage && t < FOLIAGE_FADE_T && worldRay.oy + worldRay.dy * t > worldRay.oy - 0.45) continue;
+        best = t;
+        hit = true;
+      }
+      return hit ? best : null;
+    }
+
+    // Peça de mira: [modelo, x, y, z, escala, giroY, giroX?]
+    function pickPart(ray, part, maxT, skipFoliage) {
+      const src = part[0];
+      if (!src) return null;
+      const d = getPickData(src);
+      if (!d.n) return null;
+      const lr = toLocalRay(ray, part[1], part[2], part[3], part[4], part[5] || 0, part[6] || 0);
+      const b = d.b;
+      if (intersectRayAABB(lr, b[0], b[1], b[2], b[3], b[4], b[5], maxT) === null) return null;
+      return rayTriangles(lr, d.v, maxT, ray, skipFoliage);
+    }
+
+    function pickParts(ray, parts, maxT, skipFoliage = false) {
+      let best = null;
+      for (const part of parts) {
+        const t = pickPart(ray, part, best !== null ? best : maxT, skipFoliage);
+        if (t !== null && (best === null || t < best)) best = t;
+      }
+      return best;
+    }
+
+    // Caixa justa (no mundo) das peças: é o contorno desenhado em volta do alvo
+    function partsWorldBox(parts) {
+      const out = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+      for (const part of parts) {
+        if (!part[0]) continue;
+        const v = getPickData(part[0]).v;
+        const sc = part[4];
+        const sX = typeof sc === 'number' ? sc : sc[0];
+        const sY = typeof sc === 'number' ? sc : sc[1];
+        const sZ = typeof sc === 'number' ? sc : sc[2];
+        const rotY = part[5] || 0, rotX = part[6] || 0;
+        const cy = Math.cos(rotY), sy = Math.sin(rotY);
+        const useX = Math.abs(rotX) > 0.001;
+        const cx = Math.cos(rotX), sx = Math.sin(rotX);
+        for (let i = 0; i < v.length; i += 13) {
+          let x = v[i] * sX, y = v[i + 1] * sY, z = v[i + 2] * sZ;
+          if (useX) { const y2 = y * cx - z * sx; z = y * sx + z * cx; y = y2; }
+          const wx = x * cy - z * sy + part[1];
+          const wy = y + part[2];
+          const wz = x * sy + z * cy + part[3];
+          if (wx < out[0]) out[0] = wx; if (wx > out[3]) out[3] = wx;
+          if (wy < out[1]) out[1] = wy; if (wy > out[4]) out[4] = wy;
+          if (wz < out[2]) out[2] = wz; if (wz > out[5]) out[5] = wz;
+        }
+      }
+      return out[0] <= out[3] ? out : null;
+    }
+
+    // Cercas colocadas pelo jogador: geometria depende das vizinhas conectadas
+    const fencePickCache = new Map();
+    function fencePickProto(state, fx, fy) {
+      const c = WORLD.getFenceConnections(state.tiles, state.objects, fx, fy);
+      const key = `${fx},${fy}:${c.n ? 1 : 0}${c.s ? 1 : 0}${c.w ? 1 : 0}${c.e ? 1 : 0}`;
+      let mb = fencePickCache.get(key);
+      if (!mb) {
+        if (fencePickCache.size > 256) fencePickCache.clear();
+        mb = new MeshBuilder(MAT.ROUGH_WOOD);
+        appendConnectedFence(mb, fx, fy, state.tiles, c, false);
+        fencePickCache.set(key, mb);
+      }
+      return mb;
+    }
+
+    // Copa dissolvida pelo shader porque a câmera está encostada nela: não bloqueia a mira
+    function treeCanopyHidden(tx, ty) {
+      const cx = tx + 0.5, cz = ty + 0.5;
+      for (let i = 0; i < 16; i += 4) {
+        if (nearTreesBuf[i + 3] >= 0.5 && Math.abs(nearTreesBuf[i] - cx) < 1e-3 && Math.abs(nearTreesBuf[i + 1] - cz) < 1e-3) return true;
+      }
+      return false;
+    }
+
+    function cropPickParts(state, tx, ty, crop) {
+      const wx = tx + 0.5, wz = ty + 0.5;
+      const wy = getTileWeightsAndHeight(wx, wz, state.tiles).h;
+      const st = cropStage(crop);
+      if (st >= 0 && st <= 2) return meshes[`crop_${st}`] ? [[meshes[`crop_${st}`], wx, wy + 0.02, wz, 1, 0]] : null;
+      if (st === 3) {
+        const parts = ripeCropParts(crop.id, wx, wy, wz, ripeCropBob(tx, ty, lastAnimTick));
+        return parts.length ? parts.map((p) => [p.mesh, p.pos[0], p.pos[1], p.pos[2], 1, 0]) : null;
+      }
+      return null;
+    }
+
+    function groundSurfaceY(rx, rz, gt, tiles) {
+      if (gt === TILES.WATER) return -0.14;
+      if (gt === TILES.HOUSE_FLOOR || gt === TILES.DOOR) return getPlayerWalkHeight(rx, rz, tiles);
+      return getTileWeightsAndHeight(rx, rz, tiles).h;
+    }
+
+    function groundTileAt(state, rx, rz) {
+      const gx = Math.floor(rx), gz = Math.floor(rz);
+      if (gx < 0 || gx >= MAP_WIDTH || gz < 0 || gz >= MAP_HEIGHT) return null;
+      return state.tiles[gz][gx];
+    }
+
+    // Tiles ocupados por algo sólido: mirar o chão desse tile é errar o objeto
+    function isSolidPickTile(tile, tx, ty) {
+      return tile === TILES.SHOP_COUNTER || tile === TILES.SHIPPING_BIN || tile === TILES.WELL ||
+        !!FURNITURE_PICK[tile] || !!(WORLD.isStructureTile && WORLD.isStructureTile(tx, ty));
+    }
+
+    // Distância padrão de alcance (olho do jogador -> ponto exato que a mira acerta)
+    const DEFAULT_REACH = 3.5;
+
+    function raycastTarget(screenX, screenY, state, reach = DEFAULT_REACH) {
+      const ray = getScreenRay(screenX, screenY);
+      if (!ray || !state || !state.player) return null;
+
+      // O alcance é medido a partir do olho do jogador (vale para 1ª e 3ª pessoa)
+      const pX = state.player.x + 0.5, pZ = state.player.y + 0.5;
+      const reachEye = [pX, getPlayerWalkHeight(pX, pZ, state.tiles) + 1.02, pZ];
+      const camToPlayer = Math.hypot(ray.ox - reachEye[0], ray.oy - reachEye[1], ray.oz - reachEye[2]);
+      // Nada além deste t pode estar dentro do alcance (desigualdade triangular)
+      const maxT = camToPlayer + reach;
+
+      let bestT = maxT;
+      let best = null;
+      const consider = (t, hit, parts, box) => {
+        if (t === null || t >= bestT) return;
+        bestT = t;
+        best = { hit, parts: parts || null, box: box || null };
+      };
 
       for (const [id, pos] of Object.entries(state.npcStates || {})) {
-        const gy = Math.max(0, getTileWeightsAndHeight(pos.x + 0.5, pos.y + 0.5, state.tiles).h);
-        const t = intersectRayAABB(ray, pos.x + 0.16, gy, pos.y + 0.16, pos.x + 0.84, gy + 1.15, pos.y + 0.84, bestT);
-        if (t !== null && t < bestT) {
-          bestT = t;
-          bestHit = { x: Math.round(pos.x), y: Math.round(pos.y), kind: 'npc', npcId: id, tall: true, boxH: 1.05, dist: t };
-        }
+        const nx = pos.x + 0.5, nz = pos.y + 0.5;
+        const ny = Math.max(0, getTileWeightsAndHeight(nx, nz, state.tiles).h);
+        const rotY = DIR_TO_ROT_Y[pos.dir] || 0;
+        const parts = characterParts(nx, ny, nz, rotY, 0, 0, NPC_PICK_OPTS)
+          .map((p) => [p.mesh, p.pos[0], p.pos[1], p.pos[2], p.scale, rotY, p.rotX]);
+        consider(pickParts(ray, parts, bestT), { x: Math.round(pos.x), y: Math.round(pos.y), kind: 'npc', npcId: id }, parts);
       }
 
+      let aniIdx = 0;
       for (const [id, ani] of Object.entries(state.animalStates || {})) {
-        const aDef = (ANIMALS && ANIMALS[ani.species]) || { boxW: 0.7, boxH: 0.7 };
-        const half = (aDef.boxW || 0.7) * 0.5;
-        const ax = ani.x + 0.5, az = ani.y + 0.5;
-        const gy = Math.max(-0.22, getTileWeightsAndHeight(ax, az, state.tiles).h);
-        const t = intersectRayAABB(ray, ax - half, gy, az - half, ax + half, gy + (aDef.boxH || 0.7), az + half, bestT);
-        if (t !== null && t < bestT) {
-          bestT = t;
-          bestHit = { x: Math.round(ani.x), y: Math.round(ani.y), kind: 'animal', animalId: id, tall: true, boxH: aDef.boxH || 0.7, dist: t };
+        const amesh = meshes[`animal_${ani.species}`];
+        if (amesh) {
+          const pose = animalPose(state, ani, aniIdx, lastAnimTick);
+          const parts = [[amesh, pose.x, pose.y, pose.z, 1, pose.rotY, pose.rotX]];
+          consider(pickParts(ray, parts, bestT), { x: Math.round(ani.x), y: Math.round(ani.y), kind: 'animal', animalId: id }, parts);
         }
+        aniIdx++;
       }
 
-      const minTx = Math.max(0, Math.floor(ray.ox - maxReach - 1));
-      const maxTx = Math.min(MAP_WIDTH - 1, Math.ceil(ray.ox + maxReach + 1));
-      const minTy = Math.max(0, Math.floor(ray.oz - maxReach - 1));
-      const maxTy = Math.min(MAP_HEIGHT - 1, Math.ceil(ray.oz + maxReach + 1));
+      // Tiles ao longo do raio (da câmera até o limite do alcance), com folga para copas largas
+      const endX = ray.ox + ray.dx * maxT, endZ = ray.oz + ray.dz * maxT;
+      const PAD = 2;
+      const minTx = Math.max(0, Math.floor(Math.min(ray.ox, endX)) - PAD);
+      const maxTx = Math.min(MAP_WIDTH - 1, Math.floor(Math.max(ray.ox, endX)) + PAD);
+      const minTy = Math.max(0, Math.floor(Math.min(ray.oz, endZ)) - PAD);
+      const maxTy = Math.min(MAP_HEIGHT - 1, Math.floor(Math.max(ray.oz, endZ)) + PAD);
 
       for (let ty = minTy; ty <= maxTy; ty++) {
         for (let tx = minTx; tx <= maxTx; tx++) {
-          const gy = Math.max(-0.1, getTileWeightsAndHeight(tx + 0.5, ty + 0.5, state.tiles).h);
           const key = `${tx},${ty}`;
           const obj = state.objects[key];
           if (obj) {
-            const boxH = obj.type === 'tree' ? 2.1 : obj.type === 'scarecrow' ? 1.1 : obj.type === 'rock' ? 0.62 : obj.type === 'wood_fence' ? 0.9 : 0.48;
-            const pad = obj.type === 'tree' ? 0.18 : 0.10;
-            const t = intersectRayAABB(ray, tx + pad, gy, ty + pad, tx + 1 - pad, gy + boxH, ty + 1 - pad, bestT);
-            if (t !== null && t < bestT) {
-              bestT = t;
-              bestHit = { x: tx, y: ty, kind: obj.type, tall: true, boxH: Math.min(1.35, boxH), dist: t };
+            const parts = obj.type === 'wood_fence'
+              ? [[fencePickProto(state, tx, ty), 0, 0, 0, 1, 0]]
+              : objectParts(state, tx, ty, obj);
+            if (parts) {
+              const skipFoliage = obj.type === 'tree' && treeCanopyHidden(tx, ty);
+              consider(pickParts(ray, parts, bestT, skipFoliage), { x: tx, y: ty, kind: obj.type }, parts);
+            } else {
+              // Objeto sem modelo 3D: caixa do tile
+              const gy = Math.max(-0.1, getTileWeightsAndHeight(tx + 0.5, ty + 0.5, state.tiles).h);
+              const boxH = obj.type === 'scarecrow' ? 1.1 : 0.48;
+              const box = [tx + 0.1, gy, ty + 0.1, tx + 0.9, gy + boxH, ty + 0.9];
+              consider(intersectRayAABB(ray, box[0], box[1], box[2], box[3], box[4], box[5], bestT), { x: tx, y: ty, kind: obj.type }, null, box);
             }
           }
 
           const plot = state.tilled[key];
           if (plot && plot.crop) {
-            const cH = plot.crop.ready ? 0.55 : 0.30;
-            const t = intersectRayAABB(ray, tx + 0.14, gy, ty + 0.14, tx + 0.86, gy + cH, ty + 0.86, bestT);
-            if (t !== null && t < bestT) {
-              bestT = t;
-              bestHit = { x: tx, y: ty, kind: plot.crop.ready ? 'ripe_crop' : 'crop', tall: plot.crop.ready, boxH: 0.52, dist: t };
-            }
+            const parts = cropPickParts(state, tx, ty, plot.crop);
+            if (parts) consider(pickParts(ray, parts, bestT), { x: tx, y: ty, kind: plot.crop.ready ? 'ripe_crop' : 'crop' }, parts);
           }
 
           const tile = state.tiles[ty][tx];
+          const cx = tx + 0.5, cz = ty + 0.5;
           if (tile === TILES.DOOR) {
-            const t = intersectRayAABB(ray, tx, 0, ty, tx + 1, 1.85, ty + 1.18, bestT);
-            if (t !== null && t < bestT) {
-              bestT = t;
-              bestHit = { x: tx, y: ty, kind: 'door', tall: true, boxH: 1.5, dist: t };
-            }
+            const box = [tx, 0, ty, tx + 1, 1.85, ty + 1.18];
+            consider(intersectRayAABB(ray, box[0], box[1], box[2], box[3], box[4], box[5], bestT), { x: tx, y: ty, kind: 'door' }, null, box);
           } else if (tile === TILES.SHOP_COUNTER) {
-            const t = intersectRayAABB(ray, tx, 0, ty + 0.12, tx + 1, 1.35, ty + 1.05, bestT);
-            if (t !== null && t < bestT) {
-              bestT = t;
-              bestHit = { x: tx, y: ty, kind: 'shop', tall: true, boxH: 0.95, dist: t };
-            }
+            const parts = [[pickProtos.shop_counter, cx, 0, cz, 1, 0]];
+            consider(pickParts(ray, parts, bestT), { x: tx, y: ty, kind: 'shop' }, parts);
           } else if (tile === TILES.SHIPPING_BIN) {
-            const t = intersectRayAABB(ray, tx + 0.05, 0, ty + 0.05, tx + 0.95, 0.92, ty + 0.95, bestT);
-            if (t !== null && t < bestT) {
-              bestT = t;
-              bestHit = { x: tx, y: ty, kind: 'shipping_bin', tall: true, boxH: 0.88, dist: t };
-            }
+            const parts = [[pickProtos.shipping_bin, cx, 0, cz, 1, 0]];
+            consider(pickParts(ray, parts, bestT), { x: tx, y: ty, kind: 'shipping_bin' }, parts);
           } else if (tile === TILES.WELL) {
-            const t = intersectRayAABB(ray, tx + 0.05, 0, ty + 0.05, tx + 0.95, 1.45, ty + 0.95, bestT);
-            if (t !== null && t < bestT) {
-              bestT = t;
-              bestHit = { x: tx, y: ty, kind: 'well', tall: true, boxH: 1.15, dist: t };
-            }
+            const parts = [[pickProtos.well, cx, 0, cz, 1, 0]];
+            consider(pickParts(ray, parts, bestT), { x: tx, y: ty, kind: 'well' }, parts);
           } else if (FURNITURE_PICK[tile]) {
             const fp = FURNITURE_PICK[tile];
-            const t = intersectRayAABB(ray, tx + 0.04, 0, ty + 0.04, tx + 0.96, HOUSE_FLOOR_Y + fp.h, ty + 0.96, bestT);
-            if (t !== null && t < bestT) {
-              bestT = t;
-              bestHit = { x: tx, y: ty, kind: fp.kind, tall: true, boxH: fp.h, dist: t };
-            }
+            const box = [tx + 0.04, 0, ty + 0.04, tx + 0.96, HOUSE_FLOOR_Y + fp.h, ty + 0.96];
+            consider(intersectRayAABB(ray, box[0], box[1], box[2], box[3], box[4], box[5], bestT), { x: tx, y: ty, kind: fp.kind }, null, box);
           } else if (tile === TILES.HOUSE_WALL || tile === TILES.SHOP_WALL || tile === TILES.CLIFF) {
             const t = intersectRayAABB(ray, tx, 0, ty, tx + 1, tile === TILES.CLIFF ? 4.6 : 2.2, ty + 1, bestT);
-            if (t !== null && t < bestT) {
-              bestT = t;
-              bestHit = { x: tx, y: ty, kind: 'wall', tall: true, boxH: 1, dist: t };
-            }
+            consider(t, { x: tx, y: ty, kind: 'wall' });
           } else if (WORLD.isStructureTile && WORLD.isStructureTile(tx, ty)) {
             const b = WORLD.getBuildingAtTile(tx, ty);
             const hHit = b ? (b.interactY || 2.0) : 0.95;
-            const t = intersectRayAABB(ray, tx + 0.04, 0, ty + 0.04, tx + 0.96, hHit, ty + 0.96, bestT);
-            if (t !== null && t < bestT) {
-              bestT = t;
-              bestHit = {
-                x: tx,
-                y: ty,
-                kind: b ? (b.kind === 'well' ? 'well' : 'building') : 'pasture_fence',
-                buildingId: b ? b.id : null,
-                tall: true,
-                boxH: Math.min(1.45, hHit),
-                dist: t
-              };
-            }
+            const box = [tx + 0.04, 0, ty + 0.04, tx + 0.96, hHit, ty + 0.96];
+            consider(intersectRayAABB(ray, box[0], box[1], box[2], box[3], box[4], box[5], bestT), {
+              x: tx,
+              y: ty,
+              kind: b ? (b.kind === 'well' ? 'well' : 'building') : 'pasture_fence',
+              buildingId: b ? b.id : null
+            }, null, box);
           }
         }
       }
 
+      // Chão/água: o primeiro ponto do raio que fica abaixo da superfície (refinado por bisseção)
+      let prevDist = 0.25;
       for (let dist = 0.25; dist <= bestT; dist += 0.065) {
         const rx = ray.ox + ray.dx * dist;
         const ry = ray.oy + ray.dy * dist;
         const rz = ray.oz + ray.dz * dist;
-        const gx = Math.floor(rx), gz = Math.floor(rz);
-        if (gx < 0 || gx >= MAP_WIDTH || gz < 0 || gz >= MAP_HEIGHT) continue;
-        const gt = state.tiles[gz][gx];
-        const surfY = gt === TILES.WATER ? -0.14
-          : (gt === TILES.HOUSE_FLOOR || gt === TILES.DOOR) ? getPlayerWalkHeight(rx, rz, state.tiles)
-            : getTileWeightsAndHeight(rx, rz, state.tiles).h;
-        if (ry <= surfY + 0.03) {
-          bestHit = { x: gx, y: gz, kind: gt === TILES.WATER ? 'water' : 'ground', tall: false, boxH: 0.05, dist };
+        const gt = groundTileAt(state, rx, rz);
+        if (gt === null) { prevDist = dist; continue; }
+        if (ry <= groundSurfaceY(rx, rz, gt, state.tiles) + 0.03) {
+          let lo = prevDist, hi = dist;
+          for (let k = 0; k < 8 && hi - lo > 1e-4; k++) {
+            const mid = (lo + hi) * 0.5;
+            const mx = ray.ox + ray.dx * mid, my = ray.oy + ray.dy * mid, mz = ray.oz + ray.dz * mid;
+            const mt = groundTileAt(state, mx, mz);
+            if (mt !== null && my <= groundSurfaceY(mx, mz, mt, state.tiles) + 0.03) hi = mid; else lo = mid;
+          }
+          const hx = ray.ox + ray.dx * hi, hz = ray.oz + ray.dz * hi;
+          const gx = Math.floor(hx), gz = Math.floor(hz);
+          const ht = groundTileAt(state, hx, hz);
+          if (ht !== null) {
+            bestT = hi;
+            best = { hit: { x: gx, y: gz, kind: ht === TILES.WATER ? 'water' : 'ground' }, parts: null, box: null };
+          }
           break;
         }
+        prevDist = dist;
       }
 
+      if (!best) return null;
+      const hit = best.hit;
       // Parede na frente: nada atrás dela pode ser mirado
-      if (bestHit && bestHit.kind === 'wall') return null;
-      return bestHit;
+      if (hit.kind === 'wall') return null;
+
+      // Chão de um tile com objeto (vão ao lado do tronco, base da pedra...): errou o objeto, nada é selecionado
+      if (hit.kind === 'ground' || hit.kind === 'water') {
+        if (state.objects[`${hit.x},${hit.y}`]) return null;
+        if (isSolidPickTile(state.tiles[hit.y][hit.x], hit.x, hit.y)) return null;
+      }
+
+      // Fora do alcance (medido até o ponto exato acertado): não pega
+      const px = ray.ox + ray.dx * bestT, py = ray.oy + ray.dy * bestT, pz = ray.oz + ray.dz * bestT;
+      if (Math.hypot(px - reachEye[0], py - reachEye[1], pz - reachEye[2]) > reach) return null;
+
+      const box = best.box || (best.parts ? partsWorldBox(best.parts) : null);
+      return Object.assign(hit, { dist: bestT, point: [px, py, pz], box, tall: !!box });
     }
 
     function screenToTile(screenX, screenY) {
@@ -4727,7 +5008,7 @@
       screenToTile,
       raycastTarget,
       projectToScreen,
-      invalidateWorld: () => { builtSeason = null; objectsBatchKey = ''; },
+      invalidateWorld: () => { builtSeason = null; objectsBatchKey = ''; fencePickCache.clear(); },
       // Diagnóstico (testes): vértices do horizonte distante (colinas, montanhas, bosques de fora)
       debugHorizonVerts: () => (horizonMesh ? horizonMesh.rawVerts : null),
       debugCameraVectors: (state, camCfg) => computeCameraVectors(state, camCfg)
