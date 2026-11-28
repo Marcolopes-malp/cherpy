@@ -3484,7 +3484,87 @@
     }
   }
 
+  // -------------------- VAGALUMES 3D (modelo gerado na Tripo AI) --------------------
+  // Só visual (não vai no save): ~10 vagalumes voam em volta de você nas noites sem chuva (menos no inverno),
+  // escolhendo para onde ir, fugindo quando você chega perto, batendo as asas e piscando a lanterna.
+  const FIREFLY_COUNT = 10;
+  function fireflyNightActive() {
+    if (!renderer3d || runtime.cam.mode === '2d' || !renderer3d.hasFireflyModel || !renderer3d.hasFireflyModel()) return false;
+    if (state.weather === 'rainy' || STATE.getSeasonName(state) === 'Inverno') return false;
+    if (state.timeMinutes < 1130) return false; // a partir das 18:50
+    if (WORLD.isInsideHouse(state.player.x, state.player.y)) return false;
+    if (WORLD.isInsideCave && WORLD.isInsideCave(state.player.x, state.player.y)) return false;
+    return true;
+  }
+  function placeFirefly(f, nearPlayer) {
+    const a = Math.random() * Math.PI * 2, r = nearPlayer ? 2.5 + Math.random() * 7.5 : 3 + Math.random() * 8;
+    f.x = state.player.x + 0.5 + Math.cos(a) * r;
+    f.z = state.player.y + 0.5 + Math.sin(a) * r;
+    f.y = groundY(f.x, f.z) + 0.5 + Math.random() * 1.3;
+    f.vx = 0; f.vy = 0; f.vz = 0;
+    f.goal = null;
+    f.goalTimer = 0;
+    return f;
+  }
+  function updateFireflies(dt) {
+    const list = runtime.fireflies || (runtime.fireflies = []);
+    const active = fireflyNightActive();
+    if (active) {
+      while (list.length < FIREFLY_COUNT) {
+        list.push(placeFirefly({ size: 0.24 + Math.random() * 0.08, fade: 0, t: 0, phase: Math.random() * 6.28, wing: Math.random() * 6.28, rotY: Math.random() * 6.28, tilt: 0, glow: 1, speed: 0.55 + Math.random() * 0.45 }, true));
+      }
+    }
+    const px = state.player.x + 0.5, pz = state.player.y + 0.5;
+    for (let i = list.length - 1; i >= 0; i--) {
+      const f = list[i];
+      f.t += dt;
+      f.fade += ((active ? 1 : 0) - f.fade) * Math.min(1, dt * 1.2);
+      if (!active && f.fade < 0.02) { list.splice(i, 1); continue; }
+      if (Math.hypot(f.x - px, f.z - pz) > 16) { placeFirefly(f, true); f.fade = 0; continue; }
+      // Novo destino de tempos em tempos (perto de onde está e sem se afastar demais de você)
+      f.goalTimer -= dt;
+      const toGoal = f.goal ? Math.hypot(f.goal[0] - f.x, f.goal[2] - f.z) : 0;
+      if (!f.goal || f.goalTimer <= 0 || toGoal < 0.3) {
+        let gx = f.x + (Math.random() - 0.5) * 5, gz = f.z + (Math.random() - 0.5) * 5;
+        const dp = Math.hypot(gx - px, gz - pz);
+        if (dp > 10) { gx = px + (gx - px) * (8 / dp); gz = pz + (gz - pz) * (8 / dp); }
+        f.goal = [gx, groundY(gx, gz) + 0.45 + Math.random() * 1.5, gz];
+        f.goalTimer = 2.5 + Math.random() * 4;
+      }
+      // Foge quando você chega perto
+      const dx = f.x - px, dz = f.z - pz, dpl = Math.hypot(dx, dz);
+      if (dpl < 1.7) {
+        const k = 2.8 / Math.max(0.2, dpl);
+        f.goal = [f.x + dx * k, groundY(f.x, f.z) + 1.2 + Math.random() * 0.8, f.z + dz * k];
+        f.goalTimer = 2;
+      }
+      const gx = f.goal[0] - f.x, gy = f.goal[1] - f.y, gz = f.goal[2] - f.z;
+      const gl = Math.hypot(gx, gy, gz) || 1;
+      const sp = f.speed * (dpl < 1.7 ? 2.2 : 1);
+      const k = Math.min(1, dt * 1.6);
+      f.vx += ((gx / gl) * sp - f.vx) * k;
+      f.vy += ((gy / gl) * sp * 0.6 - f.vy) * k;
+      f.vz += ((gz / gl) * sp - f.vz) * k;
+      f.x += f.vx * dt;
+      f.z += f.vz * dt;
+      f.y += f.vy * dt + Math.sin(f.t * 3.1 + f.phase) * 0.12 * dt; // leve sobe-e-desce
+      f.y = Math.max(f.y, groundY(f.x, f.z) + 0.3);
+      // Vira para onde voa e inclina para a frente quando acelera
+      const hs = Math.hypot(f.vx, f.vz);
+      if (hs > 0.05) {
+        let diff = Math.atan2(-f.vx, f.vz) - f.rotY;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        f.rotY += diff * Math.min(1, dt * 5);
+      }
+      f.tilt += (Math.min(0.5, hs * 0.4) - f.tilt) * Math.min(1, dt * 4);
+      f.wing += dt * 42;
+      f.glow = 0.5 + 0.5 * Math.sin(f.t * 2.3 + f.phase); // lanterna piscando devagar
+    }
+  }
+
   function updateAmbientEffects(dt) {
+    updateFireflies(dt);
     // Fumaça da chaminé da casa (2D e 3D)
     if (Math.random() < dt * 2.2) {
       runtime.particles.push({
@@ -3925,6 +4005,27 @@
     vig.addColorStop(1, 'rgba(22, 14, 10, 0.18)');
     ctx.fillStyle = vig;
     ctx.fillRect(0, 0, viewW, viewH);
+
+    // Halo de luz em volta da lanterna de cada vagalume (entra também no cartão-postal do Modo Foto)
+    if (runtime.fireflies && runtime.fireflies.length && runtime.firefliesDrawn) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      for (const f of runtime.fireflies) {
+        if (f.fade < 0.05) continue;
+        const pt = renderer3d.projectToScreen(f.x, f.y + f.size * 0.29, f.z);
+        if (!pt || !pt.depth || pt.depth > 40) continue;
+        const night = Math.max(0.35, Math.min(1, (state.timeMinutes - 1110) / 120)); // mais forte quando escurece
+        const r = Math.max(9, Math.min(110, (f.size * 1500) / pt.depth)) * (0.8 + 0.35 * f.glow);
+        const a = (0.3 + 0.35 * f.glow) * f.fade * night;
+        const g = ctx.createRadialGradient(pt.x, pt.y, 0, pt.x, pt.y, r);
+        g.addColorStop(0, `rgba(225, 255, 140, ${a.toFixed(3)})`);
+        g.addColorStop(0.35, `rgba(190, 245, 90, ${(a * 0.45).toFixed(3)})`);
+        g.addColorStop(1, 'rgba(160, 230, 60, 0)');
+        ctx.fillStyle = g;
+        ctx.fillRect(pt.x - r, pt.y - r, r * 2, r * 2);
+      }
+      ctx.restore();
+    }
 
     if (runtime.photo) return; // Modo Foto: só a cena (sem nomes nem dicas)
 

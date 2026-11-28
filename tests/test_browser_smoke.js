@@ -243,6 +243,7 @@ const scripts = [
   'src/models_animals.js',
   'src/models_food.js',
   'src/models_nature.js',
+  'src/models_tripo.js',
   'src/renderer3d.js',
   'src/game.js'
 ];
@@ -389,6 +390,13 @@ assert.ok(drawCalls > 10, '3D orbit scene should emit draw calls');
   cs.player.x = 40; cs.player.y = 42;
   r3.renderScene(cs, testRuntime, { mode: 'orbit', yaw: 0, pitch: -0.46, dist: 10.6, hidePlayer: true });
   assert.ok(drawCalls > before + 30, 'Cave and decorations render');
+  // Vagalumes 3D gerados na Tripo AI: corpo, asas e lanterna
+  assert.ok(r3.hasFireflyModel(), 'Firefly model from models_tripo.js is loaded');
+  const ffRuntime = Object.assign({}, testRuntime, { fireflies: [{ x: 40.5, y: 0.9, z: 41.0, size: 0.2, fade: 1, rotY: 0.4, tilt: 0.2, wing: 1, glow: 0.8 }] });
+  const ffBefore = drawCalls;
+  r3.renderScene(cs, ffRuntime, { mode: 'orbit', yaw: 0, pitch: -0.46, dist: 6 });
+  assert.strictEqual(ffRuntime.firefliesDrawn, 1, 'Firefly is drawn');
+  assert.ok(drawCalls - ffBefore > 3);
 }
 // Prévia do alcance do aspersor: com ele na mão (ou mirando um instalado) desenha os 8 blocos da área 3x3
 {

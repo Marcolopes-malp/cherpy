@@ -155,7 +155,14 @@ python3 scripts/build_farm_models.py
 python3 scripts/build_animal_models.py
 python3 scripts/build_food_models.py
 node scripts/build_nature_models.js   # também gera assets/nature_atlas.png
+node scripts/build_tripo_models.js    # modelos da Tripo AI -> src/models_tripo.js + assets/tripo/*.png
 ```
+
+### 🤖 Arte gerada com a Tripo AI
+
+`scripts/tripo.js` usa a API da Tripo (chave `tripo_api` no `.env`, que não vai para o git): `saldo`, `gerar <nome> "<descrição>"`, `status` e `baixar`. O modelo vai para `Pacotes/Tripo/<nome>/model.glb`. Depois, `node scripts/build_tripo_models.js` converte para o jogo, separando o corpo (com textura), as partes que brilham e as asas (que batem).
+
+- **Vagalume** (P1 low-poly, 1.500 faces, 40 créditos): voa em volta de você nas noites sem chuva (fora do inverno), foge quando você chega perto, bate as asas e pisca a lanterna, com halo de luz.
 
 Créditos: *Farm Buildings* e *Stylized Nature MegaKit* por Quaternius (CC0); *Food Kit* por Kenney (CC0); *FarmAnimals_v1* (licença não veio no pacote — confirme antes de publicar o jogo).
 

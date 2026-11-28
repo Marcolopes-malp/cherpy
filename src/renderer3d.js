@@ -2917,6 +2917,73 @@
       natureGpu[alias] = gpu;
     }
 
+    // -------------------- MODELOS GERADOS NA TRIPO AI (vagalume) --------------------
+    // Corpo e asas usam a textura do próprio modelo (no lugar do atlas do MegaKit, só durante o desenho);
+    // a lanterna tem brilho próprio. Sem o arquivo, o jogo segue só com as partículas de vagalume.
+    const TRIPO = root.ValeDourado.TRIPO_MODELS || null;
+    const tripoGpu = {};
+    function setupTripoModel(name) {
+      const m = TRIPO && TRIPO.models && TRIPO.models[name];
+      if (!m) return null;
+      const tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([110, 70, 40, 255]));
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      if (typeof Image !== 'undefined') {
+        const img = new Image();
+        img.onload = () => {
+          gl.bindTexture(gl.TEXTURE_2D, tex);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+          gl.generateMipmap(gl.TEXTURE_2D);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        };
+        img.src = `${m.texture}?v=1`;
+      }
+      const g = { tex };
+      for (const [part, mat] of [['body', NATURE_CUTOUT_MAT], ['wings', NATURE_CUTOUT_MAT], ['glow', GLOW_MAT]]) {
+        const mb = m.parts[part] ? decodeNaturePart(m.parts[part], mat, 1) : null;
+        if (mb && mb.verts.length) g[part] = mb.build(gl);
+      }
+      tripoGpu[name] = g;
+      return g;
+    }
+    // Vagalumes da noite (posições simuladas no game.js): corpo com textura, asas batendo e lanterna acesa
+    function drawFireflies(list, planes, eye, maxDist) {
+      const g = tripoGpu.vagalume;
+      if (!g || !g.body || !list || !list.length) return 0;
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, g.tex);
+      gl.activeTexture(gl.TEXTURE0);
+      let drawn = 0;
+      for (const f of list) {
+        const s = f.size * (f.fade === undefined ? 1 : f.fade);
+        if (s < 0.01) continue;
+        if (Math.hypot(f.x - eye[0], f.z - eye[2]) > maxDist) continue;
+        if (!isBoxVisible(f.x - s, f.y - s * 0.2, f.z - s, f.x + s, f.y + s * 1.2, f.z + s, planes, null, 0)) continue;
+        const opts = { rotX: f.tilt || 0 };
+        bindAttribAndDraw(g.body, [f.x, f.y, f.z], [s, s, s], f.rotY || 0, [1, 1, 1], opts);
+        if (g.wings) {
+          const flap = 0.3 + 0.7 * Math.abs(Math.sin(f.wing || 0));
+          bindAttribAndDraw(g.wings, [f.x, f.y, f.z], [s * flap, s, s], f.rotY || 0, [1, 1, 1], opts);
+        }
+        if (g.glow) {
+          const pulse = 0.75 + 0.45 * (f.glow === undefined ? 1 : f.glow);
+          bindAttribAndDraw(g.glow, [f.x, f.y, f.z], [s, s, s], f.rotY || 0, [pulse, pulse, pulse * 0.9], opts);
+        }
+        drawn++;
+      }
+      if (natureTex) {
+        gl.activeTexture(gl.TEXTURE2);
+        gl.bindTexture(gl.TEXTURE_2D, natureTex);
+        gl.activeTexture(gl.TEXTURE0);
+      }
+      return drawn;
+    }
+
     function resetNatureCounts() {
       for (const name in natureGpu) {
         for (const gp of natureGpu[name].full) gp.count = 0;
@@ -3336,6 +3403,7 @@
       }
       for (let i = 0; i < 3; i++) if (!protoBuilders[`tree_${i}`]) protoBuilders[`tree_${i}`] = buildTreeSpeciesBuilder(i);
       if (NATURE) setupGroundModels();
+      setupTripoModel('vagalume');
 
       const r0 = new MeshBuilder(MAT.ROUGH_STONE);
       r0.addSphere(0, 0.20, 0, 0.38, 0.27, 0.33, 5, 7, [0.58, 0.57, 0.55]);
@@ -5867,6 +5935,8 @@
         runtime.plantsDrawn = gatherGround(viewPlanes, eye, Math.max(18, Math.min(50, FOG_FAR * 0.5)));
         drawNatureInstances(windAmp, [1, 1, 1]);
       }
+      // Vagalumes 3D (modelo da Tripo AI) voando à noite
+      runtime.firefliesDrawn = drawFireflies(runtime.fireflies, viewPlanes, eye, Math.min(CULL_DIST, 40));
       for (const vc of visibleChunks) if (vc.fence) bindAttribAndDraw(vc.fence, [0, 0, 0]);
       for (const vc of visibleChunks) {
         if (vc.farm) bindAttribAndDraw(vc.farm, [0, 0, 0], [1, 1, 1], 0, [1, 1, 1], { wind: windAmp * 0.8 });
@@ -6521,7 +6591,8 @@
       if (ndcX < -1.15 || ndcX > 1.15 || ndcY < -1.15 || ndcY > 1.15) return null;
       return {
         x: (ndcX * 0.5 + 0.5) * lastWidth,
-        y: (0.5 - ndcY * 0.5) * lastHeight
+        y: (0.5 - ndcY * 0.5) * lastHeight,
+        depth: clip[3]
       };
     }
 
@@ -6534,6 +6605,7 @@
       // Diagnóstico (testes): vértices do horizonte distante (colinas, montanhas, bosques de fora)
       debugHorizonVerts: () => (horizonMesh ? horizonMesh.rawVerts : null),
       debugOuterTrees: () => outerTreeGroups.flatMap((g) => g.trees),
+      hasFireflyModel: () => !!(tripoGpu.vagalume && tripoGpu.vagalume.body),
       debugCameraVectors: (state, camCfg) => computeCameraVectors(state, camCfg),
       // Altura do chão onde os pés pisam (relevo, ponte, píer, casa, leito): partículas, nomes, testes
       groundHeightAt: (state, wx, wz) => getPlayerWalkHeight(wx, wz, state.tiles)
