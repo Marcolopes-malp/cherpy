@@ -185,6 +185,11 @@
 
   const SHADOW_VS_SRC = PREC_HEADER + `
     attribute vec3 aPos;
+    attribute vec2 aUv;        // só nas folhas recortadas (sombra com o formato da folha)
+    attribute vec4 aInst;      // instância: (x, y, z, escala)
+    attribute vec4 aInstMisc;  // instância: (giro Y, tom R, G, B das folhas)
+    uniform float uInstanced;
+    varying vec2 vUv;
     uniform mat4 uLightViewProj;
     uniform vec3 uOffset;
     uniform vec3 uScale;
@@ -196,20 +201,23 @@
 
     void main() {
       vec3 p = aPos;
+      vUv = aUv;
       if (abs(uRotZ) > 0.001) {
         float cz = cos(uRotZ);
         float sz = sin(uRotZ);
         p = vec3(p.x * cz - p.y * sz, p.x * sz + p.y * cz, p.z);
       }
       p = p * uScale;
+      if (uInstanced > 0.5) p *= aInst.w;
       if (abs(uRotX) > 0.001) {
         float cx = cos(uRotX);
         float sx = sin(uRotX);
         p = vec3(p.x, p.y * cx - p.z * sx, p.y * sx + p.z * cx);
       }
-      float cy = cos(uRotY);
-      float sy = sin(uRotY);
-      vec3 rp = vec3(p.x * cy - p.z * sy, p.y, p.x * sy + p.z * cy) + uOffset;
+      float yaw = uRotY + (uInstanced > 0.5 ? aInstMisc.x : 0.0);
+      float cy = cos(yaw);
+      float sy = sin(yaw);
+      vec3 rp = vec3(p.x * cy - p.z * sy, p.y, p.x * sy + p.z * cy) + uOffset + (uInstanced > 0.5 ? aInst.xyz : vec3(0.0));
 
       if (uWindStrength > 0.001) {
         float hFactor = clamp(p.y, 0.0, 2.5);
@@ -224,7 +232,11 @@
   `;
 
   const SHADOW_FS_SRC = PREC_HEADER + `
+    varying vec2 vUv;
+    uniform float uCutout;
+    uniform sampler2D uCutTex;
     void main() {
+      if (uCutout > 0.5 && texture2D(uCutTex, vUv).a < 0.45) discard;
       float d = clamp(gl_FragCoord.z, 0.0, 0.9999);
       float r = floor(d * 255.0) / 255.0;
       float rem1 = (d - r) * 255.0;
@@ -240,6 +252,9 @@
     attribute vec2 aUv;
     attribute vec3 aColor;
     attribute vec2 aMat;
+    attribute vec4 aInst;      // instância (árvores/plantas do MegaKit): (x, y, z, escala)
+    attribute vec4 aInstMisc;  // instância: (giro Y, tom R, G, B das folhas)
+    uniform float uInstanced;
 
     uniform mat4 uViewProj;
     uniform mat4 uLightViewProj;
@@ -261,7 +276,10 @@
 
     void main() {
       vec3 p = aPos;
-      vec3 n = aNorm;
+      // Lotes do mundo guardam a altura acima do chão no comprimento da normal (|n| = 2 + altura)
+      float nLen = length(aNorm);
+      vec3 n = aNorm / max(nLen, 0.0001);
+      float hEnc = nLen > 1.5 ? nLen - 2.0 : -1.0;
 
       if (abs(uRotZ) > 0.001) {
         float cz = cos(uRotZ);
@@ -270,6 +288,7 @@
         n = vec3(n.x * cz - n.y * sz, n.x * sz + n.y * cz, n.z);
       }
       p = p * uScale;
+      if (uInstanced > 0.5) p *= aInst.w;
 
       if (abs(uRotX) > 0.001) {
         float cx = cos(uRotX);
@@ -278,13 +297,14 @@
         n = vec3(n.x, n.y * cx - n.z * sx, n.y * sx + n.z * cx);
       }
 
-      float cy = cos(uRotY);
-      float sy = sin(uRotY);
-      vec3 rp = vec3(p.x * cy - p.z * sy, p.y, p.x * sy + p.z * cy) + uOffset;
+      float yaw = uRotY + (uInstanced > 0.5 ? aInstMisc.x : 0.0);
+      float cy = cos(yaw);
+      float sy = sin(yaw);
+      vec3 rp = vec3(p.x * cy - p.z * sy, p.y, p.x * sy + p.z * cy) + uOffset + (uInstanced > 0.5 ? aInst.xyz : vec3(0.0));
       vec3 rn = vec3(n.x * cy - n.z * sy, n.y, n.x * sy + n.z * cy);
 
       if (uWindStrength > 0.001) {
-        float hFactor = clamp(p.y, 0.0, 2.5);
+        float hFactor = clamp(hEnc >= 0.0 ? hEnc : p.y, 0.0, 2.5);
         float gust = sin(uTime * 2.1 + rp.x * 0.75 + rp.z * 0.55)
                    + 0.4 * cos(uTime * 3.4 + rp.z * 1.15);
         rp.x += gust * hFactor * uWindStrength;
@@ -300,7 +320,8 @@
       vWorldPos = rp;
       vNorm = normalize(rn);
       vUv = aUv;
-      vColor = aColor;
+      // Tom por árvore só nas folhas recortadas (bosque dos bordos vermelho, variação suave nas demais)
+      vColor = (uInstanced > 0.5 && aMat.y > 1.2) ? aColor * aInstMisc.yzw : aColor;
       vMat = aMat;
       vLightSpacePos = uLightViewProj * vec4(rp, 1.0);
       gl_Position = uViewProj * vec4(rp, 1.0);
@@ -316,6 +337,7 @@
     varying vec4 vLightSpacePos;
 
     uniform sampler2D uAtlas;
+    uniform sampler2D uNature;   // atlas das folhas recortadas do Stylized Nature MegaKit
     uniform sampler2D uShadowMap;
     uniform float uUseShadow;
     uniform vec3 uCamPos;
@@ -343,6 +365,7 @@
     uniform vec3 uDirtColorA;
     uniform vec3 uDirtColorB;
     uniform vec3 uPointPos[6];
+    uniform vec3 uPointColor;
     uniform float uPointStrength;
 
     float hash12(vec2 p) {
@@ -565,7 +588,7 @@
 
       vec3 albedo;
       float underwater = 0.0;
-      if (vMat.y < -0.5) {
+      if (vMat.y < -0.5 && vMat.y > -1.5) {
         // Modo Terreno Contínuo Cozy Fantasy: vUv.x = peso Terra, vUv.y = peso Estrada de Pedra
         float organicNoise = (noise2(vWorldPos.xz * 2.3) - 0.5) * 0.38
                            + (noise2(vWorldPos.xz * 6.2) - 0.5) * 0.16;
@@ -600,6 +623,11 @@
         bedCol = mix(bedCol, vec3(0.64, 0.62, 0.57), pebble * 0.65);
         albedo = mix(albedo, bedCol, underwater);
         albedo *= vColor * uTint;
+      } else if (vMat.y > 2.5) {
+        // Folhas/flores recortadas (material 3.0): o formato vem do alfa da textura
+        vec4 leaf = texture2D(uNature, uv);
+        if (leaf.a < 0.45) discard;
+        albedo = leaf.rgb * vColor * uTint;
       } else {
         vec4 tex = texture2D(uAtlas, uv);
         albedo = tex.rgb * vColor * uTint;
@@ -608,6 +636,16 @@
 
       if (uUnlit > 0.5) {
         gl_FragColor = vec4(albedo, uAlpha);
+        return;
+      }
+
+      // Brilho próprio (material -2: cristais e cogumelos da caverna): não depende de sol nem de sombra
+      if (vMat.y < -1.5) {
+        float gDist = length(uCamPos - vWorldPos);
+        float gFog = clamp((gDist - uFogNear) / max(0.01, (uFogFar - uFogNear)), 0.0, 1.0);
+        vec3 glow = albedo * (1.05 + 0.12 * sin(uTime * 1.7 + vWorldPos.x * 2.3 + vWorldPos.z * 1.9));
+        glow = mix(glow, uFogColor, gFog * gFog * (3.0 - 2.0 * gFog));
+        gl_FragColor = vec4(pow(clamp(glow / (1.0 + glow * 0.16), 0.0001, 1.0), vec3(0.95)), uAlpha);
         return;
       }
 
@@ -674,7 +712,7 @@
         }
         // Teto suave: vários lampiões juntos (praça) não estouram a cena
         float pointLight = min(sumAtten, 0.85) + max(sumAtten - 0.85, 0.0) * 0.18;
-        lit += albedo * vec3(1.0, 0.73, 0.36) * pointLight * uPointStrength * 1.55;
+        lit += albedo * uPointColor * pointLight * uPointStrength * 1.55;
       }
 
       // Profundidade atmosférica dourada/azulada suave + Tone-mapping orgânico
@@ -689,10 +727,20 @@
 
   // -------------------- CONSTRUTOR DE MALHAS COZY FANTASY --------------------
 
+  // Vento a partir do chão nos lotes em coordenadas do mundo: a altura de cada vértice acima da base vai
+  // codificada no comprimento da normal (|n| = 2 + altura). O shader normaliza a normal de qualquer jeito.
+  // Assim a grama e as pedras em cima de um morro não "deslizam" com o vento (balança só a ponta).
+  function windNormal(n, hLocal) {
+    const l = Math.hypot(n[0], n[1], n[2]) || 1;
+    const k = (2 + Math.max(0, hLocal)) / l;
+    return [n[0] * k, n[1] * k, n[2] * k];
+  }
+
   class MeshBuilder {
     constructor(defaultMat = MAT.ROUGH_WOOD) {
       this.verts = [];
       this.curMat = defaultMat || { roughness: 0.88, metallic: 0.0 };
+      this.windBase = null; // altura do chão do elemento atual (null = sem codificação)
     }
 
     setMat(mat) {
@@ -704,6 +752,10 @@
       const col1 = c1 || [1, 1, 1];
       const col2 = c2 || col1;
       const col3 = c3 || col1;
+      if (this.windBase !== null) {
+        this.pushTriCustomNorms(p1, p2, p3, n, n, n, uv1, uv2, uv3, col1, col2, col3);
+        return;
+      }
       const r = this.curMat.roughness;
       const m = this.curMat.metallic;
       this.verts.push(
@@ -716,6 +768,12 @@
     pushTriCustomNorms(p1, p2, p3, n1, n2, n3, uv1, uv2, uv3, c1, c2, c3) {
       const r = this.curMat.roughness;
       const m = this.curMat.metallic;
+      if (this.windBase !== null) {
+        const b = this.windBase;
+        n1 = windNormal(n1, p1[1] - b);
+        n2 = windNormal(n2, p2[1] - b);
+        n3 = windNormal(n3, p3[1] - b);
+      }
       this.verts.push(
         p1[0], p1[1], p1[2], n1[0], n1[1], n1[2], uv1[0], uv1[1], c1[0], c1[1], c1[2], r, m,
         p2[0], p2[1], p2[2], n2[0], n2[1], n2[2], uv2[0], uv2[1], c2[0], c2[1], c2[2], r, m,
@@ -923,17 +981,89 @@
       const hw = width * 0.5;
       const p1 = [bx - hw * c, by, bz - hw * s];
       const p2 = [bx + hw * c, by, bz + hw * s];
-      const midX = bx - s * tilt * 0.35;
-      const midZ = bz + c * tilt * 0.35;
-      const m1 = [midX - hw * 0.65 * c, by + height * 0.52, midZ - hw * 0.65 * s];
-      const m2 = [midX + hw * 0.65 * c, by + height * 0.52, midZ + hw * 0.65 * s];
+      const mid1X = bx - s * tilt * 0.18;
+      const mid1Z = bz + c * tilt * 0.18;
+      const m1a = [mid1X - hw * 0.72 * c, by + height * 0.36, mid1Z - hw * 0.72 * s];
+      const m1b = [mid1X + hw * 0.72 * c, by + height * 0.36, mid1Z + hw * 0.72 * s];
+      const mid2X = bx - s * tilt * 0.54;
+      const mid2Z = bz + c * tilt * 0.54;
+      const m2a = [mid2X - hw * 0.38 * c, by + height * 0.71, mid2Z - hw * 0.38 * s];
+      const m2b = [mid2X + hw * 0.38 * c, by + height * 0.71, mid2Z + hw * 0.38 * s];
       const p3 = [bx - s * tilt, by + height, bz + c * tilt];
-      const n = [-s * 0.25, 0.94, c * 0.25];
+      const n = [-s * 0.18, 0.96, c * 0.18];
       const wUv = [0.01, 0.01];
-      const colMid = [(colBase[0] + colTip[0]) * 0.5, (colBase[1] + colTip[1]) * 0.5, (colBase[2] + colTip[2]) * 0.5];
-      this.pushTriCustomNorms(p1, p2, m2, n, n, n, wUv, wUv, wUv, colBase, colBase, colMid);
-      this.pushTriCustomNorms(p1, m2, m1, n, n, n, wUv, wUv, wUv, colBase, colMid, colMid);
-      this.pushTriCustomNorms(m1, m2, p3, n, n, n, wUv, wUv, wUv, colMid, colMid, colTip);
+      const colMid1 = [
+        colBase[0] * 0.62 + colTip[0] * 0.38,
+        colBase[1] * 0.62 + colTip[1] * 0.38,
+        colBase[2] * 0.62 + colTip[2] * 0.38
+      ];
+      const colMid2 = [
+        colBase[0] * 0.25 + colTip[0] * 0.75,
+        colBase[1] * 0.25 + colTip[1] * 0.75,
+        colBase[2] * 0.25 + colTip[2] * 0.75
+      ];
+      this.pushTriCustomNorms(p1, p2, m1b, n, n, n, wUv, wUv, wUv, colBase, colBase, colMid1);
+      this.pushTriCustomNorms(p1, m1b, m1a, n, n, n, wUv, wUv, wUv, colBase, colMid1, colMid1);
+      this.pushTriCustomNorms(m1a, m1b, m2b, n, n, n, wUv, wUv, wUv, colMid1, colMid1, colMid2);
+      this.pushTriCustomNorms(m1a, m2b, m2a, n, n, n, wUv, wUv, wUv, colMid1, colMid2, colMid2);
+      this.pushTriCustomNorms(m2a, m2b, p3, n, n, n, wUv, wUv, wUv, colMid2, colMid2, colTip);
+    }
+
+    // Tufo denso de grama realista/estilizada (como na referência): dezenas de lâminas finas e pontiagudas,
+    // escuras na raiz (ambient occlusion natural), verde-esmeralda vibrante no meio e amarelo-lima translúcido
+    // nas pontas altas que se arqueiam para fora em várias alturas.
+    addLushGrassTuft(cx, cy, cz, scale, seed, colBase, colMid, colTip, extraTall = false) {
+      this.setMat(MAT.WAXY_FOLIAGE);
+      const bladeCount = extraTall ? 15 : 12;
+      const goldenAngle = 2.399963229728653;
+      for (let i = 0; i < bladeCount; i++) {
+        // Semente determinística sem alterar o estado do RNG global do mapa
+        const h1 = Math.sin(seed * 127.1 + i * 311.7) * 43758.5453;
+        const r1 = h1 - Math.floor(h1);
+        const h2 = Math.sin(seed * 269.5 + i * 183.3) * 43758.5453;
+        const r2 = h2 - Math.floor(h2);
+        const h3 = Math.sin(seed * 419.2 + i * 97.1) * 43758.5453;
+        const r3 = h3 - Math.floor(h3);
+
+        // Distribuição radial dentro do tufo: núcleo denso + bordas que se abrem
+        const ringFrac = i / bladeCount;
+        const rad = (0.015 + ringFrac * 0.135) * scale * (0.75 + r1 * 0.45);
+        const dirAng = i * goldenAngle + (r2 - 0.5) * 0.45 + seed;
+        const dirX = Math.cos(dirAng);
+        const dirZ = Math.sin(dirAng);
+
+        const bx = cx + dirX * rad;
+        const bz = cz + dirZ * rad;
+
+        // Orientação da face da lâmina perpendicular ao raio de abertura para curvar para fora do tufo
+        const bladeYaw = Math.atan2(dirZ, dirX) + Math.PI * 0.5 + (r3 - 0.5) * 0.55;
+
+        // 3 camadas na mesma touceira: base fofa curta, corpo médio denso e fios longos que escapam no topo (wisps)
+        const isWisp = (i % 4 === 0) || (extraTall && i % 3 === 0);
+        const isShort = !isWisp && (i % 3 === 2);
+        const hMult = isWisp
+          ? (1.28 + r1 * 0.52)
+          : isShort
+            ? (0.58 + r1 * 0.25)
+            : (0.86 + r1 * 0.32);
+        const bh = (0.22 + r2 * 0.10) * scale * hMult;
+
+        // Lâminas bem finas e afiadas
+        const bw = (isWisp ? 0.024 : 0.030) * scale * (0.88 + r3 * 0.24);
+
+        // Curvatura natural para fora (as da borda e os fios altos arqueiam mais)
+        const outwardLean = (0.045 + ringFrac * 0.095 + (isWisp ? 0.055 : 0)) * scale * (0.8 + r2 * 0.45);
+
+        // Variação sutil de tom entre cada lâmina do mesmo tufo (algumas mais iluminadas pelo sol)
+        const sunKiss = isWisp ? 1.10 : (0.90 + r3 * 0.22);
+        const bCol = [colBase[0] * 0.72, colBase[1] * 0.76, colBase[2] * 0.70];
+        const tCol = [
+          Math.min(1.0, (colMid[0] * 0.30 + colTip[0] * 0.70) * sunKiss),
+          Math.min(1.0, (colMid[1] * 0.25 + colTip[1] * 0.75) * sunKiss),
+          Math.min(1.0, (colMid[2] * 0.35 + colTip[2] * 0.65) * sunKiss)
+        ];
+        this.addBlade(bx, cy, bz, bladeYaw, outwardLean, bw, bh, bCol, tCol);
+      }
     }
 
     // Travessa (viga) orientada entre dois pontos 3D — acompanha o relevo do terreno (cercas estilo Minecraft)
@@ -959,12 +1089,18 @@
       this.pushTri(b0t, a0b, b0b, nSn, [0.01, 0.01], [0.04, 0.04], [0.01, 0.04], col, botCol, botCol);
     }
 
-    appendBuilder(other, ox = 0, oy = 0, oz = 0, scale = 1, rotY = 0) {
+    // opts.wind: guarda a altura local de cada vértice (vento a partir da base, mesmo em cima de um morro)
+    appendBuilder(other, ox = 0, oy = 0, oz = 0, scale = 1, rotY = 0, opts = null) {
       const v = other.verts;
       const c = Math.cos(rotY), s = Math.sin(rotY);
+      const wind = !!(opts && opts.wind);
       for (let i = 0; i < v.length; i += 13) {
         const lx = v[i] * scale, ly = v[i + 1] * scale, lz = v[i + 2] * scale;
-        const nx = v[i + 3], ny = v[i + 4], nz = v[i + 5];
+        let nx = v[i + 3], ny = v[i + 4], nz = v[i + 5];
+        if (wind) {
+          const k = (2 + Math.max(0, ly)) / (Math.hypot(nx, ny, nz) || 1);
+          nx *= k; ny *= k; nz *= k;
+        }
         this.verts.push(
           lx * c - lz * s + ox, ly + oy, lx * s + lz * c + oz,
           nx * c - nz * s, ny, nx * s + nz * c,
@@ -1261,6 +1397,9 @@
     pancakes: [{ model: 'pancakes', fit: 0.28 }],
     pudding: [{ model: 'pudding', fit: 0.22 }],
     corn_cake: [{ model: 'cake', fit: 0.28, tint: [1.12, 1.0, 0.62] }],
+    doce_de_abobora: [{ model: 'pudding', fit: 0.22, tint: [1.25, 0.72, 0.32] }],
+    moqueca: [{ model: 'pot-stew', fit: 0.28, tint: [1.2, 0.78, 0.5] }],
+    cha_luminoso: [{ model: 'cup-coffee', fit: 0.2, tint: [0.55, 1.15, 1.3] }],
     pao_de_queijo: [
       { model: 'plate', fit: 0.30 },
       { model: 'loaf-round', fit: 0.10, x: -0.055, y: 0.02, z: 0.02, mat: MAT.STRAW_WOVEN, tint: [1.25, 1.12, 0.7] },
@@ -1748,6 +1887,128 @@
     mb.addBox(cx, 0.54, cz + 0.39, 0.18, 0.15, 0.06, [0.94, 0.76, 0.26]);
   }
 
+  // -------------------- DECORAÇÃO EXTERNA (colocável pelo jogador) --------------------
+  // Frente dos modelos = +z (o jogo gira para ficar de frente para quem colocou)
+  function buildGardenLamp() {
+    const mb = new MeshBuilder(MAT.ROUGH_STONE);
+    mb.addCone(0, 0, 0, 0.17, 0.13, 0.12, 8, [0.56, 0.55, 0.52]);
+    mb.setMat(MAT.CAST_IRON);
+    mb.addBox(0, 0.62, 0, 0.07, 1.0, 0.07, [0.2, 0.22, 0.26]);
+    mb.addBox(0, 1.12, 0, 0.2, 0.03, 0.2, [0.2, 0.22, 0.26]);
+    for (const [ox, oz] of [[-0.085, -0.085], [0.085, -0.085], [-0.085, 0.085], [0.085, 0.085]]) {
+      mb.addBox(ox, 1.27, oz, 0.025, 0.28, 0.025, [0.18, 0.2, 0.24]);
+    }
+    mb.setMat(MAT.GLAZED_GLASS);
+    mb.addBox(0, 1.27, 0, 0.15, 0.26, 0.15, [1.0, 0.86, 0.46]);
+    mb.setMat(MAT.CAST_IRON);
+    mb.addCone(0, 1.41, 0, 0.17, 0.02, 0.14, 4, [0.18, 0.2, 0.24]);
+    mb.addSphere(0, 1.57, 0, 0.03, 0.03, 0.03, 3, 6, [0.18, 0.2, 0.24]);
+    return mb;
+  }
+  function buildWoodenBench() {
+    const mb = new MeshBuilder(MAT.VARNISHED_WOOD);
+    const plank = [0.66, 0.42, 0.22], dark = [0.45, 0.27, 0.13];
+    for (const z of [-0.12, 0.0, 0.12]) mb.addBox(0, 0.42, z, 1.12, 0.045, 0.1, plank);
+    for (const y of [0.64, 0.8]) mb.addBox(0, y, -0.2, 1.12, 0.09, 0.035, plank);
+    mb.setMat(MAT.ROUGH_WOOD);
+    for (const x of [-0.48, 0.48]) {
+      mb.addBox(x, 0.2, 0.13, 0.07, 0.4, 0.07, dark);
+      mb.addBox(x, 0.44, -0.18, 0.07, 0.88, 0.07, dark);
+      mb.addBox(x, 0.58, -0.02, 0.07, 0.05, 0.36, dark);
+      mb.addBox(x, 0.5, 0.13, 0.05, 0.16, 0.05, dark);
+    }
+    return mb;
+  }
+  function buildFlowerArch() {
+    const mb = new MeshBuilder(MAT.ROUGH_WOOD);
+    const wood = [0.56, 0.36, 0.19];
+    const R = 0.5, top = 1.75;
+    for (const x of [-R, R]) {
+      mb.addBox(x, top / 2, 0, 0.1, top, 0.1, wood);
+      mb.addBox(x, 0.04, 0, 0.18, 0.08, 0.18, [0.42, 0.26, 0.13]);
+    }
+    // Arco em semicírculo (blocos de madeira encostados)
+    for (let i = 0; i <= 14; i++) {
+      const a = Math.PI * (i / 14);
+      mb.addBox(Math.cos(a) * R, top + Math.sin(a) * R * 0.75, 0, 0.11, 0.11, 0.1, wood);
+    }
+    // Trepadeira e flores (folhagem é macia: não bloqueia)
+    mb.setMat(MAT.WAXY_FOLIAGE);
+    const leaf = [0.26, 0.56, 0.22], leaf2 = [0.34, 0.66, 0.26];
+    const flowers = [[1.0, 0.47, 0.66], [1.0, 0.83, 0.23], [0.98, 0.55, 0.72], [0.44, 0.84, 1.0], [1.0, 0.95, 0.95]];
+    let fi = 0;
+    for (let i = 0; i <= 12; i++) {
+      const a = Math.PI * (i / 12);
+      const x = Math.cos(a) * R, y = top + Math.sin(a) * R * 0.75;
+      mb.addSphere(x, y, 0, 0.11, 0.09, 0.11, 3, 6, i % 2 ? leaf : leaf2);
+      if (i % 2 === 0) mb.addSphere(x, y + 0.06, 0.07, 0.05, 0.05, 0.05, 3, 6, flowers[fi++ % flowers.length]);
+    }
+    for (const x of [-R, R]) {
+      for (let k = 0; k < 5; k++) {
+        const y = 0.35 + k * 0.3;
+        const ox = (k % 2 ? 0.05 : -0.05);
+        mb.addSphere(x + ox, y, 0.04, 0.08, 0.1, 0.08, 3, 6, k % 2 ? leaf : leaf2);
+        if (k % 2 === 1) mb.addSphere(x + ox, y + 0.04, 0.09, 0.045, 0.045, 0.045, 3, 6, flowers[fi++ % flowers.length]);
+      }
+    }
+    return mb;
+  }
+  function buildStonePath() {
+    const mb = new MeshBuilder(MAT.ROUGH_STONE);
+    const stones = [[-0.22, -0.2, 0.2, 0.16, 0.62], [0.2, -0.18, 0.18, 0.15, 0.68], [-0.18, 0.2, 0.19, 0.17, 0.6], [0.22, 0.22, 0.17, 0.15, 0.66], [0.02, 0.0, 0.12, 0.1, 0.7]];
+    for (const [x, z, rx, rz, g] of stones) mb.addSphere(x, 0.0, z, rx, 0.035, rz, 2, 7, [g, g * 0.97, g * 0.92]);
+    return mb;
+  }
+
+  // -------------------- CAVERNA CRISTALINA: cristais e cogumelos que brilham --------------------
+  const GLOW_MAT = { roughness: 0.3, metallic: -2.0 }; // shader: cor própria, sem sombra
+  function buildCrystalCluster() {
+    const mb = new MeshBuilder(MAT.ROUGH_STONE);
+    mb.addSphere(0, 0.06, 0, 0.36, 0.14, 0.3, 4, 8, [0.3, 0.27, 0.33]);
+    mb.setMat(GLOW_MAT);
+    const prisms = [[0, 0, 0.13, 0.78, [0.78, 0.42, 1.0]], [0.17, 0.08, 0.09, 0.52, [0.62, 0.32, 0.98]],
+      [-0.16, 0.06, 0.1, 0.6, [0.88, 0.56, 1.0]], [0.05, -0.17, 0.08, 0.44, [0.7, 0.4, 1.0]], [-0.06, 0.18, 0.07, 0.38, [0.95, 0.7, 1.0]]];
+    for (const [x, z, r, h, col] of prisms) {
+      mb.addCone(x, 0.08, z, r, r * 0.55, h * 0.78, 6, col);
+      mb.addCone(x, 0.08 + h * 0.78, z, r * 0.55, 0.01, h * 0.22, 6, [Math.min(1, col[0] * 1.15), Math.min(1, col[1] * 1.2), 1.0]);
+    }
+    return mb;
+  }
+  function buildGlowMushrooms() {
+    const mb = new MeshBuilder(GLOW_MAT);
+    for (const [x, z, s] of [[0, 0, 1], [0.16, 0.1, 0.7], [-0.14, 0.12, 0.6], [0.05, -0.16, 0.55]]) {
+      mb.addCone(x, 0, z, 0.035 * s, 0.03 * s, 0.2 * s, 6, [0.62, 0.86, 0.92]);
+      mb.addSphere(x, 0.2 * s, z, 0.11 * s, 0.06 * s, 0.11 * s, 4, 8, [0.18, 0.82, 1.0]);
+      mb.addSphere(x + 0.03 * s, 0.24 * s, z + 0.02 * s, 0.025 * s, 0.015 * s, 0.025 * s, 2, 5, [0.75, 1.0, 1.0]);
+    }
+    return mb;
+  }
+
+  // Caixa de correio: poste de madeira e caixa azul com a portinha virada para o caminho (+x).
+  // A bandeirinha vermelha é desenhada à parte (levanta quando chega carta).
+  const MAILBOX_FLAG_HINGE = [-0.12, 0.98, 0.17];
+  function appendMailbox(mb, cx, cz) {
+    mb.setMat(MAT.ROUGH_STONE);
+    mb.addCone(cx, 0, cz, 0.16, 0.12, 0.08, 7, [0.55, 0.54, 0.5]);
+    mb.setMat(MAT.ROUGH_WOOD);
+    mb.addBox(cx, 0.44, cz, 0.1, 0.8, 0.1, [0.47, 0.3, 0.17]);
+    mb.addBox(cx, 0.83, cz, 0.2, 0.04, 0.2, [0.4, 0.25, 0.14]);
+    mb.setMat(MAT.BRUSHED_STEEL);
+    mb.addBox(cx, 0.97, cz, 0.46, 0.22, 0.3, [0.27, 0.47, 0.7]);
+    mb.addSphere(cx, 1.07, cz, 0.23, 0.1, 0.15, 3, 10, [0.3, 0.52, 0.76]);
+    mb.setMat(MAT.VARNISHED_WOOD);
+    mb.addBox(cx + 0.235, 0.98, cz, 0.025, 0.24, 0.26, [0.88, 0.8, 0.62]);
+    mb.setMat(MAT.BRUSHED_COPPER);
+    mb.addBox(cx + 0.252, 1.0, cz, 0.02, 0.04, 0.06, [0.95, 0.78, 0.3]);
+  }
+  function buildMailboxFlag() {
+    const mb = new MeshBuilder(MAT.CAST_IRON);
+    mb.addBox(0, 0.15, 0, 0.025, 0.3, 0.02, [0.25, 0.26, 0.3]);
+    mb.setMat(MAT.MATTE_FABRIC);
+    mb.addBox(0.06, 0.26, 0, 0.12, 0.08, 0.016, [0.9, 0.16, 0.12]);
+    return mb;
+  }
+
   function buildAtlasTexture(gl, season) {
     const c = document.createElement('canvas');
     c.width = 1024;
@@ -1909,6 +2170,10 @@
       aUv: gl.getAttribLocation(prog, 'aUv'),
       aColor: gl.getAttribLocation(prog, 'aColor'),
       aMat: gl.getAttribLocation(prog, 'aMat'),
+      aInst: gl.getAttribLocation(prog, 'aInst'),
+      aInstMisc: gl.getAttribLocation(prog, 'aInstMisc'),
+      uInstanced: gl.getUniformLocation(prog, 'uInstanced'),
+      uNature: gl.getUniformLocation(prog, 'uNature'),
       uViewProj: gl.getUniformLocation(prog, 'uViewProj'),
       uLightViewProj: gl.getUniformLocation(prog, 'uLightViewProj'),
       uOffset: gl.getUniformLocation(prog, 'uOffset'),
@@ -1942,6 +2207,7 @@
       uDirtColorA: gl.getUniformLocation(prog, 'uDirtColorA'),
       uDirtColorB: gl.getUniformLocation(prog, 'uDirtColorB'),
       uPointPos: gl.getUniformLocation(prog, 'uPointPos'),
+      uPointColor: gl.getUniformLocation(prog, 'uPointColor'),
       uPointStrength: gl.getUniformLocation(prog, 'uPointStrength'),
       uAtlas: gl.getUniformLocation(prog, 'uAtlas'),
       uShadowMap: gl.getUniformLocation(prog, 'uShadowMap'),
@@ -1978,6 +2244,12 @@
       const sProg = compileShaderPair(gl, SHADOW_VS_SRC, SHADOW_FS_SRC);
       const sLoc = {
         aPos: gl.getAttribLocation(sProg, 'aPos'),
+        aUv: gl.getAttribLocation(sProg, 'aUv'),
+        aInst: gl.getAttribLocation(sProg, 'aInst'),
+        aInstMisc: gl.getAttribLocation(sProg, 'aInstMisc'),
+        uInstanced: gl.getUniformLocation(sProg, 'uInstanced'),
+        uCutout: gl.getUniformLocation(sProg, 'uCutout'),
+        uCutTex: gl.getUniformLocation(sProg, 'uCutTex'),
         uLightViewProj: gl.getUniformLocation(sProg, 'uLightViewProj'),
         uOffset: gl.getUniformLocation(sProg, 'uOffset'),
         uScale: gl.getUniformLocation(sProg, 'uScale'),
@@ -2428,6 +2700,52 @@
 
   // -------------------- MOTOR PRINCIPAL DO MUNDO 3D --------------------
 
+  // -------------------- DECODIFICAÇÃO DOS MODELOS GERADOS (base64, sem atob para rodar também no Node) --------------------
+  const B64_LUT = (() => {
+    const t = new Uint8Array(128);
+    const A = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+    for (let i = 0; i < 64; i++) t[A.charCodeAt(i)] = i;
+    return t;
+  })();
+  function decodeB64(str) {
+    let len = str.length;
+    while (len > 0 && str.charCodeAt(len - 1) === 61) len--; // '='
+    const out = new Uint8Array(Math.floor((len * 3) / 4));
+    let o = 0;
+    for (let i = 0; i < len; i += 4) {
+      const n = (B64_LUT[str.charCodeAt(i)] << 18) | (B64_LUT[str.charCodeAt(i + 1)] << 12) |
+        ((i + 2 < len ? B64_LUT[str.charCodeAt(i + 2)] : 0) << 6) | (i + 3 < len ? B64_LUT[str.charCodeAt(i + 3)] : 0);
+      if (o < out.length) out[o++] = (n >> 16) & 255;
+      if (o < out.length) out[o++] = (n >> 8) & 255;
+      if (o < out.length) out[o++] = n & 255;
+    }
+    return out;
+  }
+  // Parte de um modelo do Stylized Nature MegaKit -> MeshBuilder do jogo (já na escala base)
+  const NATURE_CUTOUT_MAT = { roughness: 0.8, metallic: 3.0 }; // folhas recortadas (shader usa o atlas uNature)
+  function decodeNaturePart(part, mat, s, gain = 1) {
+    if (!part) return null;
+    const pos = decodeB64(part.pos), nrm = decodeB64(part.nrm), uv = decodeB64(part.uv), col = decodeB64(part.col), idx = decodeB64(part.idx);
+    const dp = new DataView(pos.buffer, pos.byteOffset, pos.byteLength);
+    const du = new DataView(uv.buffer, uv.byteOffset, uv.byteLength);
+    const di = new DataView(idx.buffer, idx.byteOffset, idx.byteLength);
+    const sb = (v) => (v > 127 ? v - 256 : v) / 127;
+    const k = part.scale * s;
+    const V = (i) => ({
+      p: [dp.getInt16(i * 6, true) * k, dp.getInt16(i * 6 + 2, true) * k, dp.getInt16(i * 6 + 4, true) * k],
+      n: [sb(nrm[i * 3]), sb(nrm[i * 3 + 1]), sb(nrm[i * 3 + 2])],
+      uv: [du.getUint16(i * 4, true) / 65535, du.getUint16(i * 4 + 2, true) / 65535],
+      c: [Math.min(1, (col[i * 3] / 255) * gain), Math.min(1, (col[i * 3 + 1] / 255) * gain), Math.min(1, (col[i * 3 + 2] / 255) * gain)]
+    });
+    const mb = new MeshBuilder(mat);
+    const tris = idx.length / 6;
+    for (let t = 0; t < tris; t++) {
+      const a = V(di.getUint16(t * 6, true)), b = V(di.getUint16(t * 6 + 2, true)), c = V(di.getUint16(t * 6 + 4, true));
+      mb.pushTriCustomNorms(a.p, b.p, c.p, a.n, b.n, c.n, a.uv, b.uv, c.uv, a.c, b.c, c.c);
+    }
+    return mb;
+  }
+
   function createRenderer3D(canvasEl) {
     const gl = canvasEl.getContext('webgl', { antialias: true, alpha: false }) ||
                canvasEl.getContext('experimental-webgl', { antialias: true, alpha: false });
@@ -2484,9 +2802,15 @@
     let fenceTilesByChunk = [];  // [[x, y], ...] por chunk (cerca da borda do mundo)
     let worldLights = [];        // lampiões do mundo (os 6 mais próximos iluminam a cena)
     let horizonMesh = null;
+    let outerTreeGroups = [];
+    let mailFlagAngle = -Math.PI / 2;
+    let placedLamps = [];   // [x, y, z] dos lampiões de jardim colocados pelo jogador
+    let placedLampSig = 0; // bosques de fora da cerca (MegaKit instanciado), por trecho da borda
     let meadowMesh = null;
     let houseUpperMesh = null;  // metade de cima das paredes + forro da casa
     let houseRoofMesh = null;   // telhado da casa (some na vista em corte)
+    let caveRoofMesh = null;    // teto da Caverna Cristalina (some na vista em corte, mas faz sombra)
+    let caveMassifMesh = null;  // rochedo em volta da caverna (fica baixinho na vista em corte)
     let worldSpinners = [];     // pás giratórias de moinhos e cataventos
     let bladeMeshCache = {};
     let objectsBatchKey = '';
@@ -2497,6 +2821,447 @@
     let builtSeason = null;
 
     const protoBuilders = {};
+
+    // -------------------- STYLIZED NATURE MEGAKIT (Quaternius, CC0): árvores instanciadas com LOD --------------------
+    // Cada modelo vai uma vez só para a GPU e é desenhado N vezes numa chamada (instancing). Perto da câmera:
+    // modelo completo; longe: LOD1 leve (tronco em cone + 1/3 dos cartões de folha). Sombras usam o LOD1.
+    const NATURE = root.ValeDourado.NATURE_MODELS || null;
+    const instExt = gl.getExtension ? gl.getExtension('ANGLE_instanced_arrays') : null;
+    const TREE_MODELS = WORLD.TREE_MODELS || [];
+    const ROCK_MODELS = WORLD.ROCK_MODELS || [];
+    const ROCK_BASE = [0.2, 0.21, 0.15];
+    const natureGpu = {};      // modelo -> { full: [parte GPU], lod1: [parte GPU], height, radius }
+    const natureBuilders = {}; // modelo -> { full: MeshBuilder, lod1: MeshBuilder } (colisão e mira)
+    let natureTex = null;
+    const INST_STRIDE = 8;     // x, y, z, escala, giro, tom R, G, B
+
+    function loadNatureAtlas() {
+      natureTex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, natureTex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 0]));
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      if (!NATURE || typeof Image === 'undefined') return;
+      const img = new Image();
+      img.onload = () => {
+        gl.bindTexture(gl.TEXTURE_2D, natureTex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+        gl.generateMipmap(gl.TEXTURE_2D);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      };
+      img.src = `${NATURE.atlas.file}?v=1`;
+    }
+
+    // Monta os protótipos (colisão/mira) e as partes de GPU de um modelo do pacote
+    function setupNatureModel(name, baseScale, opaqueMat) {
+      const m = NATURE && NATURE.models[name];
+      if (!m) return null;
+      const lodBuilders = {};
+      const gpu = { full: [], lod1: [], height: m.height * baseScale, radius: m.radius * baseScale };
+      for (const lod of ['full', 'lod1']) {
+        const src = m[lod];
+        if (!src) continue;
+        const merged = new MeshBuilder();
+        for (const [partName, mat] of [['opaque', opaqueMat], ['cutout', NATURE_CUTOUT_MAT]]) {
+          const mb = decodeNaturePart(src[partName], mat, baseScale);
+          if (!mb || !mb.verts.length) continue;
+          merged.appendBuilder(mb, 0, 0, 0, 1, 0);
+          const mesh = mb.build(gl);
+          mesh.rawVerts = null; // a GPU já tem os vértices
+          gpu[lod].push({ mesh, cutout: partName === 'cutout', inst: new Float32Array(64 * INST_STRIDE), count: 0, ibuf: null, vao: null, svao: null });
+        }
+        lodBuilders[lod] = merged;
+      }
+      // Colisão: só o tronco (triângulos da casca colados no eixo); galhos e folhas são macios como antes
+      const trunk = new MeshBuilder(opaqueMat);
+      const fullB = lodBuilders.full;
+      if (fullB) {
+        const v = fullB.verts;
+        for (let i = 0; i + 39 <= v.length; i += 39) {
+          if (v[i + 12] > 1.2) continue; // folhagem
+          let ok = true;
+          for (let k = 0; k < 3 && ok; k++) ok = Math.hypot(v[i + k * 13], v[i + k * 13 + 2]) < 0.34;
+          if (ok) for (let k = 0; k < 39; k++) trunk.verts.push(v[i + k]);
+        }
+      }
+      lodBuilders.trunk = trunk.verts.length ? trunk : fullB;
+      if (!m.lod1) gpu.lod1 = gpu.full; // plantas pequenas: o mesmo modelo de perto e de longe
+      natureGpu[name] = gpu;
+      natureBuilders[name] = lodBuilders;
+      return lodBuilders;
+    }
+
+    // Cópia de um modelo com as folhas apontando para outra fatia do atlas (mesma geometria; só a GPU muda)
+    function addLeafVariant(name, alias, baseScale, du) {
+      const m = NATURE && NATURE.models[name], src = natureGpu[name];
+      if (!m || !src) return;
+      const gpu = { full: [], lod1: [], height: src.height, radius: src.radius };
+      for (const lod of ['full', 'lod1']) {
+        if (!m[lod]) continue;
+        for (const gp of src[lod]) {
+          let mesh = gp.mesh;
+          if (gp.cutout) {
+            const mb = decodeNaturePart(m[lod].cutout, NATURE_CUTOUT_MAT, baseScale);
+            const v = mb.verts;
+            for (let i = 0; i + 13 <= v.length; i += 13) if (v[i + 6] < 0.25) v[i + 6] += du;
+            mesh = mb.build(gl);
+            mesh.rawVerts = null;
+          }
+          gpu[lod].push({ mesh, cutout: gp.cutout, inst: new Float32Array(64 * INST_STRIDE), count: 0, ibuf: null, vao: null, svao: null });
+        }
+      }
+      if (!m.lod1) gpu.lod1 = gpu.full;
+      natureGpu[alias] = gpu;
+    }
+
+    function resetNatureCounts() {
+      for (const name in natureGpu) {
+        for (const gp of natureGpu[name].full) gp.count = 0;
+        for (const gp of natureGpu[name].lod1) gp.count = 0;
+      }
+    }
+    function pushInstance(gp, t) {
+      if ((gp.count + 1) * INST_STRIDE > gp.inst.length) {
+        const bigger = new Float32Array(gp.inst.length * 2);
+        bigger.set(gp.inst);
+        gp.inst = bigger;
+      }
+      const o = gp.count * INST_STRIDE;
+      gp.inst[o] = t.x; gp.inst[o + 1] = t.y; gp.inst[o + 2] = t.z; gp.inst[o + 3] = t.s;
+      gp.inst[o + 4] = t.rot; gp.inst[o + 5] = t.tint[0]; gp.inst[o + 6] = t.tint[1]; gp.inst[o + 7] = t.tint[2];
+      gp.count++;
+    }
+    // Junta as árvores visíveis; lodNear = até onde vai o modelo completo (0 = só LOD1, ex.: sombras)
+    function gatherTreeGroup(trees, b, planes, eye, maxDist, max2, near2) {
+      if (!trees || !trees.length) return 0;
+      if (!isBoxVisible(b[0], b[1], b[2], b[3], b[4], b[5], planes, eye, maxDist)) return 0;
+      let drawn = 0;
+      for (const t of trees) {
+        const dx = t.x - eye[0], dz = t.z - eye[2];
+        const d2 = dx * dx + dz * dz;
+        if (d2 > max2) continue;
+        if (!isBoxVisible(t.x - t.r, t.y, t.z - t.r, t.x + t.r, t.y + t.h, t.z + t.r, planes, null, 0)) continue;
+        const gpu = natureGpu[t.model];
+        if (!gpu) continue;
+        for (const gp of (d2 < near2 ? gpu.full : gpu.lod1)) pushInstance(gp, t);
+        drawn++;
+      }
+      return drawn;
+    }
+    // Árvores do mapa (por chunk) + bosques de fora da cerca (por trecho da borda)
+    function gatherTrees(planes, eye, maxDist, lodNear) {
+      const max2 = maxDist * maxDist, near2 = lodNear * lodNear;
+      let drawn = 0;
+      for (let ci = 0; ci < CHUNK_COUNT; ci++) {
+        const oc = objectChunks[ci];
+        if (oc) drawn += gatherTreeGroup(oc.trees, oc.treeBounds, planes, eye, maxDist, max2, near2);
+      }
+      for (const g of outerTreeGroups) drawn += gatherTreeGroup(g.trees, g.bounds, planes, eye, maxDist, max2, near2);
+      return drawn;
+    }
+    const ZERO3 = [0, 0, 0], ONE3 = [1, 1, 1];
+    const WIND_LOCAL = { wind: true }; // lotes no mundo: vento a partir da base de cada objeto
+    function bindInstanceAttribs(gp, aInst, aInstMisc, divisor) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, gp.ibuf);
+      gl.enableVertexAttribArray(aInst);
+      gl.vertexAttribPointer(aInst, 4, gl.FLOAT, false, INST_STRIDE * 4, 0);
+      gl.enableVertexAttribArray(aInstMisc);
+      gl.vertexAttribPointer(aInstMisc, 4, gl.FLOAT, false, INST_STRIDE * 4, 16);
+      instExt.vertexAttribDivisorANGLE(aInst, divisor);
+      instExt.vertexAttribDivisorANGLE(aInstMisc, divisor);
+    }
+    function unbindInstanceAttribs(aInst, aInstMisc) {
+      instExt.vertexAttribDivisorANGLE(aInst, 0);
+      instExt.vertexAttribDivisorANGLE(aInstMisc, 0);
+      gl.disableVertexAttribArray(aInst);
+      gl.disableVertexAttribArray(aInstMisc);
+    }
+    function uploadInstances(gp) {
+      if (!gp.ibuf) gp.ibuf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, gp.ibuf);
+      gl.bufferData(gl.ARRAY_BUFFER, gp.inst.subarray(0, gp.count * INST_STRIDE), gl.DYNAMIC_DRAW);
+    }
+    // Passe principal: uma chamada por parte de modelo (sem instancing: uma por árvore)
+    function drawNatureInstances(wind, tint) {
+      for (const name in natureGpu) {
+        const g = natureGpu[name];
+        for (const gp of (g.lod1 === g.full ? g.full : g.full.concat(g.lod1))) {
+          if (!gp.count) continue;
+          if (!instExt) {
+            for (let i = 0; i < gp.count; i++) {
+              const o = i * INST_STRIDE, s3 = gp.inst[o + 3];
+              const tt = gp.cutout ? [tint[0] * gp.inst[o + 5], tint[1] * gp.inst[o + 6], tint[2] * gp.inst[o + 7]] : tint;
+              bindAttribAndDraw(gp.mesh, [gp.inst[o], gp.inst[o + 1], gp.inst[o + 2]], [s3, s3, s3], gp.inst[o + 4], tt, { wind });
+            }
+            continue;
+          }
+          uploadInstances(gp);
+          if (vaoExt) {
+            if (!gp.vao) {
+              gp.vao = vaoExt.createVertexArrayOES();
+              vaoExt.bindVertexArrayOES(gp.vao);
+              setupMainAttribs(gp.mesh);
+              bindInstanceAttribs(gp, loc.aInst, loc.aInstMisc, 1);
+            } else vaoExt.bindVertexArrayOES(gp.vao);
+          } else {
+            setupMainAttribs(gp.mesh);
+            bindInstanceAttribs(gp, loc.aInst, loc.aInstMisc, 1);
+          }
+          setU3(loc.uOffset, ZERO3); setU3(loc.uScale, ONE3);
+          setU1(loc.uRotY, 0); setU1(loc.uRotX, 0); setU1(loc.uRotZ, 0);
+          setU1(loc.uWindStrength, wind); setU3(loc.uTint, tint);
+          setU1(loc.uUnlit, 0); setU1(loc.uIsSky, 0); setU1(loc.uIsWater, 0); setU1(loc.uAlpha, 1);
+          setU1(loc.uInstanced, 1);
+          instExt.drawArraysInstancedANGLE(gl.TRIANGLES, 0, gp.mesh.count, gp.count);
+          setU1(loc.uInstanced, 0);
+          if (!vaoExt) unbindInstanceAttribs(loc.aInst, loc.aInstMisc);
+        }
+      }
+      bindVao(null);
+    }
+    // Passe de sombra: LOD1 instanciado, folhas com recorte (sombra com formato de folha)
+    function drawNatureShadows(sLoc, wind) {
+      for (const name in natureGpu) {
+        for (const gp of natureGpu[name].lod1) {
+          if (!gp.count) continue;
+          if (!instExt) {
+            if (gp.cutout) continue; // sem instancing: só o tronco projeta sombra
+            for (let i = 0; i < gp.count; i++) {
+              const o = i * INST_STRIDE, s3 = gp.inst[o + 3];
+              bindShadowAndDraw(gp.mesh, sLoc, [gp.inst[o], gp.inst[o + 1], gp.inst[o + 2]], [s3, s3, s3], gp.inst[o + 4], wind);
+            }
+            continue;
+          }
+          uploadInstances(gp);
+          const setupShadow = () => {
+            gl.bindBuffer(gl.ARRAY_BUFFER, gp.mesh.buf);
+            gl.enableVertexAttribArray(sLoc.aPos);
+            gl.vertexAttribPointer(sLoc.aPos, 3, gl.FLOAT, false, 13 * 4, 0);
+            if (gp.cutout && sLoc.aUv >= 0) {
+              gl.enableVertexAttribArray(sLoc.aUv);
+              gl.vertexAttribPointer(sLoc.aUv, 2, gl.FLOAT, false, 13 * 4, 24);
+            }
+            bindInstanceAttribs(gp, sLoc.aInst, sLoc.aInstMisc, 1);
+          };
+          if (vaoExt) {
+            if (!gp.svao) {
+              gp.svao = vaoExt.createVertexArrayOES();
+              vaoExt.bindVertexArrayOES(gp.svao);
+              setupShadow();
+            } else vaoExt.bindVertexArrayOES(gp.svao);
+          } else setupShadow();
+          setU3(sLoc.uOffset, ZERO3); setU3(sLoc.uScale, ONE3);
+          setU1(sLoc.uRotY, 0); setU1(sLoc.uRotX, 0); setU1(sLoc.uRotZ, 0);
+          setU1(sLoc.uWindStrength, wind);
+          setU1(sLoc.uInstanced, 1);
+          setU1(sLoc.uCutout, gp.cutout ? 1 : 0);
+          instExt.drawArraysInstancedANGLE(gl.TRIANGLES, 0, gp.mesh.count, gp.count);
+          setU1(sLoc.uInstanced, 0);
+          setU1(sLoc.uCutout, 0);
+          if (!vaoExt) {
+            unbindInstanceAttribs(sLoc.aInst, sLoc.aInstMisc);
+            if (gp.cutout && sLoc.aUv >= 0) gl.disableVertexAttribArray(sLoc.aUv);
+          }
+        }
+      }
+      bindVao(null);
+    }
+    // -------------------- VEGETAÇÃO RASTEIRA POR BIOMA (Stylized Nature MegaKit, instanciada) --------------------
+    // [modelo, escala base, material da parte opaca]
+    const GROUND_MODELS = {
+      grassShort: ['Grass_Common_Short', 0.24, MAT.WAXY_FOLIAGE], grassTall: ['Grass_Common_Tall', 0.22, MAT.WAXY_FOLIAGE],
+      wispyShort: ['Grass_Wispy_Short', 0.3, MAT.WAXY_FOLIAGE], wispyTall: ['Grass_Wispy_Tall', 0.24, MAT.WAXY_FOLIAGE],
+      fern: ['Fern_1', 0.36, MAT.WAXY_FOLIAGE], clover1: ['Clover_1', 0.24, MAT.WAXY_FOLIAGE], clover2: ['Clover_2', 0.22, MAT.WAXY_FOLIAGE],
+      plant1: ['Plant_1', 0.34, MAT.WAXY_FOLIAGE], plant1Big: ['Plant_1_Big', 0.22, MAT.WAXY_FOLIAGE],
+      plant7: ['Plant_7', 0.5, MAT.WAXY_FOLIAGE], plant7Big: ['Plant_7_Big', 0.42, MAT.WAXY_FOLIAGE],
+      flower3: ['Flower_3_Single', 0.2, MAT.WAXY_FOLIAGE], flower3g: ['Flower_3_Group', 0.19, MAT.WAXY_FOLIAGE],
+      flower4: ['Flower_4_Single', 0.19, MAT.WAXY_FOLIAGE], flower4g: ['Flower_4_Group', 0.18, MAT.WAXY_FOLIAGE],
+      bush: ['Bush_Common', 0.42, MAT.WAXY_FOLIAGE], bushFlowers: ['Bush_Common_Flowers', 0.42, MAT.WAXY_FOLIAGE],
+      mushroom: ['Mushroom_Common', 0.26, MAT.MATTE_FABRIC],
+      pebble1: ['Pebble_Round_1', 0.75, MAT.ROUGH_STONE], pebble2: ['Pebble_Round_3', 0.7, MAT.ROUGH_STONE],
+      pebble3: ['Pebble_Square_1', 0.65, MAT.ROUGH_STONE], pebble4: ['Pebble_Square_2', 0.7, MAT.ROUGH_STONE]
+    };
+    // O que nasce em cada bioma: [chave, chance por bloco]; o primeiro sorteio que acertar ganha
+    const GROUND_RULES = {
+      valley: [['grassShort', 0.16], ['clover1', 0.05], ['flower3', 0.04], ['plant7', 0.03]],
+      meadow: [['grassTall', 0.18], ['wispyTall', 0.12], ['flower4g', 0.1], ['flower3g', 0.08], ['clover2', 0.06], ['bushFlowers', 0.025]],
+      pine: [['fern', 0.24], ['wispyShort', 0.12], ['plant7', 0.06], ['mushroom', 0.035], ['pebble1', 0.04]],
+      birch: [['fern', 0.14], ['grassShort', 0.16], ['flower3', 0.06], ['plant1', 0.06], ['clover1', 0.05]],
+      oak: [['bush', 0.07], ['fern', 0.12], ['plant1', 0.05], ['plant1Big', 0.03], ['clover1', 0.05], ['grassShort', 0.12], ['mushroom', 0.035]],
+      maple: [['bush', 0.06], ['fern', 0.08], ['plant7Big', 0.06], ['grassShort', 0.12], ['mushroom', 0.03]],
+      quarry: [['pebble2', 0.16], ['pebble3', 0.12], ['pebble4', 0.08], ['wispyShort', 0.12], ['plant7', 0.04]]
+    };
+    // Tom da vegetação por estação (multiplica folhas e capim)
+    function groundSeasonTint(season, key) {
+      if (season === 'Inverno') return key.startsWith('pebble') || key === 'mushroom' ? [1, 1, 1] : [0.86, 0.9, 0.98];
+      if (season === 'Outono') return key.startsWith('pebble') || key === 'mushroom' ? [1, 1, 1] : [1.25, 0.86, 0.5];
+      if (season === 'Verão') return [1.04, 1.02, 0.9];
+      return [1, 1, 1];
+    }
+    function setupLushProceduralGrassModel(name, scale, tall) {
+      const mbFull = new MeshBuilder(MAT.WAXY_FOLIAGE);
+      const mbLod = new MeshBuilder(MAT.WAXY_FOLIAGE);
+      mbFull.windBase = 0;
+      mbLod.windBase = 0;
+      const colBase = [0.10, 0.33, 0.07];
+      const colMid  = [0.26, 0.64, 0.14];
+      const colTip  = [0.56, 0.88, 0.24];
+      // Aglomerado de 3 sub-touceiras para formar uma moita larga, densa e natural igual à imagem de referência
+      const subTufts = tall
+        ? [[0, 0, 1.08, 1.1], [-0.11, 0.06, 0.92, 2.7], [0.11, -0.05, 0.95, 4.3], [0.02, 0.09, 0.88, 5.9]]
+        : [[0, 0, 0.96, 1.3], [-0.09, 0.05, 0.84, 3.1], [0.09, -0.04, 0.86, 4.8]];
+      for (let idx = 0; idx < subTufts.length; idx++) {
+        const [ox, oz, sc, sd] = subTufts[idx];
+        mbFull.addLushGrassTuft(ox * scale, 0, oz * scale, scale * sc, sd, colBase, colMid, colTip, tall);
+        if (idx < 2) {
+          mbLod.addLushGrassTuft(ox * scale, 0, oz * scale, scale * sc, sd, colBase, colMid, colTip, false);
+        }
+      }
+      mbFull.windBase = null;
+      mbLod.windBase = null;
+      const meshFull = mbFull.build(gl);
+      const meshLod = mbLod.build(gl);
+      meshFull.rawVerts = null;
+      meshLod.rawVerts = null;
+      const gpu = {
+        full: [{ mesh: meshFull, cutout: false, inst: new Float32Array(64 * INST_STRIDE), count: 0, ibuf: null, vao: null, svao: null }],
+        lod1: [{ mesh: meshLod,  cutout: false, inst: new Float32Array(64 * INST_STRIDE), count: 0, ibuf: null, vao: null, svao: null }],
+        height: (tall ? 0.55 : 0.40) * scale,
+        radius: 0.32 * scale
+      };
+      natureGpu[name] = gpu;
+      natureBuilders[name] = { full: mbFull, lod1: mbLod, trunk: mbFull };
+    }
+
+    function setupGroundModels() {
+      for (const [, [name, base, mat]] of Object.entries(GROUND_MODELS)) {
+        if (name === 'Grass_Common_Short') {
+          setupLushProceduralGrassModel(name, 1.05, false);
+        } else if (name === 'Grass_Common_Tall') {
+          setupLushProceduralGrassModel(name, 1.22, true);
+        } else if (name === 'Grass_Wispy_Short') {
+          setupLushProceduralGrassModel(name, 0.98, true);
+        } else if (name === 'Grass_Wispy_Tall') {
+          setupLushProceduralGrassModel(name, 1.32, true);
+        } else if (!natureGpu[name]) {
+          setupNatureModel(name, base, mat);
+        }
+      }
+    }
+    let groundChunks = [];
+    function buildGroundChunk(state, ci, season) {
+      const tiles = state.tiles;
+      const list = [];
+      const x0 = (ci % CHUNKS_X) * CHUNK, z0 = Math.floor(ci / CHUNKS_X) * CHUNK;
+      for (let y = z0; y < Math.min(MAP_HEIGHT, z0 + CHUNK); y++) {
+        for (let x = x0; x < Math.min(MAP_WIDTH, x0 + CHUNK); x++) {
+          const t = tiles[y][x];
+          if (t !== TILES.GRASS && t !== TILES.GRASS_FLOWER && t !== TILES.DIRT) continue;
+          const key = `${x},${y}`;
+          if (state.tilled[key]) continue; // canteiro arado: nada brotando na terra
+          const legacy = WORLD.isInLegacyValley(x, y);
+          if (legacy && t === TILES.DIRT) continue; // terra da fazenda clássica limpa
+          if (WORLD.isStructureTile && WORLD.isStructureTile(x, y)) continue;
+          const biome = WORLD.getBiomeAt(x, y);
+          const rules = GROUND_RULES[biome] || GROUND_RULES.valley;
+          const hasObj = !!state.objects[key];
+          const roll = WORLD.hash2i(x, y, 3301);
+          let acc = 0, pick = null;
+          for (const [k, p] of rules) {
+            // flores ficam nas manchas floridas; nos blocos com objeto só capim/seixos rasteiros
+            const pp = (k.startsWith('flower') && t !== TILES.GRASS_FLOWER) ? p * 0.25 : p;
+            acc += pp;
+            if (roll < acc) { pick = k; break; }
+          }
+          if (!pick) continue;
+          // Inverno: a neve cobre flores, capim e trevos; ficam seixos, arbustos e parte das samambaias do pinheiral
+          if (season === 'Inverno' && !(pick.startsWith('pebble') || pick === 'bush' ||
+            (pick === 'fern' && biome === 'pine' && WORLD.hash2i(x, y, 3901) < 0.4))) continue;
+          if (hasObj && !(pick.startsWith('grass') || pick.startsWith('wispy') || pick.startsWith('pebble'))) continue;
+          if (legacy && (pick === 'bush' || pick === 'bushFlowers' || pick === 'plant1Big')) continue;
+          const def = GROUND_MODELS[pick];
+          const gpu = natureGpu[def[0]];
+          if (!gpu) continue;
+          const px = x + 0.2 + WORLD.hash2i(x, y, 3401) * 0.6, pz = y + 0.2 + WORLD.hash2i(x, y, 3501) * 0.6;
+          const py = getTileWeightsAndHeight(px, pz, tiles).h - 0.02;
+          if (py < -0.09) continue; // beira d'água
+          const sc = 0.8 + WORLD.hash2i(x, y, 3601) * 0.45;
+          const tint = groundSeasonTint(season, pick);
+          const b = 0.9 + WORLD.hash2i(x, y, 3701) * 0.2;
+          list.push({ model: def[0], x: px, y: py, z: pz, s: sc, rot: WORLD.hash2i(x, y, 3801) * 6.2832, tint: [tint[0] * b, tint[1] * b, tint[2] * b], h: gpu.height * sc, r: gpu.radius * sc });
+        }
+      }
+      let mnx = Infinity, mny = Infinity, mnz = Infinity, mxx = -Infinity, mxy = -Infinity, mxz = -Infinity;
+      for (const g of list) {
+        mnx = Math.min(mnx, g.x - g.r); mny = Math.min(mny, g.y); mnz = Math.min(mnz, g.z - g.r);
+        mxx = Math.max(mxx, g.x + g.r); mxy = Math.max(mxy, g.y + g.h); mxz = Math.max(mxz, g.z + g.r);
+      }
+      return { list, bounds: [mnx, mny, mnz, mxx, mxy, mxz] };
+    }
+    let groundSeason = null;
+    // Refeito por chunk só quando os canteiros/objetos daquele chunk mudam (reaproveita os hashes dos lotes
+    // de objetos e de canteiros, já calculados no quadro; aqui é só uma lista de posições)
+    function ensureGroundCover(state, season) {
+      if (groundSeason !== season) { groundChunks = []; groundSeason = season; }
+      for (let ci = 0; ci < CHUNK_COUNT; ci++) {
+        const oc = objectChunks[ci], fc = farmChunks[ci];
+        const h = Math.imul((oc ? oc.hash : 1) ^ 0x5bd1e995, 31) ^ (fc ? fc.hash : 7);
+        const cur = groundChunks[ci];
+        if (cur && cur.hash === h) continue;
+        const built = buildGroundChunk(state, ci, season);
+        groundChunks[ci] = { hash: h, list: built.list, bounds: built.bounds };
+      }
+    }
+    function gatherGround(planes, eye, maxDist) {
+      const max2 = maxDist * maxDist;
+      const fadeFrom = maxDist - 7;
+      let drawn = 0;
+      const tmp = { model: '', x: 0, y: 0, z: 0, s: 1, rot: 0, tint: null };
+      for (let ci = 0; ci < CHUNK_COUNT; ci++) {
+        const gc = groundChunks[ci];
+        if (!gc || !gc.list.length) continue;
+        const b = gc.bounds;
+        if (!isBoxVisible(b[0], b[1], b[2], b[3], b[4], b[5], planes, eye, maxDist)) continue;
+        for (const g of gc.list) {
+          const dx = g.x - eye[0], dz = g.z - eye[2];
+          const d2 = dx * dx + dz * dz;
+          if (d2 > max2) continue;
+          const gpu = natureGpu[g.model];
+          if (!gpu) continue;
+          const d = Math.sqrt(d2);
+          // encolhe até sumir nos últimos metros (sem linha de "pop-in")
+          const fade = d > fadeFrom ? Math.max(0, (maxDist - d) / 7) : 1;
+          if (fade <= 0.02) continue;
+          tmp.x = g.x; tmp.y = g.y; tmp.z = g.z; tmp.s = g.s * fade; tmp.rot = g.rot; tmp.tint = g.tint;
+          for (const gp of gpu.full) pushInstance(gp, tmp);
+          drawn++;
+        }
+      }
+      return drawn;
+    }
+
+    // Instância de uma árvore do mapa (mesma variação usada pela colisão em state.js)
+    function treeInstance(state, ox, oy) {
+      const v = WORLD.getObjectVariant(ox, oy);
+      const def = TREE_MODELS[v.treeSpecies] || TREE_MODELS[0];
+      const gpu = def && natureGpu[def.model];
+      if (!gpu) return null;
+      const x = ox + 0.5 + (v.treeDx || 0), z = oy + 0.5 + (v.treeDy || 0);
+      const s = v.treeScale;
+      const look = treeLook(def.model, v.biome, v.leafTint, ox, oy);
+      return { model: look.model, x, y: getTileWeightsAndHeight(x, z, state.tiles).h - 0.03, z, s, rot: v.rot, tint: look.tint, h: gpu.height * s, r: gpu.radius * s };
+    }
+    // Bosque dos Bordos: maioria de copas vermelhas a laranja, o resto dourado (o tom do bioma)
+    function treeLook(model, biome, tint, hx, hy) {
+      if (biome === 'maple' && natureGpu[`${model}@red`] && WORLD.hash2i(hx, hy, 4111) < 0.62) {
+        const t = WORLD.hash2i(hx, hy, 4127);
+        return { model: `${model}@red`, tint: [1.2 + 0.3 * t, 1.05 + 2.4 * t, 1.0 + 0.2 * t] };
+      }
+      return { model, tint };
+    }
     // Modelos usados só pela mira (a mesma geometria que o mundo desenha para esses tiles)
     const pickProtos = {};
 
@@ -2559,9 +3324,18 @@
       meshes.ripple = mbRipple.build(gl);
 
       // Protótipos para batching rápido de objetos do mapa!
-      protoBuilders.tree_0 = buildTreeSpeciesBuilder(0);
-      protoBuilders.tree_1 = buildTreeSpeciesBuilder(1);
-      protoBuilders.tree_2 = buildTreeSpeciesBuilder(2);
+      // Árvores e pedras do Stylized Nature MegaKit (sem o pacote, ficam as procedurais antigas)
+      loadNatureAtlas();
+      if (NATURE) {
+        TREE_MODELS.forEach((def, i) => {
+          const b = setupNatureModel(def.model, def.base, MAT.ROUGH_WOOD);
+          if (b) protoBuilders[`tree_${i}`] = b.trunk; // colisão no tamanho real do tronco
+          // Bordos: a mesma copa com as folhas vermelhas do pacote (fatia da árvore retorcida no atlas)
+          if (b && /^CommonTree/.test(def.model)) addLeafVariant(def.model, `${def.model}@red`, def.base, 0.5);
+        });
+      }
+      for (let i = 0; i < 3; i++) if (!protoBuilders[`tree_${i}`]) protoBuilders[`tree_${i}`] = buildTreeSpeciesBuilder(i);
+      if (NATURE) setupGroundModels();
 
       const r0 = new MeshBuilder(MAT.ROUGH_STONE);
       r0.addSphere(0, 0.20, 0, 0.38, 0.27, 0.33, 5, 7, [0.58, 0.57, 0.55]);
@@ -2579,16 +3353,32 @@
       r2.setMat(MAT.BRUSHED_COPPER);
       r2.addSphere(0.14, 0.23, -0.06, 0.12, 0.12, 0.12, 4, 6, [0.88, 0.54, 0.26]);
       protoBuilders.rock_2 = r2;
+      if (NATURE) {
+        ROCK_MODELS.forEach((name, i) => {
+          const m = NATURE.models[name];
+          // (textura da pedra é escura para PBR; clareada para a luz aconchegante do jogo)
+          const mb = m && decodeNaturePart(m.full.opaque, MAT.ROUGH_STONE, ROCK_BASE[i] || 0.2, 1.7);
+          if (mb && mb.verts.length) protoBuilders[`rock_${i}`] = mb;
+        });
+      }
 
       const mbWeed = new MeshBuilder(MAT.WAXY_FOLIAGE);
-      for (let i = 0; i < 8; i++) {
-        const a = (i / 8) * Math.PI * 2;
-        mbWeed.addCurvedLeaf(0, 0, 0, a, 0.36, 0.13, 0.26 + (i % 2) * 0.08, 0.06, [0.16, 0.44, 0.16], [0.42, 0.76, 0.26]);
-      }
+      mbWeed.windBase = 0;
+      const wBase = [0.09, 0.30, 0.06], wMid = [0.25, 0.62, 0.13], wTip = [0.58, 0.90, 0.25];
+      mbWeed.addLushGrassTuft(0, 0, 0, 1.35, 1.7, wBase, wMid, wTip, true);
+      mbWeed.addLushGrassTuft(-0.12, 0, 0.07, 1.15, 3.4, wBase, wMid, wTip, true);
+      mbWeed.addLushGrassTuft(0.12, 0, -0.06, 1.18, 5.1, wBase, wMid, wTip, false);
+      mbWeed.windBase = null;
       protoBuilders.weed = mbWeed;
 
       protoBuilders.sprinkler = buildIsolatedAssetBuilder('sprinkler_3d');
       protoBuilders.scarecrow = buildIsolatedAssetBuilder('scarecrow_3d');
+      protoBuilders.garden_lamp = buildGardenLamp();
+      protoBuilders.wooden_bench = buildWoodenBench();
+      protoBuilders.flower_arch = buildFlowerArch();
+      protoBuilders.stone_path_item = buildStonePath();
+      protoBuilders.crystal = buildCrystalCluster();
+      protoBuilders.glow_mushroom = buildGlowMushrooms();
 
       // Item de cerca na mão: poste central com travessas para os dois lados (estilo Minecraft)
       const mbFence = new MeshBuilder(MAT.ROUGH_WOOD);
@@ -2659,13 +3449,17 @@
       const mbBinPick = new MeshBuilder();
       appendShippingBin(mbBinPick, 0, 0);
       pickProtos.shipping_bin = mbBinPick;
+      const mbMailPick = new MeshBuilder();
+      appendMailbox(mbMailPick, 0, 0);
+      pickProtos.mailbox = mbMailPick;
       pickProtos.well = buildIsolatedAssetBuilder('well');
 
       // Hitbox dinâmica dos objetos do mapa: contorno de cada protótipo na altura do corpo do jogador
       // (abaixo da copa das árvores; pega tronco, raízes, saia do pinheiro, pedra, braços do espantalho...)
       if (STATE && STATE.registerColliderGeometry) {
         const objectProfiles = {};
-        for (const id of ['tree_0', 'tree_1', 'tree_2', 'rock_0', 'rock_1', 'rock_2', 'sprinkler', 'scarecrow']) {
+        const treeIds = Object.keys(protoBuilders).filter((k) => /^tree_\d+$/.test(k));
+        for (const id of treeIds.concat(['rock_0', 'rock_1', 'rock_2', 'sprinkler', 'scarecrow', 'garden_lamp', 'wooden_bench'])) {
           if (!protoBuilders[id]) continue;
           const hull = colliderProfileFromVerts(protoBuilders[id].verts, BODY_BAND[0], BODY_BAND[1]);
           if (hull.length >= 2) objectProfiles[id] = hull;
@@ -2906,6 +3700,7 @@
       mbKit.addBox(0.06, 0.16, 0.03, 0.05, 0.05, 0.05, [0.90, 0.30, 0.20]);
       meshes.fp_kit = mbKit.build(gl);
       meshes.fp_scarecrow = protoBuilders.scarecrow.build(gl);
+      meshes.mailbox_flag = buildMailboxFlag().build(gl);
       meshes.fp_fence = protoBuilders.wood_fence.build(gl);
       meshes.fp_mushroom = protoBuilders.mushroom.build(gl);
       meshes.fp_flower = protoBuilders.golden_flower.build(gl);
@@ -2961,12 +3756,14 @@
           const w = Math.max(0, wxFrac) * Math.max(0, wzFrac) + 0.001;
           const tt = tiles[sz][sx];
 
-          if (tt === TILES.DIRT) sumDirt += w;
+          // Terra da fazenda clássica é plana; o cascalho da pedreira acompanha o relevo
+          const farmSoil = tt === TILES.DIRT && WORLD.isInLegacyValley(sx, sz);
+          if (tt === TILES.DIRT || tt === TILES.CAVE_FLOOR) sumDirt += w;
           if (tt === TILES.PATH) sumPath += w;
           if (tt === TILES.WATER || tt === TILES.BRIDGE || tt === TILES.PIER) sumWater += w;
           if (tt === TILES.HOUSE_WALL || tt === TILES.HOUSE_ROOF || tt === TILES.DOOR ||
               tt === TILES.SHOP_WALL || tt === TILES.SHOP_ROOF || tt === TILES.SHOP_COUNTER ||
-              tt === TILES.DIRT || tt === TILES.SHIPPING_BIN || tt === TILES.WELL ||
+              farmSoil || tt === TILES.SHIPPING_BIN || tt === TILES.MAILBOX || tt === TILES.CAVE_FLOOR || tt === TILES.WELL ||
               tt === TILES.HOUSE_FLOOR || DATA.FURNITURE_TILES.has(tt) || tt === TILES.CLIFF ||
               (WORLD.isStructureTile && WORLD.isStructureTile(sx, sz))) {
             sumFlat += w;
@@ -2987,6 +3784,8 @@
       h -= wPath * 0.018; // Caminhos levemente assentados no solo
       // Terra firme nunca afunda abaixo da linha d'água (areia molhada só nas margens)
       h = Math.max(h, -0.05);
+      // Colinas e morros das regiões selvagens (zero na vila, na fazenda, no pasto, perto da água e nas bordas)
+      if (WORLD.getTerrainLift) h += WORLD.getTerrainLift(wx, wz);
 
       // Margens do rio/poço/lago pela distância contínua até a água (barranco curvo e suave, sem degraus de bloco)
       const sdf = WORLD.getWaterSdf(wx, wz);
@@ -3071,6 +3870,11 @@
       const b = mesh.bounds;
       if (!b) return true;
       return isBoxVisible(b[0], b[1], b[2], b[3], b[4], b[5], planes, eye, maxDist);
+    }
+
+    // Altura do relevo (morros) no bloco: as caixas de recorte de NPCs, bichos e colheitas sobem junto
+    function liftAt(tx, ty) {
+      return WORLD.getTerrainLift ? WORLD.getTerrainLift(tx + 0.5, ty + 0.5) : 0;
     }
 
     function isBoxVisible(bMinX, bMinY, bMinZ, bMaxX, bMaxY, bMaxZ, planes, eye, maxDist) {
@@ -3182,19 +3986,52 @@
         return h;
       };
 
-      // Bosques volumosos Ghibli cercando o vale pelo lado de fora da cerca
+      // Bosques cercando o vale pelo lado de fora da cerca: as mesmas árvores do MegaKit de dentro, da espécie
+      // do bioma vizinho (pinheiral ao norte, pedreira a leste...), instanciadas e com LOD igual às do mapa
       const rngOut = makeRng(55123);
+      const useNature = !!(NATURE && TREE_MODELS.length && WORLD.pickTreeSpecies && natureGpu[TREE_MODELS[0].model]);
+      outerTreeGroups = [];
+      const groupOf = new Map();
+      const OUTER_SEG = 14; // trecho da borda por grupo (recorte por câmera)
       const sh = season === 'Outono' ? [0.48, 0.20, 0.12] : [0.12, 0.32, 0.17];
       const md = season === 'Outono' ? [0.76, 0.38, 0.16] : [0.22, 0.52, 0.22];
       const sn = season === 'Outono' ? [0.94, 0.62, 0.22] : [0.42, 0.74, 0.28];
-      for (let i = 0; i < 230; i++) {
-        const [ex, ez, nx, nz] = edgeAt(rngOut() * perimeter);
-        const [tx, tz] = pushOut(ex, ez, nx, nz, 1.6 + rngOut() * 16);
-        const s = 1.0 + rngOut() * 0.9;
-        const baseY = hillSurfaceAt(tx, tz) - 0.12;
-        mbHor.setMat(MAT.ROUGH_WOOD);
-        mbHor.addCone(tx, baseY, tz, 0.22 * s, 0.12 * s, 1.35 * s, 6, [0.38, 0.23, 0.12]);
-        mbHor.addCanopyPuff(tx, baseY + 1.65 * s, tz, 0.88 * s, 0.78 * s, 0.88 * s, [tx, baseY + 1.45 * s, tz], sh, md, sn);
+      const total = useNature ? 680 : 230;
+      for (let i = 0; i < total; i++) {
+        const sPos = rngOut() * perimeter;
+        const [ex, ez, nx, nz] = edgeAt(sPos);
+        const out = 1.6 + (useNature ? Math.pow(rngOut(), 1.35) * 18 : rngOut() * 16); // mais denso junto da cerca
+        const s = useNature ? 0.95 + rngOut() * 0.45 : 1.0 + rngOut() * 0.9;
+        if (!useNature) {
+          const [tx, tz] = pushOut(ex, ez, nx, nz, out);
+          const baseY = hillSurfaceAt(tx, tz) - 0.12;
+          mbHor.setMat(MAT.ROUGH_WOOD);
+          mbHor.addCone(tx, baseY, tz, 0.22 * s, 0.12 * s, 1.35 * s, 6, [0.38, 0.23, 0.12]);
+          mbHor.addCanopyPuff(tx, baseY + 1.65 * s, tz, 0.88 * s, 0.78 * s, 0.88 * s, [tx, baseY + 1.45 * s, tz], sh, md, sn);
+          continue;
+        }
+        // Bioma do bloco da borda mais próximo (as coordenadas "virtuais" variam a espécie e o tom)
+        const bx = Math.max(0, Math.min(MAP_WIDTH - 1, Math.floor(ex - nx * 1.5)));
+        const bz = Math.max(0, Math.min(MAP_HEIGHT - 1, Math.floor(ez - nz * 1.5)));
+        const biome = WORLD.getBiomeAt(bx, bz);
+        const vx = 1000 + i * 7, vz = 2000 + i * 13;
+        const sp = WORLD.pickTreeSpecies(vx, vz, biome);
+        const def = TREE_MODELS[sp] || TREE_MODELS[0];
+        const gpu = natureGpu[def.model];
+        if (!gpu) continue;
+        // Copa inteira do lado de fora: nada invade o retângulo jogável
+        const [tx, tz] = pushOut(ex, ez, nx, nz, Math.max(out, gpu.radius * s * 0.85 + 0.6));
+        const base = (WORLD.LEAF_TINTS && WORLD.LEAF_TINTS[biome]) || [1, 1, 1];
+        const bright = 0.9 + rngOut() * 0.18;
+        const look = treeLook(def.model, biome, [base[0] * bright, base[1] * bright, base[2] * bright], vx, vz);
+        const t = { model: look.model, x: tx, y: hillSurfaceAt(tx, tz) - 0.1, z: tz, s, rot: rngOut() * Math.PI * 2, tint: look.tint, h: gpu.height * s, r: gpu.radius * s };
+        const gk = Math.floor(sPos / OUTER_SEG);
+        let g = groupOf.get(gk);
+        if (!g) { g = { trees: [], bounds: [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity] }; groupOf.set(gk, g); outerTreeGroups.push(g); }
+        g.trees.push(t);
+        const b = g.bounds;
+        b[0] = Math.min(b[0], t.x - t.r); b[1] = Math.min(b[1], t.y); b[2] = Math.min(b[2], t.z - t.r);
+        b[3] = Math.max(b[3], t.x + t.r); b[4] = Math.max(b[4], t.y + t.h); b[5] = Math.max(b[5], t.z + t.r);
       }
 
       horizonMesh = mbHor.build(gl);
@@ -3282,6 +4119,7 @@
           const cx = x + 0.5, cz = y + 0.5;
           if (t === TILES.SHOP_COUNTER) appendShopCounter(props, cx, cz);
           else if (t === TILES.SHIPPING_BIN) appendShippingBin(props, cx, cz);
+          else if (t === TILES.MAILBOX) appendMailbox(props, cx, cz);
           else if (t === TILES.WELL) props.appendBuilder(wellProto, cx, 0, cz);
           else if (t === TILES.LAMP) appendLampPost(props, cx, getTileWeightsAndHeight(cx, cz, tiles).h, cz);
         }
@@ -3401,8 +4239,12 @@
       }
       disposeMesh(houseUpperMesh);
       disposeMesh(houseRoofMesh);
+      disposeMesh(caveRoofMesh);
+      disposeMesh(caveMassifMesh);
       houseUpperMesh = null;
       houseRoofMesh = null;
+      caveRoofMesh = null;
+      caveMassifMesh = null;
       for (const c of objectChunks) disposeMesh(c && c.mesh);
       for (const c of fenceChunks) disposeMesh(c && c.mesh);
       for (const c of farmChunks) disposeMesh(c && c.mesh);
@@ -3461,6 +4303,23 @@
       const mossSh = season === 'Inverno' ? [0.66, 0.74, 0.82] : season === 'Outono' ? [0.42, 0.30, 0.14] : [0.14, 0.36, 0.16];
       const mossMd = season === 'Inverno' ? [0.84, 0.90, 0.96] : season === 'Outono' ? [0.62, 0.46, 0.18] : [0.24, 0.52, 0.22];
       const mossSn = season === 'Inverno' ? [0.95, 0.97, 1.0] : season === 'Outono' ? [0.80, 0.62, 0.26] : [0.42, 0.72, 0.28];
+      const caveRoofMb = new MeshBuilder(MAT.ROUGH_STONE);   // rochedo (paredes) da caverna
+      const caveCeilMb = new MeshBuilder(MAT.ROUGH_STONE);   // teto por cima do salão e do túnel
+      let caveMassifTiles = 0;
+      const addCaveRoof = (mbR, x, y) => {
+        const h1 = ((x * 73856093) ^ (y * 19349663)) >>> 0;
+        const r1 = (h1 % 1000) / 1000, r2 = ((h1 >> 10) % 1000) / 1000;
+        const cx = x + 0.5, cz = y + 0.5;
+        let top;
+        if (WORLD.cliffDepthAt(x) >= y) {
+          const distFall = Math.abs(cx - (WF.x0 + WF.x1) / 2);
+          top = Math.max(2.2, WF.height - Math.max(0, distFall - 1.8) * 0.16 - y * 0.12);
+        } else top = WORLD.caveMassifTop(x, y) + 0.1;
+        top = Math.max(3.4, top);
+        mbR.setMat(MAT.ROUGH_STONE);
+        mbR.addSphere(cx + (r1 - 0.5) * 0.15, top - 0.55, cz + (r2 - 0.5) * 0.15, 0.84, 0.58, 0.84, 5, 8, stoneCols[(h1 >> 4) % 4].map((c) => c * 0.82));
+        mbR.addCanopyPuff(cx + (r2 - 0.5) * 0.3, top - 0.02, cz + (r1 - 0.5) * 0.3, 0.46, 0.15, 0.42, [cx, top * 0.9, cz], mossSh, mossMd, mossSn);
+      };
       const addCliffRocks = (mbR, mbFo, x, y) => {
         const h1 = ((x * 73856093) ^ (y * 19349663)) >>> 0;
         const r1 = (h1 % 1000) / 1000, r2 = ((h1 >> 10) % 1000) / 1000, r3 = ((h1 >> 20) % 1000) / 1000;
@@ -3471,6 +4330,8 @@
         let top = WF.height - Math.max(0, distFall - 1.8) * 0.16 + (r1 - 0.5) * 0.5;
         if (inFall) top = WF.height;
         top = Math.max(2.2, top - y * 0.12);
+        // Rochedo da Caverna Cristalina: morro de pedra mais alto no meio (o teto do salão)
+        if (WORLD.caveTileAt && WORLD.caveTileAt(x, y) === 'rock') top = Math.max(WORLD.cliffDepthAt(x) >= y ? top : 0, WORLD.caveMassifTop(x, y));
         mbR.setMat(MAT.ROUGH_STONE);
         // Na frente da cachoeira o bloco fica recuado para a cortina d'água aparecer inteira
         const zBias = inFall && y >= 2 ? -0.32 : (r2 - 0.5) * 0.25;
@@ -3544,6 +4405,7 @@
           const ao = (wx, wz, hVal) => {
             let shade = isBuildingShadowed(wx, wz) ? 0.74 : 1.0;
             if (hVal < -0.10) shade *= 0.82; // Escurece leito profundo do rio
+            if (WORLD.isInsideCave && WORLD.isInsideCave(wx - 0.5, wz - 0.5)) return [shade * 0.5, shade * 0.47, shade * 0.58]; // chão de pedra da caverna
             return [shade, shade, shade];
           };
 
@@ -3636,20 +4498,25 @@
 
       // 3. Grama Densa, Arbustos, Flores, Ponte Arqueada, Água e Detalhes Artesanais por Bloco
       const grassBase = season === 'Outono'
-        ? [0.46, 0.34, 0.13]
+        ? [0.38, 0.26, 0.09]
         : season === 'Inverno'
-          ? [0.68, 0.78, 0.86]
-          : [0.15, 0.42, 0.16];
+          ? [0.64, 0.75, 0.84]
+          : [0.09, 0.32, 0.07];
+      const grassMid = season === 'Outono'
+        ? [0.68, 0.48, 0.16]
+        : season === 'Inverno'
+          ? [0.82, 0.90, 0.96]
+          : [0.25, 0.62, 0.14];
       const grassTipA = season === 'Outono'
-        ? [0.84, 0.62, 0.22]
+        ? [0.88, 0.66, 0.22]
         : season === 'Inverno'
-          ? [0.92, 0.96, 1.0]
-          : [0.38, 0.74, 0.24];
+          ? [0.94, 0.97, 1.0]
+          : [0.52, 0.86, 0.22];
       const grassTipB = season === 'Outono'
-        ? [0.76, 0.46, 0.18]
+        ? [0.80, 0.52, 0.18]
         : season === 'Inverno'
-          ? [0.85, 0.92, 0.98]
-          : [0.52, 0.80, 0.28];
+          ? [0.88, 0.94, 0.99]
+          : [0.62, 0.91, 0.27];
 
       for (let y = 0; y < MAP_HEIGHT; y++) {
         for (let x = 0; x < MAP_WIDTH; x++) {
@@ -3663,9 +4530,14 @@
 
           // Paredão de pedra com musgo (moldura da cachoeira)
           if (t === TILES.CLIFF) {
-            addCliffRocks(mb, mbFol, x, y);
+            // Pedras em volta da caverna (rochedo + paredão a oeste da queda) vão num lote à parte
+            const nearCave = WORLD.caveTileAt && (WORLD.caveTileAt(x, y) === 'rock' || (x <= 18 && y <= 2));
+            addCliffRocks(nearCave ? caveRoofMb : mb, mbFol, x, y);
+            if (nearCave) caveMassifTiles++;
             continue;
           }
+          // Teto da Caverna Cristalina: a pedra continua por cima do salão e do túnel
+          if (WORLD.isInsideCave && WORLD.isInsideCave(x, y)) addCaveRoof(caveCeilMb, x, y);
 
           // Cercas da borda são desenhadas junto dos objetos (conectam com cercas colocadas)
           if (t === TILES.FENCE) {
@@ -3688,6 +4560,7 @@
               (y > 0 && tiles[y - 1][x] !== TILES.WATER) ||
               (y < MAP_HEIGHT - 1 && tiles[y + 1][x] !== TILES.WATER);
 
+            if (WORLD.isInsideCave && WORLD.isInsideCave(x, y)) continue; // lago da caverna: só água escura
             if (nearLand && rng() < 0.55) {
               // Seixos ribeirinhos + Juncos/Taboas densas
               mb.setMat(MAT.ROUGH_STONE);
@@ -3696,7 +4569,9 @@
                 const rx = cx + (rng() - 0.5) * 0.62;
                 const rz = cz + (rng() - 0.5) * 0.62;
                 const rh = 0.46 + rng() * 0.28;
+                mbFol.windBase = -0.18;
                 mbFol.addBlade(rx, -0.18, rz, rng() * 6.28, 0.08, 0.065, rh, [0.15, 0.40, 0.16], [0.36, 0.68, 0.24]);
+                mbFol.windBase = null;
                 if (r === 0 && season !== 'Inverno') {
                   mbFol.setMat(MAT.ROUGH_WOOD);
                   mbFol.addBox(rx, -0.18 + rh * 0.82, rz, 0.055, 0.15, 0.055, [0.38, 0.22, 0.11]);
@@ -3762,20 +4637,18 @@
               const gz = y + 0.10 + rng() * 0.80;
               const gh = 0.18 + rng() * 0.16;
               const ang = rng() * Math.PI * 2;
-              mbFol.addBlade(gx, surfH, gz, ang, 0.09, 0.085, gh, grassBase, patchTone);
-              mbFol.addBlade(gx + 0.05, surfH, gz - 0.04, ang + 2.0, 0.08, 0.075, gh * 0.86, grassBase, patchTone);
+              // Cada tufo pisa no chão onde está (encosta de morro) e balança a partir da base
+              const gy = getTileWeightsAndHeight(gx, gz, tiles).h - 0.02;
+              mbFol.windBase = gy;
+              const tuftScale = 0.72 + (gh - 0.18) * 2.4;
+              mbFol.addLushGrassTuft(gx, gy, gz, tuftScale, ang, grassBase, grassMid, patchTone, t === TILES.GRASS_FLOWER && (g % 2 === 0));
             }
+            mbFol.windBase = null;
 
+            // (As florzinhas redondas decorativas da grama foram removidas do mapa a pedido do jogador.
+            //  Consome a mesma sequência aleatória de antes para a grama do resto do mapa não mudar de lugar.)
             if (t === TILES.GRASS_FLOWER && season !== 'Inverno') {
-              const fCols = [[1, 0.86, 0.28], [1, 0.56, 0.72], [0.62, 0.78, 1.0], [0.98, 0.96, 0.90]];
-              for (let f = 0; f < 2; f++) {
-                const fx = x + 0.20 + rng() * 0.60;
-                const fz = y + 0.20 + rng() * 0.60;
-                const fc = fCols[(x + y + f) % fCols.length];
-                mbFol.addBlade(fx, surfH, fz, rng() * 3.14, 0.03, 0.04, 0.24, grassBase, grassTipA);
-                mbFol.setMat(MAT.GLOSSY_FRUIT);
-                mbFol.addSphere(fx, surfH + 0.25, fz, 0.07, 0.04, 0.07, 4, 6, fc);
-              }
+              for (let f = 0; f < 2; f++) { rng(); rng(); rng(); }
             }
           }
 
@@ -3799,6 +4672,8 @@
             appendShopCounter(mb, cx, cz);
           } else if (t === TILES.SHIPPING_BIN) {
             appendShippingBin(mb, cx, cz);
+          } else if (t === TILES.MAILBOX) {
+            appendMailbox(mb, cx, cz);
           } else if (t === TILES.WELL) {
             mb.appendBuilder(buildIsolatedAssetBuilder('well'), cx, 0, cz);
           } else if (t === TILES.LAMP) {
@@ -3849,6 +4724,8 @@
         }
       }
 
+      caveRoofMesh = caveCeilMb.build(gl);
+      caveMassifMesh = caveMassifTiles ? caveRoofMb.build(gl) : null;
       worldChunks = [];
       for (let i = 0; i < CHUNK_COUNT; i++) {
         worldChunks.push({
@@ -3892,7 +4769,11 @@
       const rot = variant.rot;
 
       if (obj.type === 'tree') {
-        return [[protoBuilders[`tree_${variant.treeSpecies}`], wx, surfH, wz, variant.treeScale, rot]];
+        const def = TREE_MODELS[variant.treeSpecies];
+        const nb = def && natureBuilders[def.model];
+        // Mira e contorno usam o modelo completo (o desenho é instanciado, ver gatherTrees)
+        const src = nb ? nb.full : protoBuilders[`tree_${variant.treeSpecies}`] || protoBuilders.tree_0;
+        return [[src, wx + (variant.treeDx || 0), surfH, wz + (variant.treeDy || 0), variant.treeScale, rot]];
       }
       if (obj.type === 'rock') {
         const parts = [[protoBuilders[`rock_${variant.rockShape}`], wx, surfH, wz, obj.rich ? 1.12 : 1.0, rot]];
@@ -3902,18 +4783,34 @@
       if (obj.type === 'weed') return [[protoBuilders.weed, wx, surfH, wz, 1.0, rot]];
       if (obj.type === 'wood_fence') return null; // cercas têm lote próprio (conexões com vizinhas)
       if (obj.type === 'forage' && protoBuilders[obj.itemId]) return [[protoBuilders[obj.itemId], wx, surfH, wz, 1.0, rot]];
-      if (protoBuilders[obj.type]) return [[protoBuilders[obj.type], wx, surfH, wz, 1.0, 0]];
+      if (obj.type === 'stone_path_item') return [[protoBuilders.stone_path_item, wx, surfH + 0.012, wz, 1.0, rot]];
+      if (protoBuilders[obj.type]) return [[protoBuilders[obj.type], wx, surfH, wz, 1.0, obj.rot || 0]];
       return null;
     }
 
     function buildObjectChunk(state, list) {
       const mbBatch = new MeshBuilder();
+      const trees = [];
+      const tb = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
       for (const [ox, oy, obj] of list) {
+        // Árvores do MegaKit são instanciadas (modelo completo perto, LOD1 longe); o resto vai no lote do chunk
+        if (obj.type === 'tree') {
+          const t = treeInstance(state, ox, oy);
+          if (t) {
+            trees.push(t);
+            tb[0] = Math.min(tb[0], t.x - t.r); tb[1] = Math.min(tb[1], t.y); tb[2] = Math.min(tb[2], t.z - t.r);
+            tb[3] = Math.max(tb[3], t.x + t.r); tb[4] = Math.max(tb[4], t.y + t.h); tb[5] = Math.max(tb[5], t.z + t.r);
+            continue;
+          }
+        }
         const parts = objectParts(state, ox, oy, obj);
         if (!parts) continue;
-        for (const [src, px, py, pz, sc, rot] of parts) mbBatch.appendBuilder(src, px, py, pz, sc, rot);
+        for (const [src, px, py, pz, sc, rot] of parts) mbBatch.appendBuilder(src, px, py, pz, sc, rot, WIND_LOCAL);
       }
-      return mbBatch.build(gl);
+      const mesh = mbBatch.build(gl);
+      mesh.trees = trees;
+      mesh.treeBounds = tb;
+      return mesh;
     }
 
     function fenceSigAndBuild(state, ci, woodFences, build) {
@@ -3941,7 +4838,8 @@
     const nearTreesBuf = new Float32Array(16);
     function findNearTreesForCamera(state, eye) {
       nearTreesBuf.fill(0);
-      if (eye[1] > 3.2) return nearTreesBuf; // câmera acima das copas (órbita alta)
+      // câmera bem acima das copas (órbita alta), medido a partir do chão sob ela (morros também)
+      if (eye[1] > getTileWeightsAndHeight(eye[0], eye[2], state.tiles).h + 4.2) return nearTreesBuf;
       const found = [];
       const cx = Math.floor(eye[0]), cz = Math.floor(eye[2]);
       for (let dz = -2; dz <= 2; dz++) {
@@ -3949,8 +4847,11 @@
           const ox = cx + dx, oy = cz + dz;
           const obj = state.objects[`${ox},${oy}`];
           if (!obj || obj.type !== 'tree') continue;
-          const sc = WORLD.getObjectVariant(ox, oy).treeScale;  // mesma escala usada no lote de objetos
-          const radius = 1.18 * sc;              // raio da copa (inclui as ondulações dos tufos)
+          const tv = WORLD.getObjectVariant(ox, oy);
+          const tdef = TREE_MODELS[tv.treeSpecies];
+          const tgpu = tdef && natureGpu[tdef.model];
+          // raio da copa do modelo desenhado (mesma escala do instancing)
+          const radius = (tgpu ? tgpu.radius * 0.8 : 1.18) * tv.treeScale;
           const d = Math.hypot(eye[0] - (ox + 0.5), eye[2] - (oy + 0.5));
           // começa a dissolver quando a câmera encosta na copa; some de vez já dentro dela
           const strength = Math.max(0, Math.min(1, (radius + 0.1 - d) / 0.4));
@@ -3965,13 +4866,26 @@
     function ensureObjectsBatchMesh(state) {
       const objects = state.objects;
       chunkHashes.fill(-2128831035);
+      let lampSig = 0, lampCount = 0;
       for (const k in objects) {
         const ci = chunkOfKey(k);
         const obj = objects[k];
         let h = hashStr(chunkHashes[ci], k);
         h = hashStr(h, obj.type);
         if (obj.itemId) h = hashStr(h, obj.itemId);
+        if (obj.rot) h = Math.imul(h ^ Math.round(obj.rot * 100), 16777619);
         chunkHashes[ci] = h;
+        if (obj.type === 'garden_lamp') { lampSig = hashStr(lampSig, k); lampCount++; }
+      }
+      // Lampiões de jardim do jogador entram na lista de luzes da noite
+      if (lampSig !== placedLampSig || lampCount !== placedLamps.length) {
+        placedLampSig = lampSig;
+        placedLamps = [];
+        for (const k in objects) {
+          if (objects[k].type !== 'garden_lamp') continue;
+          const [lx, lz] = parseKey(k);
+          placedLamps.push([lx + 0.5, getTileWeightsAndHeight(lx + 0.5, lz + 0.5, state.tiles).h + 1.27, lz + 0.5]);
+        }
       }
 
       let dirty = null;
@@ -4010,7 +4924,8 @@
 
       for (const ci of dirty) {
         if (objectChunks[ci]) disposeMesh(objectChunks[ci].mesh);
-        objectChunks[ci] = { hash: chunkHashes[ci], mesh: buildObjectChunk(state, lists.get(ci)) };
+        const built = buildObjectChunk(state, lists.get(ci));
+        objectChunks[ci] = { hash: chunkHashes[ci], mesh: built, trees: built.trees, treeBounds: built.treeBounds };
       }
       for (const ci of fenceDirty) {
         const cur = fenceChunks[ci];
@@ -4066,7 +4981,7 @@
         if (fertMesh) mbFarm.appendBuilder({ verts: fertMesh.rawVerts }, wx, wy, wz);
         const st = cropStage(plot.crop);
         if (st >= 0 && st <= 2) {
-          mbFarm.appendBuilder({ verts: meshes[`crop_${st}`].rawVerts }, wx, wy + 0.02, wz);
+          mbFarm.appendBuilder({ verts: meshes[`crop_${st}`].rawVerts }, wx, wy + 0.02, wz, 1, 0, WIND_LOCAL);
         }
       }
       for (const ci of dirty) {
@@ -4325,7 +5240,19 @@
       let eye = [px + ox, Math.max(0.75, oy), pz + oz];
       const target = [px, groundY + 0.68 + jumpY, pz];
       // Câmera não atravessa a casa nem o armazém (se o jogador estiver fora deles)
-      if (!WORLD.isInsideHouse(state.player.x, state.player.y)) eye = clampCameraOutsideBuildings(target, eye);
+      if (!WORLD.isInsideHouse(state.player.x, state.player.y)) {
+        eye = clampCameraOutsideBuildings(target, eye);
+        // ...nem entra num morro: sobe o suficiente para enxergar o jogador por cima do relevo
+        let raise = 0;
+        for (const f of [0.3, 0.55, 0.8, 1.0]) {
+          const sx = target[0] + (eye[0] - target[0]) * f;
+          const sz = target[2] + (eye[2] - target[2]) * f;
+          const sy = target[1] + (eye[1] - target[1]) * f;
+          const need = getTileWeightsAndHeight(sx, sz, state.tiles).h + 0.42 - sy;
+          if (need > 0) raise = Math.max(raise, need / f);
+        }
+        if (raise > 0) eye = [eye[0], eye[1] + raise, eye[2]];
+      }
       return { eye, target, focus: [px, groundY, pz] };
     }
 
@@ -4607,6 +5534,7 @@
 
     function renderScene(state, runtime, camCfg) {
       const season = STATE.getSeasonName(state);
+      const playerInCave = !!(WORLD.isInsideCave && WORLD.isInsideCave(state.player.x, state.player.y));
       if (builtSeason !== season || worldChunks.length === 0) {
         buildWorldGeometry(state.tiles, season);
       }
@@ -4671,16 +5599,29 @@
           const fc = fenceChunks[ci];
           if (fc && isMeshVisible(fc.mesh, lightPlanes)) bindShadowAndDraw(fc.mesh, shadowFBO.sLoc, [0, 0, 0]);
         }
+        // Árvores do MegaKit: LOD1 instanciado, com o recorte das folhas (sombra no formato da copa)
+        if (natureTex) {
+          gl.activeTexture(gl.TEXTURE2);
+          gl.bindTexture(gl.TEXTURE_2D, natureTex);
+          gl.uniform1i(shadowFBO.sLoc.uCutTex, 2);
+          gl.activeTexture(gl.TEXTURE0);
+        }
+        resetNatureCounts();
+        gatherTrees(lightPlanes, focus, 34, 0);
+        drawNatureShadows(shadowFBO.sLoc, windAmp * 0.55);
 
         for (const [, pos] of Object.entries(state.npcStates)) {
-          if (!isBoxVisible(pos.x, -0.2, pos.y, pos.x + 1, 1.6, pos.y + 1, lightPlanes)) continue;
+          const nl = liftAt(pos.x, pos.y);
+          if (!isBoxVisible(pos.x, nl - 0.2, pos.y, pos.x + 1, nl + 1.6, pos.y + 1, lightPlanes)) continue;
           const nGy = Math.max(0, getTileWeightsAndHeight(pos.x + 0.5, pos.y + 0.5, state.tiles).h);
-          bindShadowAndDraw(meshes.char_torso, shadowFBO.sLoc, [pos.x + 0.5, nGy, pos.y + 0.5], [1, 1, 1], dirToRotY[pos.dir] || 0);
+          bindShadowAndDraw(meshes.char_torso, shadowFBO.sLoc, [pos.x + 0.5, nGy, pos.y + 0.5], [1, 1, 1], pos.rotY !== undefined ? pos.rotY : (dirToRotY[pos.dir] || 0));
           bindShadowAndDraw(meshes.char_head, shadowFBO.sLoc, [pos.x + 0.5, nGy, pos.y + 0.5]);
         }
         for (const ani of Object.values(state.animalStates || {})) {
           const amesh = meshes[`animal_${ani.species}`];
-          if (!amesh || ani.inside || !isBoxVisible(ani.x, -0.3, ani.y, ani.x + 1, 1.4, ani.y + 1, lightPlanes)) continue;
+          if (!amesh || ani.inside) continue;
+          const al = liftAt(ani.x, ani.y);
+          if (!isBoxVisible(ani.x, al - 0.3, ani.y, ani.x + 1, al + 1.4, ani.y + 1, lightPlanes)) continue;
           const ax = ani.x + 0.5, az = ani.y + 0.5;
           const atile = state.tiles[Math.round(ani.y)] && state.tiles[Math.round(ani.y)][Math.round(ani.x)];
           const agy = atile === TILES.WATER ? -0.20 : Math.max(-0.02, getTileWeightsAndHeight(ax, az, state.tiles).h);
@@ -4690,6 +5631,8 @@
         }
         bindShadowAndDraw(houseUpperMesh, shadowFBO.sLoc, [0, 0, 0]);
         bindShadowAndDraw(houseRoofMesh, shadowFBO.sLoc, [0, 0, 0]);
+        if (caveRoofMesh && isMeshVisible(caveRoofMesh, lightPlanes)) bindShadowAndDraw(caveRoofMesh, shadowFBO.sLoc, [0, 0, 0]);
+        if (caveMassifMesh && isMeshVisible(caveMassifMesh, lightPlanes)) bindShadowAndDraw(caveMassifMesh, shadowFBO.sLoc, [0, 0, 0]);
         for (const sp of worldSpinners) {
           bindShadowAndDraw(sp.mesh, shadowFBO.sLoc, sp.pos, sp.scale, sp.rotY, 0, 0, uTimeVal * sp.speed);
         }
@@ -4731,6 +5674,13 @@
         gl.uniform1i(loc.uShadowMap, 1);
         gl.uniform1f(loc.uUseShadow, 0.0);
       }
+      // Atlas das folhas recortadas do Stylized Nature MegaKit
+      if (natureTex) {
+        gl.activeTexture(gl.TEXTURE2);
+        gl.bindTexture(gl.TEXTURE_2D, natureTex);
+        gl.uniform1i(loc.uNature, 2);
+        gl.activeTexture(gl.TEXTURE0);
+      }
 
       gl.uniformMatrix4fv(loc.uViewProj, false, lastViewProj);
       gl.uniformMatrix4fv(loc.uLightViewProj, false, lightVP);
@@ -4742,9 +5692,11 @@
       }
       gl.uniform4fv(loc.uNearTrees, findNearTreesForCamera(state, eye));
       gl.uniform3fv(loc.uSunDir, atm.sunDir);
-      gl.uniform3fv(loc.uSunColor, atm.sunColor);
-      gl.uniform3fv(loc.uSkyAmbient, atm.skyAmbient);
-      gl.uniform3fv(loc.uGroundAmbient, atm.groundAmbient);
+      // Dentro da caverna: pouca luz de fora, o brilho violeta dos cristais manda
+      const caveDim = playerInCave ? 0.26 : 1;
+      gl.uniform3fv(loc.uSunColor, playerInCave ? atm.sunColor.map((c) => c * 0.22) : atm.sunColor);
+      gl.uniform3fv(loc.uSkyAmbient, playerInCave ? atm.skyAmbient.map((c) => c * caveDim) : atm.skyAmbient);
+      gl.uniform3fv(loc.uGroundAmbient, playerInCave ? atm.groundAmbient.map((c) => c * caveDim * 1.2) : atm.groundAmbient);
       gl.uniform3fv(loc.uHorizonColor, atm.horizonColor);
       gl.uniform3fv(loc.uZenithColor, atm.zenithColor);
       gl.uniform3fv(loc.uFogColor, atm.horizonColor);
@@ -4753,18 +5705,30 @@
       gl.uniform3fv(loc.uGrassColorB, tCols.grassB);
       gl.uniform3fv(loc.uDirtColorA, tCols.dirtA);
       gl.uniform3fv(loc.uDirtColorB, tCols.dirtB);
-      const FOG_NEAR = 30.0;
-      const FOG_FAR = 104.0;
+      // Distância de renderização escolhida no menu de pausa: a névoa fecha nela e nada além vai para a GPU
+      const FOG_FAR = Math.max(30, Math.min(140, Number(runtime.renderDistance) || 104));
+      const FOG_NEAR = FOG_FAR * (30 / 104);
       gl.uniform1f(loc.uFogNear, FOG_NEAR);
       gl.uniform1f(loc.uFogFar, FOG_FAR);
       gl.uniform1f(loc.uTime, uTimeVal);
       // Dentro de casa as luzes (lareira, lustre) ficam acesas mesmo de dia
       const insideHouse = WORLD.isInsideHouse(state.player.x, state.player.y);
-      gl.uniform1f(loc.uPointStrength, insideHouse ? Math.max(atm.pointStrength, 0.8) : atm.pointStrength);
+      gl.uniform1f(loc.uPointStrength, playerInCave ? 0.55 : insideHouse ? Math.max(atm.pointStrength, 0.8) : atm.pointStrength);
+      gl.uniform3fv(loc.uPointColor, playerInCave ? [0.58, 0.42, 1.0] : [1.0, 0.73, 0.36]);
 
       // Os 6 lampiões mais próximos do foco da câmera iluminam a noite do mundo aberto
       const fireOn = !state.house || state.house.fireOn !== false;
-      const sceneLights = fireOn ? worldLights.concat([[VX + 7.5, 0.95, VY + 1.4]]) : worldLights;
+      let baseLights = placedLamps.length ? worldLights.concat(placedLamps) : worldLights;
+      // Na caverna, quem ilumina são os cristais e cogumelos (só lá dentro: a luz não atravessa a pedra)
+      if (playerInCave) {
+        baseLights = [];
+        for (const [cx2, cy2] of (WORLD.CAVE_CRYSTAL_SPOTS || []).concat(WORLD.CAVE_MUSHROOM_SPOTS || [])) {
+          const o = state.objects[`${cx2},${cy2}`];
+          if (o) baseLights.push([cx2 + 0.5, o.type === 'crystal' ? 0.7 : 0.35, cy2 + 0.5]);
+        }
+        baseLights.push([state.player.x + 0.5, 1.6, state.player.y + 0.5]); // um pouco de luz em volta de você
+      }
+      const sceneLights = fireOn ? baseLights.concat([[VX + 7.5, 0.95, VY + 1.4]]) : baseLights;
       const nearLights = sceneLights
         .map((l) => [l, (l[0] - focus[0]) ** 2 + (l[2] - focus[2]) ** 2])
         .sort((a, b) => a[1] - b[1])
@@ -4857,6 +5821,12 @@
         }
       }
       // Casa: em 3ª pessoa com o jogador dentro, telhado e metade de cima das paredes somem (vista em corte)
+      // Caverna em 3ª pessoa: sem teto e com o rochedo baixinho (vista em corte, como a casa)
+      const caveCutaway = playerInCave && camCfg.mode !== 'first';
+      if (!caveCutaway && caveRoofMesh && isMeshVisible(caveRoofMesh, viewPlanes, eye, CULL_DIST)) bindAttribAndDraw(caveRoofMesh, [0, 0, 0]);
+      if (caveMassifMesh && isMeshVisible(caveMassifMesh, viewPlanes, eye, CULL_DIST)) {
+        bindAttribAndDraw(caveMassifMesh, [0, 0, 0], caveCutaway ? [1, 0.3, 1] : [1, 1, 1]);
+      }
       const houseCutaway = WORLD.isInsideHouse(state.player.x, state.player.y) && camCfg.mode !== 'first';
       if (!houseCutaway) {
         if (isMeshVisible(houseUpperMesh, viewPlanes, eye, CULL_DIST)) bindAttribAndDraw(houseUpperMesh, [0, 0, 0]);
@@ -4883,6 +5853,20 @@
       for (const vc of visibleChunks) {
         if (vc.obj) bindAttribAndDraw(vc.obj, [0, 0, 0], [1, 1, 1], 0, treeTint, { wind: windAmp * 0.55 });
       }
+      // Árvores do MegaKit instanciadas: modelo completo perto da câmera, LOD1 leve longe (segue a distância de renderização)
+      const lodNear = Math.max(12, Math.min(26, FOG_FAR * 0.25));
+      resetNatureCounts();
+      runtime.treesDrawn = gatherTrees(viewPlanes, eye, CULL_DIST, lodNear);
+      drawNatureInstances(windAmp * 0.55, treeTint);
+      // Vegetação rasteira do MegaKit (samambaias, arbustos, flores, trevos, capim, cogumelos, seixos):
+      // só perto da câmera (some aos poucos na distância, sem "estourar" na tela)
+      ensureGroundCover(state, season);
+      runtime.plantsDrawn = 0;
+      if (instExt) { // sem instancing (GPU muito antiga) fica só o capim do terreno, para não pesar
+        resetNatureCounts();
+        runtime.plantsDrawn = gatherGround(viewPlanes, eye, Math.max(18, Math.min(50, FOG_FAR * 0.5)));
+        drawNatureInstances(windAmp, [1, 1, 1]);
+      }
       for (const vc of visibleChunks) if (vc.fence) bindAttribAndDraw(vc.fence, [0, 0, 0]);
       for (const vc of visibleChunks) {
         if (vc.farm) bindAttribAndDraw(vc.farm, [0, 0, 0], [1, 1, 1], 0, [1, 1, 1], { wind: windAmp * 0.8 });
@@ -4891,12 +5875,24 @@
         if (vc.wat) bindAttribAndDraw(vc.wat, [0, 0, 0], [1, 1, 1], 0, [1, 1, 1], { isWater: true, alpha: 1.0 });
       }
 
+      // 2c. Bandeirinha da caixa de correio: de pé quando tem carta nova (desce devagar depois de ler)
+      if (WORLD.MAILBOX_POS && meshes.mailbox_flag) {
+        const mp = WORLD.MAILBOX_POS;
+        const want = STATE && STATE.getUnreadMailCount && STATE.getUnreadMailCount(state) > 0 ? 0 : -Math.PI / 2;
+        mailFlagAngle += (want - mailFlagAngle) * 0.12;
+        const hx = mp.x + 0.5 + MAILBOX_FLAG_HINGE[0], hz = mp.y + 0.5 + MAILBOX_FLAG_HINGE[2];
+        if (isBoxVisible(hx - 0.4, 0.6, hz - 0.4, hx + 0.4, 1.5, hz + 0.4, viewPlanes, eye, CULL_DIST)) {
+          bindAttribAndDraw(meshes.mailbox_flag, [hx, MAILBOX_FLAG_HINGE[1], hz], [1, 1, 1], 0, WHITE, { rotZ: mailFlagAngle });
+        }
+      }
+
       // 3. Canteiros e plantas em crescimento vêm do lote por chunk; só as colheitas maduras balançam individualmente
       for (const k in state.tilled) {
         const plot = state.tilled[k];
         if (!plot.crop || !plot.crop.ready || !CROPS[plot.crop.id]) continue;
         const [tx, ty] = parseKey(k);
-        if (!isBoxVisible(tx, -0.2, ty, tx + 1, 1.4, ty + 1, viewPlanes, eye, CULL_DIST)) continue;
+        const cl = liftAt(tx, ty);
+        if (!isBoxVisible(tx, cl - 0.2, ty, tx + 1, cl + 1.4, ty + 1, viewPlanes, eye, CULL_DIST)) continue;
         const wx = tx + 0.5;
         const wz = ty + 0.5;
         const wy = getTileWeightsAndHeight(wx, wz, state.tiles).h;
@@ -4928,6 +5924,24 @@
             const ay = Math.max(-0.14, getTileWeightsAndHeight(ax, az, state.tiles).h);
             bindAttribAndDraw(meshes.selector, [ax, ay + 0.015, az], [1, 1, 1], 0, [0.45, 0.8, 1], { unlit: true, alpha: 0.45 });
           }
+        }
+        // Aspersor: na mão (ou mirando um já instalado) mostra em azul a área 3x3 que ele rega toda manhã.
+        // Forte = canteiro arado (vai ser regado), fraco = chão sem arar. São só 8 quads com malha já existente.
+        const tgtS = runtime.targetTile3D;
+        if (meshes.tile_fill && STATE.getSprinklerArea &&
+            ((heldSlot && heldSlot.id === 'sprinkler') || tgtS.kind === 'sprinkler')) {
+          gl.depthMask(false);
+          for (const pos of STATE.getSprinklerArea(tgtS.x, tgtS.y)) {
+            const row = state.tiles[pos.y];
+            if (!row || row[pos.x] === undefined) continue;
+            const tilled = !!state.tilled[`${pos.x},${pos.y}`];
+            const ax = pos.x + 0.5, az = pos.y + 0.5;
+            const ay = Math.max(-0.14, getTileWeightsAndHeight(ax, az, state.tiles).h);
+            // Acima da leira do canteiro (topo ~0.105) para não sumir dentro dela
+            bindAttribAndDraw(meshes.tile_fill, [ax, ay + (tilled ? 0.12 : 0.02), az], [1, 1, 1], 0,
+              tilled ? [0.30, 0.72, 1.0] : [0.50, 0.76, 1.0], { unlit: true, alpha: tilled ? 0.5 : 0.3 });
+          }
+          gl.depthMask(true);
         }
       }
 
@@ -4961,10 +5975,12 @@
 
       for (const [id, pos] of Object.entries(state.npcStates)) {
         const npc = NPCS[id];
-        if (!npc || !isBoxVisible(pos.x, -0.2, pos.y, pos.x + 1, 1.7, pos.y + 1, viewPlanes, eye, CULL_DIST)) continue;
+        if (!npc) continue;
+        const nl = liftAt(pos.x, pos.y);
+        if (!isBoxVisible(pos.x, nl - 0.2, pos.y, pos.x + 1, nl + 1.7, pos.y + 1, viewPlanes, eye, CULL_DIST)) continue;
         const nx = pos.x + 0.5, nz = pos.y + 0.5;
         const ny = getTileWeightsAndHeight(nx, nz, state.tiles).h;
-        drawCharacter3D(nx, Math.max(0, ny), nz, dirToRotY[pos.dir] || 0, 0, 0, {
+        drawCharacter3D(nx, Math.max(0, ny), nz, pos.rotY !== undefined ? pos.rotY : (dirToRotY[pos.dir] || 0), pos.moving ? (pos.walkPhase || 0) : 0, 0, {
           shirt: hexToRgb(npc.shirtColor),
           hair: hexToRgb(npc.hairColor),
           hasHat: false,
@@ -4977,7 +5993,8 @@
       let aniIdx = 0;
       for (const ani of Object.values(state.animalStates || {})) {
         const amesh = meshes[`animal_${ani.species}`];
-        if (!amesh || ani.inside || !isBoxVisible(ani.x, -0.3, ani.y, ani.x + 1, 1.4, ani.y + 1, viewPlanes, eye, CULL_DIST)) {
+        const al = amesh && !ani.inside ? liftAt(ani.x, ani.y) : 0;
+        if (!amesh || ani.inside || !isBoxVisible(ani.x, al - 0.3, ani.y, ani.x + 1, al + 1.4, ani.y + 1, viewPlanes, eye, CULL_DIST)) {
           aniIdx++;
           continue;
         }
@@ -4986,7 +6003,7 @@
         aniIdx++;
       }
 
-      if (camCfg.mode !== 'first') {
+      if (camCfg.mode !== 'first' && !camCfg.hidePlayer) {
         const px = state.player.x + 0.5, pz = state.player.y + 0.5;
         drawCharacter3D(
           px, playerGroundY + playerJumpY, pz,
@@ -5321,7 +6338,7 @@
 
     // Tiles ocupados por algo sólido: mirar o chão desse tile é errar o objeto
     function isSolidPickTile(tile, tx, ty) {
-      return tile === TILES.SHOP_COUNTER || tile === TILES.SHIPPING_BIN || tile === TILES.WELL ||
+      return tile === TILES.SHOP_COUNTER || tile === TILES.SHIPPING_BIN || tile === TILES.MAILBOX || tile === TILES.WELL ||
         !!FURNITURE_PICK[tile] || !!(WORLD.isStructureTile && WORLD.isStructureTile(tx, ty));
     }
 
@@ -5412,6 +6429,9 @@
           } else if (tile === TILES.SHIPPING_BIN) {
             const parts = [[pickProtos.shipping_bin, cx, 0, cz, 1, 0]];
             consider(pickParts(ray, parts, bestT), { x: tx, y: ty, kind: 'shipping_bin' }, parts);
+          } else if (tile === TILES.MAILBOX) {
+            const parts = [[pickProtos.mailbox, cx, 0, cz, 1, 0]];
+            consider(pickParts(ray, parts, bestT), { x: tx, y: ty, kind: 'mailbox' }, parts);
           } else if (tile === TILES.WELL) {
             const parts = [[pickProtos.well, cx, 0, cz, 1, 0]];
             consider(pickParts(ray, parts, bestT), { x: tx, y: ty, kind: 'well' }, parts);
@@ -5513,7 +6533,10 @@
       invalidateWorld: () => { builtSeason = null; objectsBatchKey = ''; fencePickCache.clear(); },
       // Diagnóstico (testes): vértices do horizonte distante (colinas, montanhas, bosques de fora)
       debugHorizonVerts: () => (horizonMesh ? horizonMesh.rawVerts : null),
-      debugCameraVectors: (state, camCfg) => computeCameraVectors(state, camCfg)
+      debugOuterTrees: () => outerTreeGroups.flatMap((g) => g.trees),
+      debugCameraVectors: (state, camCfg) => computeCameraVectors(state, camCfg),
+      // Altura do chão onde os pés pisam (relevo, ponte, píer, casa, leito): partículas, nomes, testes
+      groundHeightAt: (state, wx, wz) => getPlayerWalkHeight(wx, wz, state.tiles)
     };
   }
 

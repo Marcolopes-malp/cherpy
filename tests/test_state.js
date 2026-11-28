@@ -106,6 +106,31 @@ function runTests() {
 
   STATE.advanceToNextDay(state, { rng: dryRng });
   assert.strictEqual(state.tilled[WORLD.tileKey(VX + 10, VY + 11)].watered, true, 'Sprinkler should water adjacent tilled soil');
+  // Aspersor rega a área 3x3 em volta (8 blocos, inclusive na diagonal); a prévia usa a mesma área
+  assert.deepStrictEqual(
+    STATE.getSprinklerArea(5, 5).map((p) => `${p.x},${p.y}`).sort(),
+    ['4,4', '4,5', '4,6', '5,4', '5,6', '6,4', '6,5', '6,6']
+  );
+  {
+    const sp = STATE.createNewGameState();
+    const sx = VX + 8, sy = VY + 11;
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const k = WORLD.tileKey(sx + dx, sy + dy);
+        delete sp.objects[k];
+        if (dx || dy) sp.tilled[k] = { watered: false, crop: null };
+      }
+    }
+    sp.tilled[WORLD.tileKey(sx + 2, sy)] = { watered: false, crop: null }; // fora do alcance
+    sp.objects[WORLD.tileKey(sx, sy)] = { type: 'sprinkler', hp: 1 };
+    STATE.advanceToNextDay(sp, { rng: () => 0.9 });
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        if (dx || dy) assert.strictEqual(sp.tilled[WORLD.tileKey(sx + dx, sy + dy)].watered, true, `Sprinkler waters ${dx},${dy}`);
+      }
+    }
+    assert.strictEqual(sp.tilled[WORLD.tileKey(sx + 2, sy)].watered, false, 'Sprinkler does not water beyond 3x3');
+  }
 
   // 5. Chuva rega tudo automaticamente e melhoria do Regador
   STATE.addItem(state, 'copper_ore', 5);
@@ -259,13 +284,21 @@ function runTests() {
   assert.strictEqual(WORLD.getWaterSdf(85.5, 30.5), null, 'SDF is null far from the river and lake');
   // Paredão completo (sem cerca por cima) e poço logo à frente da queda
   for (let x = 13; x <= 28; x++) {
-    for (let y = 0; y <= WORLD.cliffDepthAt(x); y++) assert.strictEqual(fresh.tiles[y][x], DATA.TILES.CLIFF, `Cliff missing at ${x},${y}`);
+    for (let y = 0; y <= WORLD.cliffDepthAt(x); y++) {
+      if (WORLD.caveTileAt(x, y) === 'floor') continue; // túnel da Caverna Cristalina por dentro da pedra
+      assert.strictEqual(fresh.tiles[y][x], DATA.TILES.CLIFF, `Cliff missing at ${x},${y}`);
+    }
   }
+  // A boca da caverna fica atrás da cortina d'água (o resto do paredão continua inteiro)
+  assert.strictEqual(fresh.tiles[2][19], DATA.TILES.CAVE_FLOOR, 'Cave mouth right behind the falling water');
+  assert.ok(Math.floor(WF.x0) <= 19 && 19 <= Math.ceil(WF.x1) - 1, 'Mouth column is under the waterfall');
   for (let x = Math.floor(WF.x0); x <= Math.ceil(WF.x1) - 1; x++) {
     assert.strictEqual(fresh.tiles[WORLD.cliffDepthAt(x) + 1][x], DATA.TILES.WATER, `Pool must sit right below the waterfall at ${x}`);
   }
-  // Grama/flores/terra fora das áreas do rio continuam idênticas ao layout anterior (sequência aleatória preservada)
+  // O mapa do mundo v5 continua reproduzível bit a bit (a atualização de saves usa isso para saber o que o
+  // jogador já limpou); o mapa atual tem chão por bioma, em manchas
   {
+    const fresh = { tiles: WORLD.createBaseMapV5() };
     const inOldPond = (x, y) => { const dx = (x + 0.5 - 20) / 3.0, dy = (y + 0.5 - 10) / 2.2; return dx * dx + dy * dy <= 1; };
     const changed = (x, y) => {
       for (let dy = -2; dy <= 2; dy++) {
@@ -284,7 +317,21 @@ function runTests() {
         for (let i = 0; i < t.length; i++) { h ^= t.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
       }
     }
-    assert.strictEqual(h, 3495318478, 'Terrain outside the river areas must match the previous layout');
+    assert.strictEqual(h, 3495318478, 'World v5 base map must stay reproducible for save upgrades');
+  }
+  {
+    let same = 0, pairs = 0;
+    for (let y = 1; y < DATA.MAP_HEIGHT - 2; y++) {
+      for (let x = 1; x < DATA.MAP_WIDTH - 2; x++) {
+        if (WORLD.getBiomeAt(x, y) !== 'quarry') continue;
+        for (const [nx, ny] of [[x + 1, y], [x, y + 1]]) {
+          if (WORLD.getBiomeAt(nx, ny) !== 'quarry') continue;
+          pairs++;
+          if (fresh.tiles[ny][nx] === fresh.tiles[y][x]) same++;
+        }
+      }
+    }
+    assert.ok(pairs > 500 && same / pairs > 0.7, `Quarry gravel should come in patches, not a checkerboard (${(same / pairs).toFixed(2)})`);
   }
   for (let y = VY; y < VY + DATA.LEGACY_MAP_HEIGHT; y++) {
     for (let x = WORLD.RIVER_X0; x <= WORLD.RIVER_X1; x++) {
@@ -331,7 +378,7 @@ function runTests() {
   }
   assert.deepStrictEqual(WORLD.getFenceConnections(fState.tiles, fState.objects, fx, fy), { n: false, s: false, w: false, e: true });
   assert.deepStrictEqual(WORLD.getFenceConnections(fState.tiles, fState.objects, fx + 1, fy), { n: false, s: true, w: true, e: false });
-  assert.deepStrictEqual(WORLD.getFenceConnections(fState.tiles, fState.objects, 5, 0), { n: false, s: false, w: true, e: true }, 'Border fence connects sideways');
+  assert.deepStrictEqual(WORLD.getFenceConnections(fState.tiles, fState.objects, 40, 0), { n: false, s: false, w: true, e: true }, 'Border fence connects sideways');
 
   // 11. Save antigo (vale 42x28) é migrado mantendo plantações, objetos e posição
   const legacy = JSON.parse(STATE.serializeState(STATE.createNewGameState()));
@@ -699,6 +746,71 @@ function runTests() {
   assert.strictEqual(v5Storage('scarecrow'), 1, 'Moved scarecrow goes to chest');
   assert.strictEqual(v5Storage('parsnip_seed'), 1, 'Moved crop returns as seed in chest');
 
+  // Save v5 -> v6 (biomas): a natureza selvagem é replantada, mas o que o jogador limpou, arou e construiu fica
+  {
+    const base = JSON.parse(STATE.serializeState(STATE.createNewGameState()));
+    const v5Tiles = WORLD.createBaseMapV5();
+    const v5Objects = WORLD.generateInitialObjectsV5(v5Tiles);
+    base.worldVersion = 5;
+    base.tiles = v5Tiles;
+    base.objects = JSON.parse(JSON.stringify(v5Objects));
+    base.tilled = {};
+    const fresh6 = WORLD.generateInitialObjects(WORLD.createBaseMap());
+    const wild = (k) => { const [x, y] = k.split(',').map(Number); return !WORLD.isInLegacyValley(x, y) && !WORLD.isFarmArea(x, y); };
+    const far = (k) => { const [x, y] = k.split(',').map(Number); return Math.abs(x - base.player.x) > 6 || Math.abs(y - base.player.y) > 6; };
+    const v6Tiles = WORLD.createBaseMap();
+    const openT = [DATA.TILES.GRASS, DATA.TILES.GRASS_FLOWER, DATA.TILES.DIRT];
+    const isOpenTile = (x, y) => openT.includes(v5Tiles[y][x]) && openT.includes(v6Tiles[y][x]) && !WORLD.isStaticStructureTile(x, y);
+    // 1) árvore que o jogador cortou numa região selvagem (no mundo novo também nasceria algo ali)
+    const cutKey = Object.keys(v5Objects).find((k) => v5Objects[k].type === 'tree' && wild(k) && far(k) && fresh6[k]);
+    assert.ok(cutKey, 'Need a v5 wild tree that also exists in the v6 world');
+    delete base.objects[cutKey];
+    // 2) canteiro com plantação e 3) espantalho em blocos livres longe da vila
+    const freeKeys = [];
+    for (let y = 2; y < DATA.MAP_HEIGHT - 2 && freeKeys.length < 2; y++) {
+      for (let x = 2; x < DATA.MAP_WIDTH - 2 && freeKeys.length < 2; x++) {
+        const k = WORLD.tileKey(x, y);
+        if (!wild(k) || !far(k) || !isOpenTile(x, y) || base.objects[k]) continue;
+        if (freeKeys.some((o) => { const [ox, oy] = o.split(',').map(Number); return Math.abs(ox - x) < 6 && Math.abs(oy - y) < 6; })) continue;
+        freeKeys.push(k);
+      }
+    }
+    assert.strictEqual(freeKeys.length, 2, 'Need two free wild tiles for the player items');
+    const [plotKey, crowKey] = freeKeys;
+    base.tilled[plotKey] = { watered: true, crop: { id: 'parsnip', stageDays: 2, ready: false } };
+    base.objects[crowKey] = { type: 'scarecrow', hp: 1 };
+    const valleyBefore = Object.keys(base.objects).filter((k) => { const [x, y] = k.split(',').map(Number); return WORLD.isInLegacyValley(x, y); }).sort();
+
+    const v6 = STATE.deserializeState(JSON.stringify(base));
+    assert.strictEqual(v6.worldVersion, STATE.WORLD_VERSION);
+    assert.strictEqual(v6.objects[cutKey], undefined, 'A tree the player cut in v5 stays cut in v6');
+    assert.ok(v6.tilled[plotKey] && v6.tilled[plotKey].crop.id === 'parsnip', 'Crop outside the village survives the new biomes');
+    assert.strictEqual(v6.objects[crowKey] && v6.objects[crowKey].type, 'scarecrow', 'Player scarecrow stays in place');
+    for (const k of [plotKey, crowKey]) {
+      const [x, y] = k.split(',').map(Number);
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const o = v6.objects[WORLD.tileKey(x + dx, y + dy)];
+        if (dx || dy) assert.ok(!o || !['tree', 'rock'].includes(o.type), `New tree/rock must not crowd the player item at ${k}`);
+      }
+    }
+    const px = Math.round(v6.player.x), py = Math.round(v6.player.y);
+    for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
+      const o = v6.objects[WORLD.tileKey(px + dx, py + dy)];
+      if (o && ['tree', 'rock'].includes(o.type)) assert.ok(base.objects[WORLD.tileKey(px + dx, py + dy)], 'No new tree/rock grows on the player');
+    }
+    const valleyAfter = Object.keys(v6.objects).filter((k) => { const [x, y] = k.split(',').map(Number); return WORLD.isInLegacyValley(x, y); }).sort();
+    assert.deepStrictEqual(valleyAfter, valleyBefore, 'The classic valley keeps exactly its objects');
+    // A natureza selvagem agora segue os biomas novos
+    const wildKeys = Object.keys(fresh6).filter((k) => wild(k) && ['tree', 'rock'].includes(fresh6[k].type));
+    const matching = wildKeys.filter((k) => v6.objects[k] && v6.objects[k].type === fresh6[k].type).length;
+    assert.ok(matching > wildKeys.length * 0.85, `Wild areas use the v6 generator (${matching}/${wildKeys.length})`);
+    assert.ok(v6.migrationNotes.some((n) => n.includes('colinas')), 'Player is told about the new biomes');
+    // Migração roda uma vez só
+    const again6 = STATE.deserializeState(STATE.serializeState(v6));
+    assert.deepStrictEqual(Object.keys(again6.objects).sort(), Object.keys(v6.objects).sort(), 'v6 save loads without changes');
+    assert.strictEqual(again6.objects[cutKey], undefined);
+  }
+
   // 17. Animais do vale (FarmAnimals_v1): patos selvagens e o Estábulo da Vila; o pasto do jogador começa vazio
   const aState = STATE.createNewGameState();
   const animalList = Object.values(aState.animalStates || {});
@@ -744,7 +856,8 @@ function runTests() {
   let area = null;
   for (let y = 4; y < DATA.MAP_HEIGHT - 10 && !area; y++) {
     for (let x = 4; x < DATA.MAP_WIDTH - 10 && !area; x++) {
-      let ok = true;
+      // (numa área de árvores de folha larga: no pinheiral quase só há pinheiros)
+      let ok = ['valley', 'oak', 'meadow'].includes(WORLD.getBiomeAt(x + 3, y + 3));
       for (let dy = 0; dy < 7 && ok; dy++) for (let dx = 0; dx < 7 && ok; dx++) ok = isOpenTile(x + dx, y + dy);
       if (ok) area = { x, y };
     }
@@ -765,8 +878,14 @@ function runTests() {
 
   // Ninguém atravessa um tronco: para encostado na casca, não na borda do tile
   clearArea();
-  const oak = spotFor(0, area.x + 2, area.y + 2);
-  assert.ok(oak, 'Need an oak spot');
+  // Árvore de folha larga (tronco grosso) do Stylized Nature MegaKit
+  let oak = null;
+  for (let y = area.y + 2; y < area.y + 5 && !oak; y++) {
+    for (let x = area.x + 2; x < area.x + 5 && !oak; x++) {
+      if (/^CommonTree/.test(WORLD.TREE_MODELS[WORLD.getObjectVariant(x, y).treeSpecies].model)) oak = { x, y };
+    }
+  }
+  assert.ok(oak, 'Need a broadleaf tree spot');
   cState.objects[WORLD.tileKey(oak.x, oak.y)] = { type: 'tree', hp: 4 };
   const oakR = STATE.getTileColliders(cState, oak.x, oak.y)[0].r;
   assert.ok(oakR > 0.2 && oakR < 0.4, `Oak trunk collider should match the trunk (${oakR})`);
@@ -785,7 +904,8 @@ function runTests() {
     for (let x = area.x + 1; x < area.x + 5 && !diag; x++) {
       const a = WORLD.getObjectVariant(x, y).treeSpecies;
       const b = WORLD.getObjectVariant(x + 1, y + 1).treeSpecies;
-      if (a !== 1 && b !== 1) diag = { x, y };
+      const pine = (sp) => /^Pine/.test(WORLD.TREE_MODELS[sp].model);
+      if (!pine(a) && !pine(b)) diag = { x, y };
     }
   }
   assert.ok(diag, 'Need two non-pine diagonal spots');
@@ -1095,6 +1215,225 @@ function runTests() {
   // Todos os itens à venda existem e têm preço
   for (const sec of DATA.SHOP_STOCK) for (const id of sec.items) assert.ok(DATA.ITEMS[id] && DATA.ITEMS[id].buyPrice > 0, `Shop item ${id} has a price`);
   for (const b of Object.values(DATA.RANCH_BUILDINGS)) assert.ok(DATA.ITEMS[b.kitId] && DATA.ITEMS[b.kitId].placeType === 'building');
+  }
+
+  // 19. Caixa de correio: boas-vindas, cartas de amizade (por corações) e receitas secretas
+  {
+    const g = STATE.createNewGameState(() => 0.3);
+    const mp = WORLD.MAILBOX_POS;
+    assert.strictEqual(g.tiles[mp.y][mp.x], DATA.TILES.MAILBOX, 'Mailbox sits next to the house path');
+    assert.strictEqual(STATE.isTileBlockedForMovement(g, mp.x, mp.y), true);
+    assert.strictEqual(STATE.getUnreadMailCount(g), 1, 'Welcome letter waits in the mailbox');
+    const lamps0 = STATE.getItemCount(g, 'garden_lamp');
+    assert.strictEqual(STATE.claimMailAttachment(g, 'welcome_grandpa').ok, true);
+    assert.strictEqual(STATE.getItemCount(g, 'garden_lamp'), lamps0 + 1, 'Gift goes to the backpack');
+    assert.strictEqual(STATE.getUnreadMailCount(g), 0);
+    assert.strictEqual(STATE.claimMailAttachment(g, 'welcome_grandpa').alreadyClaimed, true, 'Gift is claimed once');
+    const moq = DATA.COOKING_RECIPES.find((r) => r.id === 'cook_moqueca');
+    assert.ok(moq && moq.secret && !STATE.isRecipeKnown(g, moq), 'Secret recipe starts hidden');
+    STATE.addItem(g, 'trout', 1); STATE.addItem(g, 'sardine', 1); STATE.addItem(g, 'potato', 1);
+    assert.strictEqual(STATE.cookRecipe(g, 'cook_moqueca').ok, false, 'Locked recipe cannot be cooked');
+    g.relationships.marina.points = 215; // 2 corações
+    STATE.checkAndDeliverNpcLetters(g);
+    assert.ok(g.mailbox.some((m) => m.id === 'marina_friend_1') && g.mailbox.some((m) => m.id === 'marina_friend_2'), '1 and 2 hearts letters arrive');
+    assert.ok(!g.mailbox.some((m) => m.id === 'marina_friend_3'), '3 hearts letter waits for 3 hearts');
+    assert.strictEqual(STATE.readMail(g, 'marina_friend_2').learnedRecipe, 'cook_moqueca', 'Reading the letter teaches the recipe');
+    assert.strictEqual(STATE.cookRecipe(g, 'cook_moqueca').ok, true);
+    assert.strictEqual(STATE.getItemCount(g, 'moqueca'), 1);
+    const n = g.mailbox.length;
+    STATE.checkAndDeliverNpcLetters(g);
+    assert.strictEqual(g.mailbox.length, n, 'Letters never repeat');
+    for (const l of STATE.LETTERS) {
+      if (l.attachment) assert.ok(DATA.ITEMS[l.attachment.id], `Letter ${l.id} gift exists`);
+      if (l.recipeId) assert.ok(DATA.COOKING_RECIPES.some((r) => r.id === l.recipeId && r.secret), `Letter ${l.id} teaches a secret recipe`);
+    }
+    // Jornal do Vale: bônus só nos itens do evento; muda de manhã (sem mexer no sorteio do dia)
+    g.marketEventId = 'fisherman_festival';
+    assert.strictEqual(STATE.getEffectiveSellPrice(g, 'sardine', 0), Math.round(DATA.ITEMS.sardine.sellPrice * 1.6));
+    assert.strictEqual(STATE.getEffectiveSellPrice(g, 'parsnip', 0), DATA.ITEMS.parsnip.sellPrice);
+    const sum = STATE.advanceToNextDay(g);
+    assert.ok(sum.marketEvent && DATA.MARKET_EVENTS.some((e) => e.id === g.marketEventId), 'Morning newspaper picks a known event');
+    assert.ok(g.mailbox.some((m) => m.id === 'day2_explorer_note'), 'Day 2 newspaper letter arrives');
+  }
+
+  // 20. Rotina dos moradores: todo ponto da agenda é livre e alcançável a pé
+  {
+    const g = STATE.createNewGameState(() => 0.3);
+    for (const [id, slots] of Object.entries(DATA.NPC_SCHEDULES)) {
+      let prev = { x: DATA.NPCS[id].homeX, y: DATA.NPCS[id].homeY };
+      for (const slot of slots) {
+        assert.strictEqual(STATE.isTileBlockedForMovement(g, slot.x, slot.y, { npc: true }), false, `${id} schedule spot ${slot.x},${slot.y} is free`);
+        assert.ok(STATE.findWalkPath(g, prev.x, prev.y, slot.x, slot.y), `${id} can walk to "${slot.label}"`);
+        prev = slot;
+      }
+    }
+    g.timeMinutes = 7 * 60;
+    assert.ok(/Píer/.test(STATE.getNpcScheduleTarget(g, 'marina').label), 'Marina fishes on the pier in the morning');
+    g.timeMinutes = 19 * 60;
+    for (const id of ['pedro', 'marina', 'luna']) assert.ok(/Praça/.test(STATE.getNpcScheduleTarget(g, id).label), `${id} meets at the plaza at night`);
+    const p = STATE.findWalkPath(g, 57, 31, 48, 39);
+    for (const step of p) assert.strictEqual(STATE.isTileBlockedForMovement(g, step.x, step.y, { npc: true }), false, 'NPC path avoids blocked tiles');
+  }
+
+  // 21. Decoração: banco e arco virados para quem colocou; arco e lajota deixam passar; lampião ilumina
+  {
+    const d = STATE.createNewGameState(() => 0.3);
+    const kitSlot = (st, id) => st.inventory.findIndex((sl) => sl && sl.id === id);
+    const place = (id, tx, ty) => {
+      for (const k of [WORLD.tileKey(tx, ty)]) { delete d.objects[k]; delete d.tilled[k]; }
+      STATE.addItem(d, id, 1);
+      d.selectedSlot = kitSlot(d, id);
+      return STATE.useSelectedItemAt(d, tx, ty);
+    };
+    for (let y = 36; y <= 44; y++) for (let x = 38; x <= 46; x++) { delete d.objects[WORLD.tileKey(x, y)]; delete d.tilled[WORLD.tileKey(x, y)]; }
+    d.player.x = 40; d.player.y = 41; d.player.dir = 'up';
+    assert.strictEqual(place('wooden_bench', 40, 40).ok, true);
+    assert.strictEqual(d.objects[WORLD.tileKey(40, 40)].rot, 0, 'Bench faces the player south of it');
+    d.player.x = 41; d.player.y = 42; d.player.dir = 'right';
+    assert.strictEqual(place('flower_arch', 42, 42).ok, true);
+    assert.ok(Math.abs(Math.abs(d.objects[WORLD.tileKey(42, 42)].rot) - Math.PI / 2) < 1e-6, 'Arch turns to face the player on its side');
+    assert.strictEqual(place('stone_path_item', 44, 40).ok, true);
+    assert.strictEqual(place('garden_lamp', 45, 43).ok, true);
+    assert.strictEqual(STATE.isTileBlockedForMovement(d, 40, 40), true, 'Bench blocks');
+    assert.strictEqual(STATE.isTileBlockedForMovement(d, 45, 43), true, 'Lamp blocks');
+    assert.strictEqual(STATE.isTileBlockedForMovement(d, 42, 42), false, 'You walk under the arch');
+    assert.strictEqual(STATE.isTileBlockedForMovement(d, 44, 40), false, 'Stone path is walkable');
+    const archShapes = STATE.getTileColliders(d, 42, 42);
+    assert.strictEqual(archShapes.length, 2, 'Only the two arch posts collide');
+    for (const sh of archShapes) assert.ok(Math.hypot(sh.x - 42, sh.y - 42) > 0.4, 'Arch posts sit at the sides, the middle is free');
+    d.selectedSlot = kitSlot(d, 'pickaxe');
+    d.energy = 100;
+    const pick = STATE.useSelectedItemAt(d, 44, 40);
+    assert.strictEqual(pick.action, 'pickup_placeable', 'Decoration comes back with the pickaxe');
+    assert.ok(STATE.getItemCount(d, 'stone_path_item') >= 1);
+  }
+
+  // 22. Caverna Cristalina: entrada atrás da cachoeira, túnel, cristais, cogumelos, lago e Peixe-Fantasma
+  {
+    const c = STATE.createNewGameState(() => 0.3);
+    const kitSlot = (st, id) => st.inventory.findIndex((sl) => sl && sl.id === id);
+    const T = DATA.TILES;
+    assert.strictEqual(c.tiles[2][19], T.CAVE_FLOOR, 'Mouth behind the waterfall');
+    assert.ok(WORLD.isInsideCave(8, 4) && WORLD.isInCavePool(7, 4), 'Room and underground pool exist');
+    assert.strictEqual(WORLD.getLocationName(8, 4), 'Caverna Cristalina da Cachoeira');
+    assert.ok(STATE.findWalkPath(c, 16, 8, 8, 4, {}), 'You can walk from the forest into the cave');
+    for (const [x, y] of WORLD.CAVE_CRYSTAL_SPOTS) assert.strictEqual(c.objects[WORLD.tileKey(x, y)] && c.objects[WORLD.tileKey(x, y)].type, 'crystal', `Crystal at ${x},${y}`);
+    for (const [x, y] of WORLD.CAVE_MUSHROOM_SPOTS) assert.strictEqual(c.objects[WORLD.tileKey(x, y)] && c.objects[WORLD.tileKey(x, y)].itemId, 'glow_mushroom', `Glow mushroom at ${x},${y}`);
+    // Ninguém nasce dentro da pedra: só cristais/cogumelos no chão da caverna
+    for (let y = 0; y < 11; y++) for (let x = 0; x < 20; x++) {
+      const o = c.objects[WORLD.tileKey(x, y)];
+      if (o && WORLD.caveTileAt(x, y)) assert.ok(o.type === 'crystal' || o.itemId === 'glow_mushroom', `Only cave nodes inside the rock (${x},${y} ${o.type})`);
+    }
+    const [cx, cy] = WORLD.CAVE_CRYSTAL_SPOTS[0];
+    c.selectedSlot = kitSlot(c, 'pickaxe');
+    c.energy = 100;
+    let res = null;
+    for (let i = 0; i < 3; i++) res = STATE.useSelectedItemAt(c, cx, cy);
+    assert.strictEqual(res.action, 'mine_crystal', 'Third hit breaks the crystal');
+    assert.ok(STATE.getItemCount(c, 'amethyst') >= 1, 'Amethyst drops');
+    assert.strictEqual(c.objects[WORLD.tileKey(cx, cy)], undefined);
+    const [mx, my] = WORLD.CAVE_MUSHROOM_SPOTS[0];
+    assert.strictEqual(STATE.collectForageAt(c, mx, my).itemId, 'glow_mushroom');
+    STATE.advanceToNextDay(c);
+    assert.strictEqual(c.objects[WORLD.tileKey(cx, cy)].type, 'crystal', 'Crystal grows back in the morning');
+    assert.strictEqual(c.objects[WORLD.tileKey(mx, my)].itemId, 'glow_mushroom', 'Mushroom grows back in the morning');
+    let ghosts = 0;
+    for (let i = 0; i < 200; i++) if (STATE.rollFishForState(c, Math.random, 7, 4) === 'ghost_fish') ghosts++;
+    assert.ok(ghosts > 60, `Ghost fish lives in the cave pool (${ghosts}/200)`);
+    let outside = 0;
+    for (let i = 0; i < 200; i++) if (STATE.rollFishForState(c, Math.random, 20, 5) === 'ghost_fish') outside++;
+    assert.strictEqual(outside, 0, 'No ghost fish in the waterfall pool outside');
+  }
+
+  // 23. Save v6 -> v7: a caverna e a caixa de correio aparecem; o que havia lá vira item no baú
+  {
+    const v6 = JSON.parse(STATE.serializeState(STATE.createNewGameState(() => 0.3)));
+    v6.worldVersion = 6;
+    delete v6.mailbox; delete v6.sentLetters; delete v6.knownRecipes;
+    for (const k of Object.keys(v6.objects)) { const [x, y] = k.split(',').map(Number); if (WORLD.caveTileAt(x, y)) delete v6.objects[k]; }
+    v6.objects[WORLD.tileKey(8, 3)] = { type: 'tree', hp: 4 };          // árvore antiga onde agora é o salão
+    v6.objects[WORLD.tileKey(6, 8)] = { type: 'scarecrow', hp: 1 };      // espantalho onde agora é pedra
+    v6.objects[WORLD.tileKey(WORLD.MAILBOX_POS.x, WORLD.MAILBOX_POS.y)] = { type: 'sprinkler', hp: 1 }; // embaixo da caixa nova
+    v6.storage = new Array(STATE.STORAGE_SIZE).fill(null);
+    const v7 = STATE.deserializeState(JSON.stringify(v6));
+    assert.strictEqual(v7.worldVersion, STATE.WORLD_VERSION);
+    assert.ok(!v7.objects[WORLD.tileKey(8, 3)] || v7.objects[WORLD.tileKey(8, 3)].type !== 'tree', 'Old tree inside the cave is gone');
+    assert.strictEqual(v7.objects[WORLD.tileKey(6, 8)], undefined, 'Scarecrow inside the rock is moved');
+    const chest = (id) => v7.storage.reduce((a, st) => a + (st && st.id === id ? st.qty : 0), 0);
+    assert.strictEqual(chest('scarecrow'), 1, 'Moved scarecrow goes to the chest');
+    assert.strictEqual(chest('sprinkler'), 1, 'Sprinkler under the new mailbox goes to the chest');
+    for (const [x, y] of WORLD.CAVE_CRYSTAL_SPOTS) assert.strictEqual(v7.objects[WORLD.tileKey(x, y)].type, 'crystal', 'Cave is stocked after the update');
+    assert.ok(v7.mailbox.some((m) => m.id === 'welcome_grandpa'), 'Old saves get the welcome letter too');
+    assert.ok(v7.migrationNotes.some((note) => note.includes('Cachoeira')), 'Player hears about the cave');
+  }
+
+  // 24. Crescimento pelo relógio do jogo (rega vale até o amanhecer; determinístico para o multiplayer)
+  {
+    const D = DATA.CROP_DAY_MINUTES;
+    assert.strictEqual(D, 240, 'Ritmo "Rápido": 1 dia de cultivo = 4 horas do jogo');
+    const g = STATE.createNewGameState(() => 0.3);
+    g.weather = 'sunny';
+    g.timeMinutes = 360;
+    const mk = (x, y, id) => {
+      const k = WORLD.tileKey(x, y);
+      delete g.objects[k];
+      g.tilled[k] = { watered: false, crop: { id, stageDays: 0, ready: false, isRegrow: false, lastTick: STATE.worldMinute(g) } };
+      return g.tilled[k];
+    };
+    const a = mk(40, 40, 'parsnip');
+    g.timeMinutes = 600;
+    STATE.tickCrops(g);
+    assert.strictEqual(a.crop.stageDays, 0, 'Dry soil does not grow');
+    STATE.waterPlot(g, a); // regada às 10:00
+    assert.strictEqual(STATE.getCropMinutesLeft(g, a), DATA.CROPS.parsnip.days * D, 'Parsnip needs 12 game hours');
+    g.timeMinutes = 600 + DATA.CROPS.parsnip.days * D - 10;
+    assert.deepStrictEqual(STATE.tickCrops(g), [], 'Not ready 10 minutes early');
+    assert.ok(a.crop.stageDays > 2.9 && a.crop.stageDays < 3, 'Grows in fractions while you play');
+    g.timeMinutes += 10;
+    assert.deepStrictEqual(STATE.tickCrops(g), [WORLD.tileKey(40, 40)], 'Ready exactly 12 game hours after watering');
+    assert.strictEqual(a.crop.ready, true);
+    // Dormindo: a rega de 20:00 vale até as 06:00 (10 horas de crescimento à noite)
+    const b = mk(41, 40, 'potato');
+    g.timeMinutes = 1200;
+    b.crop.lastTick = STATE.worldMinute(g);
+    STATE.waterPlot(g, b);
+    STATE.advanceToNextDay(g, { rng: () => 0.99 });
+    assert.ok(Math.abs(b.crop.stageDays - 600 / D) < 1e-9, `Grows through the night (${b.crop.stageDays})`);
+    assert.strictEqual(b.watered, false, 'Soil wakes up dry');
+    const sd = b.crop.stageDays;
+    g.timeMinutes = 900;
+    STATE.tickCrops(g);
+    assert.strictEqual(b.crop.stageDays, sd, 'No growth on a new day without watering');
+    // Adubo Rápido: 50% mais rápido
+    const c = mk(42, 40, 'parsnip');
+    c.fertilizer = 'speed';
+    STATE.waterPlot(g, c);
+    assert.strictEqual(STATE.getCropMinutesLeft(g, c), DATA.CROPS.parsnip.days * D / 1.5, 'Speed fertilizer: 8 game hours');
+    // Rebrota (morango): depois de colher, volta a crescer na hora se o canteiro estiver molhado
+    const e = mk(43, 40, 'strawberry');
+    e.crop.ready = true; e.crop.stageDays = DATA.CROPS.strawberry.days;
+    STATE.waterPlot(g, e);
+    assert.ok(STATE.harvestCropAt(g, 43, 40, () => 0.5).ok);
+    assert.strictEqual(STATE.getCropMinutesLeft(g, e), DATA.CROPS.strawberry.regrowDays * D, 'Regrow timer starts at harvest');
+    // Determinístico: atualizar a cada 10 min ou uma vez só dá o mesmo estágio (o servidor/cliente só trocam eventos)
+    const p1 = mk(44, 40, 'potato'), p2 = mk(45, 40, 'potato');
+    STATE.waterPlot(g, p1); STATE.waterPlot(g, p2);
+    const start = g.timeMinutes;
+    const k2 = WORLD.tileKey(45, 40);
+    const saved = g.tilled[k2];
+    delete g.tilled[k2]; // p2 fica de fora dos ticks
+    for (let t = start + 10; t <= start + 300; t += 10) { g.timeMinutes = t; STATE.tickCrops(g); }
+    g.tilled[k2] = saved;
+    assert.ok(Math.abs(STATE.getCropStageDaysAt(p2, STATE.worldMinute(g)) - p1.crop.stageDays) < 1e-9, 'Same stage with or without per-tick updates');
+    // Saves antigos: dias inteiros viram progresso igual e continuam crescendo
+    const old = JSON.parse(STATE.serializeState(STATE.createNewGameState(() => 0.3)));
+    delete old.objects['40,41'];
+    old.tilled['40,41'] = { watered: true, crop: { id: 'parsnip', stageDays: 2, ready: false } };
+    const up = STATE.deserializeState(JSON.stringify(old));
+    const op = up.tilled['40,41'];
+    up.timeMinutes = 360 + D; // mais 1 dia de cultivo molhado
+    STATE.tickCrops(up);
+    assert.strictEqual(op.crop.ready, true, 'Old 2/3 parsnip finishes after one more crop day');
   }
 
   console.log('Todos os testes de simulação de Vale Dourado passaram com sucesso!');

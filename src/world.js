@@ -18,6 +18,8 @@
 
   // Casa da fazenda (coordenadas locais do vale original) e seus móveis
   const HOUSE = { x0: 2, x1: 9, y0: 0, y1: 7, doorX: 7, doorY: 7 };
+  // Caixa de correio ao lado do caminho que sai da porta da casa
+  const MAILBOX_POS = { x: VX + 6, y: VY + 8 };
   const HOUSE_FURNITURE = [
     [3, 1, TILES.BED], [4, 1, TILES.BED],
     [6, 1, TILES.BOOKSHELF], [7, 1, TILES.FIREPLACE], [8, 1, TILES.WARDROBE],
@@ -30,6 +32,57 @@
     const lx = Math.round(x) - VX;
     const ly = Math.round(y) - VY;
     return lx > HOUSE.x0 && lx < HOUSE.x1 && ly > HOUSE.y0 && ly < HOUSE.y1;
+  }
+
+  // -------------------- CAVERNA CRISTALINA (atrás da Cachoeira do Vale) --------------------
+  // Um rochedo a oeste do paredão esconde um salão de cristais com um lago. Um túnel por dentro da pedra
+  // liga o salão a uma passagem logo atrás da cortina d'água: você entra andando (sem teleporte).
+  const CAVE_ROOM = { cx: 8.5, cy: 4.6, rx: 4.3, ry: 2.9 };
+  const CAVE_POOL = { cx: 7.0, cy: 4.5, rx: 1.75, ry: 1.2 };
+  const CAVE_MASSIF = { cx: 9.0, cy: 3.4, rx: 7.6, ry: 6.3 };
+  // Túnel (y = 1, entre o topo do mapa e a pedra) e a boca atrás da cachoeira
+  const CAVE_TUNNEL = [[11, 2], [12, 2], [12, 1], [13, 1], [14, 1], [15, 1], [16, 1], [17, 1], [18, 1], [18, 2], [19, 2]];
+  const CAVE_TUNNEL_SET = new Set(CAVE_TUNNEL.map(([x, y]) => y * 4096 + x));
+  const CAVE_MOUTH = { x: 18.5, y: 2.6 };
+  // Cristais de ametista (renascem toda manhã) e cogumelos luminescentes (coleta)
+  const CAVE_CRYSTAL_SPOTS = [[5, 3], [5, 5], [7, 6], [10, 6], [11, 4], [9, 2], [6, 2]];
+  const CAVE_MUSHROOM_SPOTS = [[8, 6], [10, 3], [4, 4], [11, 5], [14, 1], [16, 1], [18, 1]];
+
+  const ellipseD = (x, y, e) => {
+    const dx = (x + 0.5 - e.cx) / e.rx, dy = (y + 0.5 - e.cy) / e.ry;
+    return dx * dx + dy * dy;
+  };
+  // 'pool' | 'floor' | 'rock' | null (fora do rochedo)
+  function caveTileAt(x, y) {
+    if (x < 0 || y < 0 || x > 19 || y > 10) return null; // fora do canto da cachoeira (saída rápida)
+    if (CAVE_TUNNEL_SET.has(y * 4096 + x)) return 'floor';
+    if (ellipseD(x, y, CAVE_ROOM) < 1) return ellipseD(x, y, CAVE_POOL) < 1 ? 'pool' : 'floor';
+    if (x < 2) return null;
+    const wobble = (fbm(x * 0.31 + 4.1, y * 0.31 - 2.7, 91, 2) - 0.5) * 0.42;
+    return ellipseD(x, y, CAVE_MASSIF) + wobble < 1 ? 'rock' : null;
+  }
+  function isInsideCave(x, y) {
+    const tx = Math.round(x), ty = Math.round(y);
+    if (tx < 0 || ty < 0 || tx > 19 || ty > 8) return false;
+    return CAVE_TUNNEL_SET.has(ty * 4096 + tx) || ellipseD(tx, ty, CAVE_ROOM) < 1;
+  }
+  function isInCavePool(x, y) {
+    return caveTileAt(Math.round(x), Math.round(y)) === 'pool';
+  }
+  // Altura do topo do rochedo (morro de pedra com musgo; mais alto no meio, sobre o salão)
+  function caveMassifTop(x, y) {
+    const d = Math.min(1, ellipseD(x, y, CAVE_MASSIF));
+    return 2.7 + (1 - d) * 1.5 + (hash2i(x, y, 97) - 0.5) * 0.4;
+  }
+  function applyCaveLayout(tiles) {
+    for (let y = 0; y < MAP_HEIGHT; y++) {
+      for (let x = 0; x < MAP_WIDTH; x++) {
+        const c = caveTileAt(x, y);
+        if (c === 'rock') tiles[y][x] = TILES.CLIFF;
+        else if (c === 'floor') tiles[y][x] = TILES.CAVE_FLOOR;
+        else if (c === 'pool') tiles[y][x] = TILES.WATER;
+      }
+    }
   }
 
   // Construções rurais do pacote Farm Buildings (Quaternius) integradas ao vale
@@ -605,6 +658,302 @@
     };
   }
 
+  // -------------------- RUÍDO DETERMINÍSTICO (biomas, relevo, bosques e clareiras) --------------------
+  // Hash inteiro por posição: o mesmo resultado no Node e no navegador, sem depender de sequência aleatória
+  function hash2i(ix, iy, seed) {
+    let h = (Math.imul(ix | 0, 374761393) + Math.imul(iy | 0, 668265263) + Math.imul(seed | 0, 1442695041)) | 0;
+    h ^= h >>> 16;
+    h = Math.imul(h, 0x85ebca6b);
+    h ^= h >>> 13;
+    h = Math.imul(h, 0xc2b2ae35);
+    h ^= h >>> 16;
+    return (h >>> 0) / 4294967296;
+  }
+  function vnoise(x, y, seed) {
+    const ix = Math.floor(x), iy = Math.floor(y);
+    const fx = x - ix, fy = y - iy;
+    const ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy);
+    const a = hash2i(ix, iy, seed), b = hash2i(ix + 1, iy, seed);
+    const c = hash2i(ix, iy + 1, seed), d = hash2i(ix + 1, iy + 1, seed);
+    return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+  }
+  function fbm(x, y, seed, oct = 3) {
+    let sum = 0, amp = 0.5, norm = 0, f = 1;
+    for (let o = 0; o < oct; o++) {
+      sum += vnoise(x * f, y * f, seed + o * 1013) * amp;
+      norm += amp;
+      amp *= 0.5;
+      f *= 2.03;
+    }
+    return sum / norm;
+  }
+  function smooth01(e0, e1, v) {
+    const t = Math.max(0, Math.min(1, (v - e0) / (e1 - e0)));
+    return t * t * (3 - 2 * t);
+  }
+  function rectDist(x, z, x0, z0, x1, z1) {
+    return Math.hypot(Math.max(x0 - x, 0, x - x1), Math.max(z0 - z, 0, z - z1));
+  }
+  // Distância (contínua) até o vale clássico (0 dentro dele)
+  function legacyValleyDist(x, z) {
+    return rectDist(x, z, VX, VY, VX + LEGACY_MAP_WIDTH, VY + LEGACY_MAP_HEIGHT);
+  }
+  // Zona sempre plana: vale clássico + fazenda estendida + pasto, silo, galpão, caixa d'água e catavento
+  const FLAT_ZONE = { x0: 15, z0: 21, x1: 47, z1: 49 };
+  function flatZoneDist(x, z) {
+    return Math.min(legacyValleyDist(x, z), rectDist(x, z, FLAT_ZONE.x0, FLAT_ZONE.z0, FLAT_ZONE.x1, FLAT_ZONE.z1));
+  }
+
+  // -------------------- BIOMAS: cada canto do vale tem cara própria --------------------
+  const BIOMES = ['valley', 'pine', 'birch', 'oak', 'maple', 'meadow', 'quarry'];
+  function warpOf(x, z) {
+    return [
+      x + (fbm(x * 0.055 + 3.1, z * 0.055 - 1.7, 11) - 0.5) * 14,
+      z + (fbm(x * 0.055 - 5.3, z * 0.055 + 2.9, 23) - 0.5) * 14
+    ];
+  }
+  // Pesos suaves das regiões, com fronteiras orgânicas (domain warp): nada de linhas retas de bloco
+  function regionWeights(x, z) {
+    const [wx, wz] = warpOf(x, z);
+    const north = smooth01(22.5, 17.0, wz);
+    const south = smooth01(48.5, 54.0, wz) * (1 - north);
+    const rest = (1 - north) * (1 - south);
+    const west = smooth01(28.0, 22.0, wx) * rest;
+    const east = smooth01(67.0, 74.0, wx) * rest;
+    const birch = north * smooth01(73.0, 81.0, wx);
+    const maple = south * smooth01(64.0, 72.0, wx);
+    // A vila e a fazenda são sempre "vale"; a faixa de transição em volta segue o mesmo warp das regiões
+    // (senão as bordas dos biomas ficariam paralelas ao retângulo da vila)
+    const inside = legacyValleyDist(x, z) <= 0 ? 1 : 1 - smooth01(0, 4.5, legacyValleyDist(wx, wz));
+    const k = 1 - inside;
+    return {
+      valley: Math.max(0, rest - west - east) * k + inside,
+      pine: (north - birch) * k,
+      birch: birch * k,
+      oak: (south - maple) * k,
+      maple: maple * k,
+      meadow: west * k,
+      quarry: east * k
+    };
+  }
+  function biomeIndexAt(x, z) {
+    const w = regionWeights(x, z);
+    let best = 0, bestW = -1;
+    for (let i = 0; i < BIOMES.length; i++) {
+      const v = w[BIOMES[i]];
+      if (v > bestW) { bestW = v; best = i; }
+    }
+    return best;
+  }
+  let biomeCache = null;
+  // Bioma de um bloco: 'valley' | 'pine' | 'birch' | 'oak' | 'maple' | 'meadow' | 'quarry'
+  function getBiomeAt(tx, ty) {
+    if (!biomeCache) {
+      biomeCache = new Uint8Array(MAP_WIDTH * MAP_HEIGHT);
+      for (let y = 0; y < MAP_HEIGHT; y++) {
+        for (let x = 0; x < MAP_WIDTH; x++) biomeCache[y * MAP_WIDTH + x] = biomeIndexAt(x + 0.5, y + 0.5);
+      }
+    }
+    const x = Math.max(0, Math.min(MAP_WIDTH - 1, Math.floor(tx)));
+    const y = Math.max(0, Math.min(MAP_HEIGHT - 1, Math.floor(ty)));
+    return BIOMES[biomeCache[y * MAP_WIDTH + x]];
+  }
+  // Densidade de mata (0..1): bosques fechados onde é alto, clareiras onde é baixo
+  function groveNoise(x, y) {
+    return fbm(x * 0.11 + 11.3, y * 0.11 - 7.9, 41, 3);
+  }
+
+  // -------------------- TRILHAS NATURAIS (corredores de grama sem árvores, nada de pedra) --------------------
+  const TRAILS = [
+    [[50.5, 21.5], [56, 16], [63, 12.5], [71, 10.5], [79, 9.5], [86, 12], [89.5, 17], [87, 23]],
+    [[14.6, 21.2], [12, 17.5], [9, 13], [6.5, 9], [4.5, 5]],
+    [[58.5, 50.2], [61, 54], [67, 58], [75, 61.5], [84, 62], [90, 57], [89, 51.5]],
+    [[33.5, 50.2], [27, 54], [20, 58], [12, 62], [6.5, 66]],
+    [[69.4, 35.5], [75, 34], [81, 33.5], [86.5, 30], [90, 25]]
+  ];
+  let trailCache = null;
+  function getTrailSet() {
+    if (trailCache) return trailCache;
+    trailCache = new Set();
+    for (const pts of TRAILS) {
+      const sp = sampleSpline(pts, 10);
+      for (let i = 0; i < sp.length - 1; i++) {
+        const a = sp[i], b = sp[i + 1];
+        const len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1e-6;
+        for (let y = Math.floor(Math.min(a[1], b[1]) - 2); y <= Math.ceil(Math.max(a[1], b[1]) + 2); y++) {
+          for (let x = Math.floor(Math.min(a[0], b[0]) - 2); x <= Math.ceil(Math.max(a[0], b[0]) + 2); x++) {
+            if (!inBounds(x, y)) continue;
+            const cx = x + 0.5, cz = y + 0.5;
+            let t = ((cx - a[0]) * (b[0] - a[0]) + (cz - a[1]) * (b[1] - a[1])) / (len * len);
+            t = Math.max(0, Math.min(1, t));
+            if (Math.hypot(cx - (a[0] + (b[0] - a[0]) * t), cz - (a[1] + (b[1] - a[1]) * t)) <= 1.15) trailCache.add(tileKey(x, y));
+          }
+        }
+      }
+    }
+    return trailCache;
+  }
+  function isTrailTile(x, y) {
+    return getTrailSet().has(tileKey(x, y));
+  }
+
+  // -------------------- RELEVO: colinas nas regiões selvagens (vila, fazenda, pasto, água e bordas planas) --------------------
+  const LANDMARKS = [
+    { name: 'Colina do Vento', x: 7.5, z: 47.0, sx: 4.4, sz: 4.0, h: 1.35 },
+    { name: 'Morro do Pinheiral', x: 71.0, z: 9.5, sx: 6.0, sz: 4.5, h: 1.5 },
+    { name: 'Espinhaço da Pedreira', x: 86.5, z: 37.0, sx: 3.6, sz: 11.0, h: 1.7 },
+    { name: 'Outeiro do Bosque', x: 23.0, z: 62.0, sx: 4.5, sz: 4.0, h: 1.1 },
+    { name: 'Morro dos Bordos', x: 77.0, z: 63.5, sx: 5.0, sz: 4.0, h: 1.2 }
+  ];
+  const LIFT_RES = 2;
+  const LIFT_W = MAP_WIDTH * LIFT_RES + 1;
+  const LIFT_H = MAP_HEIGHT * LIFT_RES + 1;
+  let liftGrid = null;
+  // Distância (em blocos) até água, ponte, píer, paredão ou construção rural (transformada chanfrada)
+  function wetDistanceField(tiles) {
+    const W = MAP_WIDTH, H = MAP_HEIGHT;
+    const d = new Float32Array(W * H).fill(1e6);
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const t = tiles[y][x];
+        if (t === TILES.WATER || t === TILES.BRIDGE || t === TILES.PIER || t === TILES.CLIFF || isStaticStructureTile(x, y)) d[y * W + x] = 0;
+      }
+    }
+    const D2 = Math.SQRT2;
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const i = y * W + x;
+        let v = d[i];
+        if (x > 0) v = Math.min(v, d[i - 1] + 1);
+        if (y > 0) {
+          v = Math.min(v, d[i - W] + 1);
+          if (x > 0) v = Math.min(v, d[i - W - 1] + D2);
+          if (x < W - 1) v = Math.min(v, d[i - W + 1] + D2);
+        }
+        d[i] = v;
+      }
+    }
+    for (let y = H - 1; y >= 0; y--) {
+      for (let x = W - 1; x >= 0; x--) {
+        const i = y * W + x;
+        let v = d[i];
+        if (x < W - 1) v = Math.min(v, d[i + 1] + 1);
+        if (y < H - 1) {
+          v = Math.min(v, d[i + W] + 1);
+          if (x < W - 1) v = Math.min(v, d[i + W + 1] + D2);
+          if (x > 0) v = Math.min(v, d[i + W - 1] + D2);
+        }
+        d[i] = v;
+      }
+    }
+    return d;
+  }
+  function getLiftGrid() {
+    if (liftGrid) return liftGrid;
+    const tiles = createBaseMap();
+    const wet = wetDistanceField(tiles);
+    const W = MAP_WIDTH, H = MAP_HEIGHT;
+    const wetAt = (x, z) => {
+      const fx = Math.max(0, Math.min(W - 1.001, x - 0.5));
+      const fz = Math.max(0, Math.min(H - 1.001, z - 0.5));
+      const i0 = Math.floor(fx), j0 = Math.floor(fz);
+      const u = fx - i0, v = fz - j0;
+      const a = wet[j0 * W + i0], b = wet[j0 * W + i0 + 1];
+      const c = wet[(j0 + 1) * W + i0], dd = wet[(j0 + 1) * W + i0 + 1];
+      return (a * (1 - u) + b * u) * (1 - v) + (c * (1 - u) + dd * u) * v;
+    };
+    liftGrid = new Float32Array(LIFT_W * LIFT_H);
+    for (let j = 0; j < LIFT_H; j++) {
+      for (let i = 0; i < LIFT_W; i++) {
+        const x = i / LIFT_RES, z = j / LIFT_RES;
+        const w = regionWeights(x, z);
+        const amp = w.pine * 1.45 + w.birch * 1.0 + w.oak * 1.1 + w.maple * 1.15 +
+          w.meadow * 0.7 + w.quarry * 1.2 + w.valley * 0.4;
+        let shape = smooth01(0.30, 0.72, fbm(x * 0.05 + 17.3, z * 0.05 - 4.1, 71, 4));
+        const ridge = 1 - Math.abs(fbm(x * 0.075 - 2.2, z * 0.075 + 6.4, 93, 3) * 2 - 1);
+        shape += (Math.max(shape, ridge * ridge * 0.9) - shape) * w.quarry;
+        let lift = amp * shape;
+        for (const L of LANDMARKS) {
+          const dx = (x - L.x) / L.sx, dz = (z - L.z) / L.sz;
+          lift += L.h * Math.exp(-(dx * dx + dz * dz));
+        }
+        const dEdge = Math.min(x, z, W - x, H - z);
+        // Contorno irregular da zona plana (ruído só do lado de fora; dentro é sempre 0)
+        const dv = flatZoneDist(x, z);
+        const dFlat = dv <= 0 ? 0 : Math.max(0, dv + (fbm(x * 0.09 + 1.3, z * 0.09 + 4.4, 101, 2) - 0.5) * 4 * smooth01(0, 3, dv));
+        const mask = smooth01(1.3, 5.0, wetAt(x, z)) * smooth01(0.5, 6.0, dFlat) * smooth01(1.6, 5.5, dEdge);
+        liftGrid[j * LIFT_W + i] = lift * mask;
+      }
+    }
+    return liftGrid;
+  }
+  // Elevação do relevo num ponto contínuo (0 na vila/fazenda/pasto, perto da água e nas bordas)
+  function getTerrainLift(x, z) {
+    const g = getLiftGrid();
+    const fx = Math.max(0, Math.min(LIFT_W - 1.0001, x * LIFT_RES));
+    const fz = Math.max(0, Math.min(LIFT_H - 1.0001, z * LIFT_RES));
+    const i0 = Math.floor(fx), j0 = Math.floor(fz);
+    const u = fx - i0, v = fz - j0;
+    const a = g[j0 * LIFT_W + i0], b = g[j0 * LIFT_W + i0 + 1];
+    const c = g[(j0 + 1) * LIFT_W + i0], d = g[(j0 + 1) * LIFT_W + i0 + 1];
+    return (a * (1 - u) + b * u) * (1 - v) + (c * (1 - u) + d * u) * v;
+  }
+
+  // Chão base de cada bloco: flores em manchas e cascalho em placas na pedreira (nada de xadrez)
+  function groundTileAt(x, y) {
+    const b = getBiomeAt(x, y);
+    const fl = fbm(x * 0.17 + 2.7, y * 0.17 - 8.3, 77, 3);
+    if (b === 'quarry') {
+      if (fbm(x * 0.15 - 4.1, y * 0.15 + 6.6, 83, 3) > 0.52) return TILES.DIRT;
+      return fl > 0.70 ? TILES.GRASS_FLOWER : TILES.GRASS;
+    }
+    const thr = b === 'meadow' ? 0.56 : b === 'valley' ? 0.62 : b === 'birch' ? 0.63 : b === 'pine' ? 0.70 : 0.66;
+    return fl > thr ? TILES.GRASS_FLOWER : TILES.GRASS;
+  }
+
+  // -------------------- ÁRVORES DO STYLIZED NATURE MEGAKIT (Quaternius, CC0) --------------------
+  // base = escala que deixa cada modelo na altura do jogo; trunk = raio do tronco sem o 3D (testes/2D)
+  const TREE_MODELS = [
+    { model: 'CommonTree_1', base: 0.40, trunk: 0.26 },
+    { model: 'CommonTree_2', base: 0.38, trunk: 0.26 },
+    { model: 'CommonTree_3', base: 0.33, trunk: 0.24 },
+    { model: 'CommonTree_4', base: 0.33, trunk: 0.24 },
+    { model: 'CommonTree_5', base: 0.42, trunk: 0.26 },
+    { model: 'Pine_1', base: 0.43, trunk: 0.21 },
+    { model: 'Pine_2', base: 0.42, trunk: 0.21 },
+    { model: 'Pine_3', base: 0.42, trunk: 0.21 },
+    { model: 'Pine_4', base: 0.32, trunk: 0.2 },
+    { model: 'Pine_5', base: 0.36, trunk: 0.2 },
+    { model: 'DeadTree_1', base: 0.32, trunk: 0.24 },
+    { model: 'DeadTree_2', base: 0.27, trunk: 0.24 },
+    { model: 'DeadTree_3', base: 0.24, trunk: 0.24 },
+    { model: 'TwistedTree_3', base: 0.28, trunk: 0.32 }
+  ];
+  // Espécies de cada bioma (índices em TREE_MODELS, repetidos = mais frequentes)
+  const TREE_SETS = {
+    pine: [5, 6, 7, 8, 9, 5, 6, 9, 3],
+    birch: [4, 4, 1, 2, 4, 1, 9],
+    oak: [0, 1, 2, 3, 4, 0, 1],
+    maple: [0, 1, 4, 0, 1, 4, 2],
+    meadow: [0, 1, 4, 13, 4, 1],
+    quarry: [10, 11, 12, 8, 9, 10],
+    valley: [0, 1, 2, 4, 5, 6, 9]
+  };
+  // Tom das folhas por bioma (o bosque dos bordos fica vermelho/alaranjado)
+  const LEAF_TINTS = {
+    pine: [0.86, 0.94, 0.9], birch: [1.12, 1.1, 0.8], oak: [1, 1, 1], maple: [1.45, 0.66, 0.42],
+    meadow: [1.06, 1.04, 0.88], quarry: [0.95, 0.92, 0.8], valley: [1, 1, 1]
+  };
+  const ROCK_MODELS = ['Rock_Medium_1', 'Rock_Medium_2', 'Rock_Medium_3'];
+
+  // Densidade/raridade das espécies na pedreira e no prado: a árvore retorcida gigante é rara
+  function pickTreeSpecies(x, y, biome) {
+    const set = TREE_SETS[biome] || TREE_SETS.valley;
+    let sp = set[Math.floor(hash2i(x, y, 911) * set.length) % set.length];
+    if (sp === 13 && hash2i(x, y, 919) > 0.35) sp = 4; // retorcida só de vez em quando
+    return sp;
+  }
+
   function tileKey(x, y) {
     return `${x},${y}`;
   }
@@ -638,8 +987,22 @@
   function getLocationName(x, y) {
     const fx = Math.floor(x);
     const fy = Math.floor(y);
+    if (isInsideCave(fx, fy)) return 'Caverna Cristalina da Cachoeira';
     if (isNearWaterfall(fx, fy)) return 'Cachoeira do Vale';
     if (isNearRiver(fx, fy, 1)) return isInLegacyValley(fx, fy) ? 'Rio Cristalino & Ponte' : 'Rio Cristalino';
+    if (!isInLegacyValley(fx, fy) && !(fx >= 16 && fx <= VX + 19 && fy >= FLAT_ZONE.z0 && fy <= FLAT_ZONE.z1)) {
+      const lake = REGIONS.lake;
+      if (Math.hypot((fx + 0.5 - lake.cx) / (lake.rx + 3.5), (fy + 0.5 - lake.cy) / (lake.ry + 3.5)) <= 1) return 'Lago Espelhado';
+      switch (getBiomeAt(fx, fy)) {
+        case 'pine': return 'Floresta do Norte';
+        case 'birch': return 'Bosque das Bétulas';
+        case 'oak': return 'Bosque Sul';
+        case 'maple': return 'Bosque dos Bordos';
+        case 'quarry': return 'Pedreira da Montanha';
+        case 'meadow': return Math.hypot(fx + 0.5 - LANDMARKS[0].x, fy + 0.5 - LANDMARKS[0].z) < 4.2 ? 'Colina do Vento' : 'Prado dos Girassóis';
+        default: break;
+      }
+    }
     if (fy <= REGIONS.northForestMaxY) return 'Floresta do Norte';
     if (fy >= REGIONS.southForestMinY) return 'Bosque Sul';
     if (fx >= REGIONS.quarryMinX) return 'Pedreira da Montanha';
@@ -651,7 +1014,17 @@
     return 'Bosque Sul';
   }
 
+  // Mapa base atual: chão por bioma (flores em manchas, cascalho em placas)
   function createBaseMap() {
+    return createBaseMapWith(false);
+  }
+  // Mapa base do mundo v5 (chão sorteado bloco a bloco). Só serve para a atualização de saves saber
+  // quais árvores/pedras existiam originalmente (e assim não replantar onde o jogador já limpou).
+  function createBaseMapV5() {
+    return createBaseMapWith(true);
+  }
+
+  function createBaseMapWith(v5Ground) {
     const rng = makeRng(20261126);
     const tiles = [];
 
@@ -660,12 +1033,14 @@
       for (let x = 0; x < MAP_WIDTH; x++) {
         if (isRiverTile(x, y)) {
           // (a sequência aleatória só "pula" as colunas do rio antigo, para o resto do mapa ficar idêntico)
-          if (x < RIVER_X0 || x > RIVER_X1) rng();
+          if (v5Ground && (x < RIVER_X0 || x > RIVER_X1)) rng();
           row.push(TILES.WATER);
+        } else if (!v5Ground && cliffDepthAt(x) < y) {
+          row.push(groundTileAt(x, y));
         } else if (x >= RIVER_X0 && x <= RIVER_X1) {
           row.push(TILES.GRASS); // onde corria o rio reto antigo, agora é campo
         } else if (cliffDepthAt(x) >= y) {
-          rng();
+          if (v5Ground) rng();
           row.push(TILES.CLIFF);
         } else if (x <= REGIONS.meadowMaxX && y > REGIONS.northForestMaxY && y < REGIONS.southForestMinY) {
           // Prado dos Girassóis: bem mais florido
@@ -706,6 +1081,8 @@
     V(7, 7, TILES.DOOR);
     for (const [lx, ly, t] of HOUSE_FURNITURE) V(lx, ly, t);
     V(10, 7, TILES.SHIPPING_BIN);
+    // Caixa de correio ao lado do caminho da porta (o mapa do v5 não tinha: fica igual para a migração)
+    if (!v5Ground) V(MAILBOX_POS.x - VX, MAILBOX_POS.y - VY, TILES.MAILBOX);
     V(12, 7, TILES.WELL);
     V(14, 7, TILES.LAMP);
 
@@ -778,6 +1155,9 @@
     for (let x = 12; x <= 15; x++) set(x, 33, TILES.PIER);
     set(16, 32, TILES.LAMP);
 
+    // Caverna Cristalina atrás da cachoeira (o mapa do v5 não tinha)
+    if (!v5Ground) applyCaveLayout(tiles);
+
     // Cerca da borda do mundo (o rio sai pelo sul livremente; no norte o paredão da cachoeira fecha a borda)
     const fenceIfOpen = (x, y) => {
       if (tiles[y][x] !== TILES.WATER && tiles[y][x] !== TILES.CLIFF) tiles[y][x] = TILES.FENCE;
@@ -839,8 +1219,9 @@
     return null;
   }
 
-  // Objetos das regiões novas do mundo aberto
-  function wildObjectAt(tiles, x, y, rng) {
+  // Objetos das regiões novas no mundo v5 (sorteio uniforme por região). Mantido idêntico só para a
+  // atualização de saves reconhecer o que o jogador limpou; o mundo atual usa wildObjectAt (biomas).
+  function wildObjectAtV5(tiles, x, y, rng) {
     const t = tiles[y][x];
     const edgeDist = Math.min(x, y, MAP_WIDTH - 1 - x, MAP_HEIGHT - 1 - y);
     // Clareira em volta da cachoeira e margens livres ao longo do rio (dá para ver a água)
@@ -895,9 +1276,75 @@
     return null;
   }
 
+  // Objetos das regiões selvagens (cada bioma com suas árvores, pedras e clareiras)
+  function wildObjectAt(tiles, x, y, seed) {
+    const t = tiles[y][x];
+    const edgeDist = Math.min(x, y, MAP_WIDTH - 1 - x, MAP_HEIGHT - 1 - y);
+    // Clareira em volta da cachoeira e margens livres ao longo do rio (dá para ver a água)
+    if (isNearWaterfall(x, y) || isNearRiver(x, y, 1)) return null;
+    // Nada colado em caminhos, pontes, píeres e lampiões
+    if (isNearTile(tiles, x, y, 1, (n) => n === TILES.PATH || n === TILES.BRIDGE || n === TILES.PIER || n === TILES.LAMP || n === TILES.FLOWER_BED)) {
+      return null;
+    }
+    const r1 = hash2i(x, y, seed);
+    const r2 = hash2i(x, y, seed + 7919);
+    const r3 = hash2i(x, y, seed + 15601);
+    const tree = { type: 'tree', hp: 4 };
+    // Mata densa nas bordas do mundo (fronteira natural)
+    if (edgeDist <= 3) return r1 < 0.62 - edgeDist * 0.1 ? tree : null;
+    // Trilhas naturais: só um matinho de vez em quando (dá para atravessar as matas sem machado)
+    if (isTrailTile(x, y)) return r3 < 0.04 ? { type: 'weed', hp: 1 } : null;
+
+    const grove = groveNoise(x, y);
+    const biome = getBiomeAt(x, y);
+    if (biome === 'quarry') {
+      // Pedreira: campos de pedra ricos em cobre e quartzo (a mesma riqueza do mapa antigo)
+      const field = fbm(x * 0.12 + 5.5, y * 0.12 + 9.1, 63, 3);
+      const rich = 0.24 + 0.18 * smooth01(0.38, 0.62, field);
+      if (r2 < rich) return { type: 'rock', hp: 3, rich: true };
+      if (r2 < rich + 0.09) return { type: 'rock', hp: 2 };
+      if (r1 < 0.10 * smooth01(0.56, 0.72, grove)) return tree;
+      if (r3 < 0.035) return { type: 'weed', hp: 1 };
+      return null;
+    }
+    if (biome === 'meadow' && isFarmArea(x, y)) {
+      if (r1 < 0.05) return tree;
+      if (r2 < 0.04) return { type: 'rock', hp: 2 };
+      if (r3 < 0.11) return { type: 'weed', hp: 1 };
+      return null;
+    }
+    const table = {
+      pine: [0.74, 0.40, 0.60, 0.05, 0.05],
+      birch: [0.56, 0.36, 0.58, 0.025, 0.05],
+      oak: [0.64, 0.38, 0.60, 0.045, 0.05],
+      maple: [0.58, 0.36, 0.60, 0.03, 0.045],
+      meadow: [0.42, 0.70, 0.82, 0.015, 0.05],
+      valley: [0.14, 0.30, 0.55, 0.035, 0.04]
+    }[biome] || [0.2, 0.4, 0.6, 0.03, 0.04];
+    const [treeMax, g0, g1, rockP, weedP] = table;
+    const forest = biome === 'pine' || biome === 'birch' || biome === 'oak' || biome === 'maple';
+    // Matas: bosques fechados onde o ruído é alto e mata rala (não vazia) nas clareiras
+    let treeP = treeMax * (forest ? 0.22 + 0.78 * smooth01(g0, g1, grove) : smooth01(g0, g1, grove));
+    if (biome === 'meadow') treeP += 0.02;
+    if (r1 < treeP) return tree;
+    const outcrop = biome === 'pine' ? 0.05 * smooth01(0.62, 0.76, fbm(x * 0.17 + 3.3, y * 0.17 + 8.1, 57, 2)) : 0;
+    if (r2 < rockP + outcrop) return { type: 'rock', hp: 2 };
+    if (r3 < weedP + (grove < g0 ? 0.02 : 0) && t !== TILES.DIRT) return { type: 'weed', hp: 1 };
+    return null;
+  }
+
   function generateInitialObjects(tiles, seed = 98765) {
+    return generateInitialObjectsWith(tiles, seed, false);
+  }
+  // Objetos do mundo v5 (para a atualização de saves); use com createBaseMapV5()
+  function generateInitialObjectsV5(tiles, seed = 98765) {
+    return generateInitialObjectsWith(tiles, seed, true);
+  }
+
+  function generateInitialObjectsWith(tiles, seed, v5) {
     const rngLegacy = makeRng(seed);
     const rngWild = makeRng(seed ^ 0x5bd1e995);
+    const wildSeed = (seed ^ 0x5bd1e995) | 0;
     const objects = {};
 
     for (let y = 1; y < MAP_HEIGHT - 1; y++) {
@@ -906,7 +1353,7 @@
         if (SOLID_TILES.has(t) || !isOpenGround(t) || isGenerationReserved(x, y)) continue;
         const obj = isInLegacyValley(x, y)
           ? legacyObjectAt(tiles, x, y, rngLegacy)
-          : wildObjectAt(tiles, x, y, rngWild);
+          : (v5 ? wildObjectAtV5(tiles, x, y, rngWild) : wildObjectAt(tiles, x, y, wildSeed));
         if (obj) objects[tileKey(x, y)] = obj;
       }
     }
@@ -995,15 +1442,35 @@
 
   // Variação visual determinística dos objetos do mapa (espécie/escala/giro). Fonte única para o
   // renderer 3D e para as colisões, que precisam do tamanho real de cada árvore e pedra.
+  // Espécie da árvore segue o bioma; tamanho, giro e um leve deslocamento no bloco variam por posição
+  // (nada de árvores carimbadas em grade). treeSpecies = índice em TREE_MODELS.
+  const variantCache = new Map();
   function getObjectVariant(x, y) {
+    const key = y * 4096 + x;
+    const cached = variantCache.get(key);
+    if (cached) return cached;
     const hash = ((x * 31) + (y * 17)) >>> 0;
-    return {
+    const biome = getBiomeAt(x, y);
+    const r2 = hash2i(x, y, 1201), r5 = hash2i(x, y, 1511);
+    const grove = groveNoise(x, y);
+    const tint = LEAF_TINTS[biome] || LEAF_TINTS.valley;
+    const bright = 0.92 + r5 * 0.16;
+    const v = {
       hash,
-      rot: (hash % 8) * 0.785,
-      treeSpecies: hash % 3,            // 0 carvalho, 1 pinheiro, 2 bétula
-      treeScale: 0.92 + (hash % 5) * 0.06,
+      biome,
+      rot: hash2i(x, y, 1103) * Math.PI * 2,
+      treeSpecies: pickTreeSpecies(x, y, biome),
+      // Bosques antigos (miolo das matas) têm árvores maiores
+      treeScale: (0.86 + r2 * 0.28) * (0.92 + Math.min(1, Math.max(0, (grove - 0.35) * 2)) * 0.2),
+      // O tronco fica no centro do bloco (a colisão fina das árvores conta com isso); a variação vem de
+      // espécie, tamanho, giro e dos bosques/clareiras
+      treeDx: 0,
+      treeDy: 0,
+      leafTint: [tint[0] * bright, tint[1] * bright, tint[2] * bright],
       rockShape: hash % 3
     };
+    variantCache.set(key, v);
+    return v;
   }
 
   // Cercas da borda: ~42% ganham um arbusto junto ao poste
@@ -1028,7 +1495,23 @@
     isInLegacyValley,
     getLocationName,
     createBaseMap,
+    createBaseMapV5,
     generateInitialObjects,
+    generateInitialObjectsV5,
+    getBiomeAt,
+    getRegionWeights: regionWeights,
+    getTerrainLift,
+    groveNoise,
+    isTrailTile,
+    noise2: vnoise,
+    fbm,
+    hash2i,
+    BIOMES,
+    LANDMARKS,
+    TREE_MODELS,
+    LEAF_TINTS,
+    pickTreeSpecies,
+    ROCK_MODELS,
     getForageSpots,
     isAdjacentToWater,
     isFenceAt,
@@ -1046,6 +1529,17 @@
     RIVER_NORTH,
     RIVER_SOUTH,
     isInsideHouse,
+    isInsideCave,
+    isInCavePool,
+    caveTileAt,
+    caveMassifTop,
+    MAILBOX_POS,
+    CAVE_ROOM,
+    CAVE_POOL,
+    CAVE_MOUTH,
+    CAVE_TUNNEL,
+    CAVE_CRYSTAL_SPOTS,
+    CAVE_MUSHROOM_SPOTS,
     FARM_BUILDINGS,
     FARM_FENCES,
     DOOR_FACING,

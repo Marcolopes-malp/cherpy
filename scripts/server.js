@@ -16,7 +16,10 @@ const MIME_TYPES = {
   '.jpeg': 'image/jpeg',
   '.svg': 'image/svg+xml',
   '.ico': 'image/x-icon',
-  '.glb': 'model/gltf-binary'
+  '.glb': 'model/gltf-binary',
+  '.ogg': 'audio/ogg',
+  '.wav': 'audio/wav',
+  '.mp3': 'audio/mpeg'
 };
 
 const server = http.createServer((req, res) => {
