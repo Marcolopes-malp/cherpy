@@ -77,12 +77,22 @@
   const btnPause = document.getElementById('btn-pause');
   const elCompass = document.getElementById('hud-compass');
   const btnStudio = document.getElementById('btn-studio');
+  const elNews = document.getElementById('hud-news');
+  const elMail = document.getElementById('hud-mail');
 
   // Limites de FPS disponíveis (o navegador nunca passa da taxa de atualização do monitor)
   const FPS_LIMITS = [30, 60, 120, 144, 165, 180];
   const DEFAULT_FPS_LIMIT = 180;
   // Escala da resolução do mundo 3D (HUD continua nítido); menor = mais FPS em telas Retina/4K
   const RENDER_SCALES = [1, 0.75, 0.5];
+  // Distância de renderização (até onde o mundo é desenhado antes da névoa): menor = mais FPS
+  const RENDER_DISTANCES = [
+    { value: 45, label: 'Curta' },
+    { value: 65, label: 'Média' },
+    { value: 85, label: 'Longa' },
+    { value: 104, label: 'Máxima' }
+  ];
+  const DEFAULT_RENDER_DISTANCE = 104;
   // Alcance da mira 3D: distância máxima do olho do jogador até o ponto exato acertado no modelo
   const INTERACT_REACH = 3.5;
 
@@ -90,7 +100,7 @@
   const settings = loadSettings();
 
   function loadSettings() {
-    const defaults = { mouseSensitivity: 1.0, fpsLimit: DEFAULT_FPS_LIMIT, showFps: true, renderScale: 1 };
+    const defaults = { mouseSensitivity: 1.0, fpsLimit: DEFAULT_FPS_LIMIT, showFps: true, renderScale: 1, renderDistance: DEFAULT_RENDER_DISTANCE };
     try {
       const raw = localStorage.getItem(SETTINGS_KEY);
       if (!raw) return defaults;
@@ -101,6 +111,7 @@
       if (parsed && FPS_LIMITS.includes(parsed.fpsLimit)) defaults.fpsLimit = parsed.fpsLimit;
       if (parsed && typeof parsed.showFps === 'boolean') defaults.showFps = parsed.showFps;
       if (parsed && RENDER_SCALES.includes(parsed.renderScale)) defaults.renderScale = parsed.renderScale;
+      if (parsed && RENDER_DISTANCES.some((d) => d.value === parsed.renderDistance)) defaults.renderDistance = parsed.renderDistance;
     } catch (_) {}
     return defaults;
   }
@@ -115,6 +126,7 @@
 
   const runtime = {
     animTick: 0,
+    renderDistance: settings.renderDistance,
     timeAccumulator: 0,
     stepDustTimer: 0,
     wasInWater: false,
@@ -209,7 +221,10 @@
 
   function saveGame(silent = true) {
     try {
+      const previewTime = runtime && runtime.photo ? state.timeMinutes : null;
+      if (previewTime !== null) state.timeMinutes = runtime.photo.realTime;
       localStorage.setItem(STATE.SAVE_KEY, STATE.serializeState(state));
+      if (previewTime !== null) state.timeMinutes = previewTime;
       if (!silent) showToast('Progresso salvo no navegador!');
     } catch (_) {
       if (!silent) showToast('Não foi possível salvar no armazenamento local.');
@@ -238,7 +253,13 @@
     ];
   }
 
+  // Altura do chão no mundo 3D (morros, ponte, píer, casa): partículas e textos nascem em cima do relevo
+  function groundY(wx, wz) {
+    return renderer3d && renderer3d.groundHeightAt ? Math.max(0, renderer3d.groundHeightAt(state, wx, wz)) : 0;
+  }
+
   function spawnParticles(tx, ty, color, count = 7, spread = 36) {
+    const baseY = groundY(tx + 0.5, ty + 0.5);
     const cx = tx * TILE_SIZE + TILE_SIZE / 2;
     const cy = ty * TILE_SIZE + TILE_SIZE / 2;
     const c3 = hexColorToVec3(color);
@@ -257,7 +278,7 @@
       });
       runtime.particles3D.push({
         x: tx + 0.5 + (Math.random() - 0.5) * 0.3,
-        y: 0.25,
+        y: baseY + 0.25,
         z: ty + 0.5 + (Math.random() - 0.5) * 0.3,
         vx: Math.cos(angle) * 1.4,
         vy: 1.5 + Math.random() * 1.5,
@@ -275,6 +296,7 @@
       tx,
       ty,
       rise3d: 0,
+      baseY: groundY((tx ?? state.player.x) + 0.5, (ty ?? state.player.y) + 0.5),
       x: tx * TILE_SIZE + TILE_SIZE / 2,
       y: ty * TILE_SIZE + 8,
       text,
@@ -311,7 +333,7 @@
   }
 
   function isUiBlocked() {
-    return Boolean(runtime.activeModal || runtime.activeNpcId || runtime.fishing || runtime.passingOut);
+    return Boolean(runtime.activeModal || runtime.activeNpcId || runtime.fishing || runtime.passingOut || runtime.photo);
   }
 
   function isGameplayActive() {
@@ -414,6 +436,17 @@
     elSeasonDay.textContent = `${season}, Dia ${state.dayOfSeason}`;
     elWeekday.textContent = `${weekday} • ${timeStr}`;
     elGold.textContent = `${state.gold}g`;
+    if (elNews) {
+      const ev = STATE.getActiveMarketEvent(state);
+      const hot = ev && ev.multiplier > 1;
+      elNews.textContent = hot ? `📰 ${ev.bonusText}` : '📰 Jornal: mercado estável';
+      elNews.classList.toggle('hot', !!hot);
+    }
+    if (elMail) {
+      const unread = STATE.getUnreadMailCount(state);
+      elMail.classList.toggle('hidden', unread === 0);
+      if (unread) elMail.textContent = unread > 1 ? `📬 ${unread} cartas novas!` : '📬 Carta nova!';
+    }
 
     if (state.weather === 'rainy') {
       elWeatherIcon.textContent = '🌧️';
@@ -542,7 +575,7 @@
       if (activeSlot.id === 'watering_can') {
         extra = ` (${activeSlot.water ?? 20}/${activeSlot.maxWater ?? 20} água)`;
       } else if (def.sellPrice && def.category !== 'tool') {
-        const val = Math.round(def.sellPrice * (activeSlot.quality > 0 ? 1.5 : 1));
+        const val = STATE.getEffectiveSellPrice(state, activeSlot.id, activeSlot.quality || 0);
         extra = ` • Vende por ${val}g`;
       }
       elItemBanner.textContent = `${def.name}${activeSlot.quality > 0 ? ' ★' : ''}${extra}`;
@@ -559,6 +592,411 @@
     }
     state.selectedSlot = idx;
     renderHotbar();
+  }
+
+  // -------------------- PLANTAS: AVISO DE COLHEITA E STATUS NA MIRA --------------------
+
+  function formatGameDuration(min) {
+    if (min <= 0) return 'agora';
+    const h = Math.floor(min / 60), m = Math.round((min % 60) / 10) * 10;
+    if (!h) return `${Math.max(10, m)} min`;
+    return m ? `${h}h${String(m).padStart(2, '0')}` : `${h}h`;
+  }
+  function cropStatusText(plot) {
+    const def = CROPS[plot.crop.id];
+    if (!def) return '';
+    if (plot.crop.ready) return `${def.name} • ✅ pronta! [E] colher`;
+    const need = Math.max(1, plot.crop.isRegrow ? def.regrowDays : def.days);
+    const pct = Math.floor((STATE.getCropStageDaysAt(plot, STATE.worldMinute(state)) / need) * 100);
+    if (!STATE.isPlotWet(state, plot)) return `${def.name} ${pct}% • 💧 seca: regue para crescer`;
+    return `${def.name} ${pct}% • pronta em ~${formatGameDuration(STATE.getCropMinutesLeft(state, plot))}`;
+  }
+  // Brilho nos canteiros que ficaram prontos + um aviso (no máximo 1 a cada 20 s)
+  function announceReadyCrops(keys) {
+    const names = {};
+    for (const k of keys) {
+      const plot = state.tilled[k];
+      if (!plot || !plot.crop) continue;
+      const [x, y] = k.split(',').map(Number);
+      if (Math.hypot(x - state.player.x, y - state.player.y) < 28) spawnParticles(x, y, '#ffe27a', 5);
+      const n = CROPS[plot.crop.id] ? CROPS[plot.crop.id].name : plot.crop.id;
+      names[n] = (names[n] || 0) + 1;
+    }
+    const now = performance.now();
+    if (now - (runtime.lastReadyToast || 0) < 20000) return;
+    runtime.lastReadyToast = now;
+    const list = Object.entries(names).map(([n, q]) => (q > 1 ? `${q}x ${n}` : n)).join(', ');
+    if (list) showToast(`🌾 Pronto para colher: ${list}!`);
+  }
+
+  // -------------------- MODO FOTO / CARTÃO-POSTAL 3D --------------------
+  // P abre: o tempo para, o HUD some, a câmera gira livre (arrastar), aproxima (roda) e passeia (WASD).
+  // Dá para escolher filtro, hora do dia (só na foto), moldura de cartão-postal e esconder o personagem.
+  const PHOTO_FILTERS = [
+    { id: 'natural', label: 'Natural', css: 'none' },
+    { id: 'golden', label: 'Dourado', css: 'saturate(1.25) sepia(0.18) brightness(1.05) contrast(1.05)' },
+    { id: 'dream', label: 'Sonho', css: 'saturate(1.45) brightness(1.08) contrast(0.94)' },
+    { id: 'sepia', label: 'Sépia', css: 'sepia(0.78) contrast(1.06) brightness(1.02)' },
+    { id: 'bw', label: 'P&B', css: 'grayscale(1) contrast(1.14)' }
+  ];
+  let elPhotoBar = null;
+
+  function enterPhotoMode() {
+    releasePointerLock();
+    clearControlInputs();
+    runtime.photo = {
+      offX: 0, offZ: 0,
+      filter: 0,
+      frame: true,
+      hidePlayer: false,
+      capture: false,
+      keys: new Set(),
+      drag: null,
+      realTime: state.timeMinutes,
+      prevMode: runtime.cam.mode,
+      prevDist: runtime.cam.dist,
+      prevPitch: runtime.cam.pitch
+    };
+    if (runtime.cam.mode === 'first') {
+      runtime.cam.mode = 'orbit';
+      runtime.cam.pitch = -0.32;
+      runtime.cam.dist = 8.5;
+    }
+    document.body.classList.add('photo-mode');
+    buildPhotoBar();
+    applyPhotoFilter();
+    AUDIO.playClick();
+  }
+
+  function exitPhotoMode() {
+    const ph = runtime.photo;
+    if (!ph) return;
+    state.timeMinutes = ph.realTime;
+    runtime.cam.mode = ph.prevMode;
+    runtime.cam.dist = ph.prevDist;
+    runtime.cam.pitch = ph.prevPitch;
+    runtime.cam.hidePlayer = false;
+    runtime.photo = null;
+    syncCameraAngles();
+    document.body.classList.remove('photo-mode');
+    if (glCanvas) glCanvas.style.filter = '';
+    if (elPhotoBar) elPhotoBar.classList.add('hidden');
+    updateCameraHud();
+    renderHud();
+  }
+
+  function applyPhotoFilter() {
+    if (!runtime.photo || !glCanvas) return;
+    glCanvas.style.filter = PHOTO_FILTERS[runtime.photo.filter].css === 'none' ? '' : PHOTO_FILTERS[runtime.photo.filter].css;
+    runtime.cam.hidePlayer = runtime.photo.hidePlayer;
+  }
+
+  function buildPhotoBar() {
+    if (!elPhotoBar) {
+      elPhotoBar = document.createElement('div');
+      elPhotoBar.id = 'photo-bar';
+      elPhotoBar.className = 'photo-bar wood-panel';
+      document.getElementById('game-shell').appendChild(elPhotoBar);
+      // Arrastar com o mouse gira a câmera; a roda aproxima
+      canvas.addEventListener('pointerdown', (e) => {
+        if (!runtime.photo) return;
+        runtime.photo.drag = { x: e.clientX, y: e.clientY };
+      });
+      window.addEventListener('pointermove', (e) => {
+        const ph = runtime.photo;
+        if (!ph || !ph.drag) return;
+        const dx = e.clientX - ph.drag.x, dy = e.clientY - ph.drag.y;
+        ph.drag = { x: e.clientX, y: e.clientY };
+        runtime.cam.yaw += dx * 0.006;
+        runtime.cam.pitch = Math.max(-1.45, Math.min(-0.04, runtime.cam.pitch - dy * 0.005));
+      });
+      window.addEventListener('pointerup', () => { if (runtime.photo) runtime.photo.drag = null; });
+      canvas.addEventListener('wheel', (e) => {
+        if (!runtime.photo) return;
+        runtime.cam.dist = Math.max(2.4, Math.min(34, runtime.cam.dist * (e.deltaY > 0 ? 1.1 : 0.9)));
+      }, { passive: true });
+    }
+    const ph = runtime.photo;
+    const hh = Math.floor(state.timeMinutes / 60), mm = state.timeMinutes % 60;
+    elPhotoBar.classList.remove('hidden');
+    elPhotoBar.innerHTML = `
+      <div class="photo-title">📷 Modo Foto <span>arraste = girar • roda = zoom • WASD = passear</span></div>
+      <div class="photo-row">
+        <span class="photo-label">Filtro</span>
+        ${PHOTO_FILTERS.map((f, i) => `<button type="button" class="game-btn secondary photo-filter${i === ph.filter ? ' active' : ''}" data-filter="${i}">${f.label}</button>`).join('')}
+      </div>
+      <div class="photo-row">
+        <span class="photo-label">Hora</span>
+        <input type="range" class="photo-time" min="360" max="1560" step="10" value="${state.timeMinutes}">
+        <span class="photo-time-text">${String(hh % 24).padStart(2, '0')}:${String(mm).padStart(2, '0')}</span>
+      </div>
+      <div class="photo-row">
+        <label class="photo-check"><input type="checkbox" class="photo-frame" ${ph.frame ? 'checked' : ''}> Moldura de cartão-postal</label>
+        <label class="photo-check"><input type="checkbox" class="photo-hide" ${ph.hidePlayer ? 'checked' : ''}> Esconder personagem</label>
+      </div>
+      <div class="photo-row photo-actions">
+        <button type="button" class="game-btn green photo-shoot">📸 Tirar foto (Espaço)</button>
+        <button type="button" class="game-btn photo-exit">Sair (P / Esc)</button>
+      </div>`;
+    elPhotoBar.querySelectorAll('.photo-filter').forEach((b) => b.addEventListener('click', () => {
+      ph.filter = Number(b.dataset.filter);
+      applyPhotoFilter();
+      buildPhotoBar();
+    }));
+    const range = elPhotoBar.querySelector('.photo-time');
+    range.addEventListener('input', () => {
+      state.timeMinutes = Number(range.value);
+      const h = Math.floor(state.timeMinutes / 60) % 24, m = state.timeMinutes % 60;
+      elPhotoBar.querySelector('.photo-time-text').textContent = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+    });
+    elPhotoBar.querySelector('.photo-frame').addEventListener('change', (e) => { ph.frame = e.target.checked; });
+    elPhotoBar.querySelector('.photo-hide').addEventListener('change', (e) => { ph.hidePlayer = e.target.checked; applyPhotoFilter(); });
+    elPhotoBar.querySelector('.photo-shoot').addEventListener('click', () => { ph.capture = true; });
+    elPhotoBar.querySelector('.photo-exit').addEventListener('click', () => exitPhotoMode());
+  }
+
+  function handlePhotoKey(e, down) {
+    const ph = runtime.photo;
+    if (!ph || !down) return;
+    if (e.code === 'Escape' || e.code === 'KeyP') { e.preventDefault(); exitPhotoMode(); return; }
+    if (e.code === 'Space' || e.code === 'Enter') { e.preventDefault(); ph.capture = true; return; }
+    if (e.code === 'KeyF') { ph.filter = (ph.filter + 1) % PHOTO_FILTERS.length; applyPhotoFilter(); buildPhotoBar(); return; }
+    if (e.code === 'KeyH') { ph.hidePlayer = !ph.hidePlayer; applyPhotoFilter(); buildPhotoBar(); return; }
+    if (e.code === 'KeyQ') { runtime.cam.yaw -= 0.12; return; }
+    if (e.code === 'KeyE') { runtime.cam.yaw += 0.12; return; }
+    if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
+      e.preventDefault();
+      ph.keys.add(e.code);
+    }
+  }
+
+  // WASD passeia com o foco da câmera (até 14 blocos do personagem), no sentido para onde ela olha
+  function updatePhotoCamera(dt) {
+    const ph = runtime.photo;
+    let f = 0, r = 0;
+    if (ph.keys.has('KeyW') || ph.keys.has('ArrowUp')) f += 1;
+    if (ph.keys.has('KeyS') || ph.keys.has('ArrowDown')) f -= 1;
+    if (ph.keys.has('KeyD') || ph.keys.has('ArrowRight')) r += 1;
+    if (ph.keys.has('KeyA') || ph.keys.has('ArrowLeft')) r -= 1;
+    if (!f && !r) return;
+    const yaw = runtime.cam.yaw, sp = 5.5 * dt;
+    const fx = Math.sin(yaw), fz = -Math.cos(yaw);
+    ph.offX += (fx * f - fz * r) * sp;
+    ph.offZ += (fz * f + fx * r) * sp;
+    const d = Math.hypot(ph.offX, ph.offZ);
+    if (d > 14) { ph.offX *= 14 / d; ph.offZ *= 14 / d; }
+  }
+
+  // Monta o cartão-postal: cena 3D (+ brilho e vinheta) com filtro, moldura, legenda e selo
+  function capturePhoto() {
+    const ph = runtime.photo;
+    if (!glCanvas) return;
+    const W = glCanvas.width, H = glCanvas.height;
+    const pad = ph && ph.frame ? Math.round(Math.min(W, H) * 0.045) : 0;
+    const capH = ph && ph.frame ? Math.round(Math.min(W, H) * 0.09) : 0;
+    const out = document.createElement('canvas');
+    out.width = W + pad * 2;
+    out.height = H + pad * 2 + capH;
+    const c2 = out.getContext('2d');
+    c2.fillStyle = '#fbf3df';
+    c2.fillRect(0, 0, out.width, out.height);
+    const filt = ph ? PHOTO_FILTERS[ph.filter].css : 'none';
+    if ('filter' in c2) c2.filter = filt;
+    c2.drawImage(glCanvas, pad, pad, W, H);
+    c2.drawImage(canvas, pad, pad, W, H); // brilho do sol e vinheta do overlay
+    if ('filter' in c2) c2.filter = 'none';
+    if (ph && ph.frame) {
+      c2.strokeStyle = '#8a6a3c';
+      c2.lineWidth = Math.max(2, pad * 0.08);
+      c2.strokeRect(pad - c2.lineWidth, pad - c2.lineWidth, W + c2.lineWidth * 2, H + c2.lineWidth * 2);
+      const season = STATE.getSeasonName(state);
+      const h = Math.floor(state.timeMinutes / 60) % 24, m = state.timeMinutes % 60;
+      const place = getLocationName(Math.round(state.player.x), Math.round(state.player.y));
+      c2.fillStyle = '#3a2614';
+      c2.textBaseline = 'middle';
+      c2.font = `italic 700 ${Math.round(capH * 0.42)}px Georgia, serif`;
+      c2.fillText(`Lembranças do Vale Dourado — ${place}`, pad, H + pad + capH * 0.5);
+      c2.textAlign = 'right';
+      c2.font = `${Math.round(capH * 0.3)}px Georgia, serif`;
+      c2.fillText(`${season}, Dia ${state.dayOfSeason} • ${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`, pad + W, H + pad + capH * 0.5);
+      // Selo no canto
+      const sw = Math.round(Math.min(W, H) * 0.12), sx = pad + W - sw - pad * 0.6, sy = pad + pad * 0.6;
+      c2.save();
+      c2.setLineDash([sw * 0.06, sw * 0.05]);
+      c2.fillStyle = 'rgba(251, 243, 223, 0.92)';
+      c2.fillRect(sx, sy, sw, sw * 1.2);
+      c2.strokeStyle = '#b5462f';
+      c2.lineWidth = Math.max(1.5, sw * 0.03);
+      c2.strokeRect(sx, sy, sw, sw * 1.2);
+      c2.setLineDash([]);
+      c2.textAlign = 'center';
+      c2.fillStyle = '#b5462f';
+      c2.font = `${Math.round(sw * 0.42)}px serif`;
+      c2.fillText('🌾', sx + sw / 2, sy + sw * 0.5);
+      c2.font = `700 ${Math.round(sw * 0.13)}px Georgia, serif`;
+      c2.fillText('VALE DOURADO', sx + sw / 2, sy + sw * 0.98);
+      c2.restore();
+    }
+    const stamp = `${state.year || 1}-${state.seasonIndex + 1}-${state.dayOfSeason}-${String(state.timeMinutes).padStart(4, '0')}`;
+    const done = (blob) => {
+      if (!blob) { showToast('Não foi possível salvar a foto.'); return; }
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `vale-dourado-cartao-postal-${stamp}.png`;
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
+      showToast('📸 Cartão-postal salvo nos seus downloads!');
+    };
+    if (out.toBlob) out.toBlob(done, 'image/png');
+    // Flash de câmera
+    const flash = document.createElement('div');
+    flash.className = 'photo-flash';
+    document.getElementById('game-shell').appendChild(flash);
+    setTimeout(() => flash.remove(), 600);
+    AUDIO.playClick();
+  }
+
+  // -------------------- JORNAL DO VALE (ECONOMIA VIVA) --------------------
+
+  // Item com bônus no mercado de hoje?
+  function marketBoost(itemId) {
+    const def = ITEMS[itemId];
+    const ev = STATE.getActiveMarketEvent(state);
+    if (!def || !ev || !(ev.multiplier > 1)) return 1;
+    const hit = (ev.items || []).includes(itemId) || (ev.categories || []).includes(def.category);
+    return hit ? ev.multiplier : 1;
+  }
+  function marketBoostTag(itemId) {
+    const m = marketBoost(itemId);
+    return m > 1 ? ` <span class="market-tag">🔥 +${Math.round((m - 1) * 100)}% hoje</span>` : '';
+  }
+  function sellPriceText(itemId, quality) {
+    return `${STATE.getEffectiveSellPrice(state, itemId, quality)}g${marketBoostTag(itemId)}`;
+  }
+
+  // Itens que o evento de hoje valoriza (lista explícita + categorias)
+  function marketEventItemIds(ev) {
+    const ids = new Set(ev.items || []);
+    for (const cat of ev.categories || []) {
+      for (const def of Object.values(ITEMS)) if (def.category === cat && def.sellPrice) ids.add(def.id);
+    }
+    return [...ids].filter((id) => ITEMS[id] && ITEMS[id].sellPrice);
+  }
+
+  function newsCard(ev, compact = false) {
+    const card = document.createElement('div');
+    card.className = 'news-card';
+    const date = `${STATE.getSeasonName(state)}, Dia ${state.dayOfSeason} • Ano ${state.year || 1}`;
+    card.innerHTML = `<div class="news-masthead">📰 Jornal do Vale <span>${date}</span></div>` +
+      `<div class="news-title">${ev.title}</div><div class="news-headline">${ev.headline}</div>` +
+      (ev.multiplier > 1 ? `<div class="news-bonus">🔥 ${ev.bonusText} — só hoje (venda na loja ou na caixa de entregas)</div>` : '');
+    if (!compact && ev.multiplier > 1) {
+      const ids = marketEventItemIds(ev);
+      const owned = (id) => STATE.getItemCount(state, id) + (state.storage || []).reduce((a, st) => a + (st && st.id === id ? st.qty : 0), 0);
+      ids.sort((a, b) => owned(b) - owned(a));
+      const grid = document.createElement('div');
+      grid.className = 'news-items';
+      for (const id of ids.slice(0, 18)) {
+        const def = ITEMS[id];
+        const cell = document.createElement('div');
+        cell.className = `news-item${owned(id) ? ' owned' : ''}`;
+        const icon = document.createElement('div');
+        icon.className = 'shop-icon-box';
+        SPRITES.renderItemToElement(id, icon, 26);
+        cell.appendChild(icon);
+        const txt = document.createElement('div');
+        txt.innerHTML = `<b>${def.name}</b><br><s>${def.sellPrice}g</s> → <b>${STATE.getEffectiveSellPrice(state, id, 0)}g</b>${owned(id) ? ` <span class="news-owned">(você tem ${owned(id)})</span>` : ''}`;
+        cell.appendChild(txt);
+        grid.appendChild(cell);
+      }
+      card.appendChild(grid);
+    }
+    return card;
+  }
+
+  function openNewsModal() {
+    openModal('news', '📰 Jornal do Vale');
+    elModalContent.appendChild(newsCard(STATE.getActiveMarketEvent(state)));
+    const tip = document.createElement('p');
+    tip.className = 'news-tip';
+    tip.textContent = 'Uma notícia nova chega toda manhã. Guarde no baú o que pode valer mais amanhã e venda hoje o que está em alta!';
+    elModalContent.appendChild(tip);
+  }
+
+  // -------------------- CAIXA DE CORREIO --------------------
+
+  function openMailboxModal() {
+    openModal('mailbox', '📬 Caixa de Correio');
+    STATE.ensureMailboxAndCave(state);
+    elModalContent.appendChild(newsCard(STATE.getActiveMarketEvent(state), true));
+    if (!state.mailbox.length) {
+      const p = document.createElement('p');
+      p.textContent = 'Nenhuma carta por enquanto. Converse com os moradores e dê presentes: quem gosta de você escreve!';
+      elModalContent.appendChild(p);
+    }
+    for (const mail of state.mailbox) {
+      const card = document.createElement('div');
+      card.className = `mail-card${mail.read ? '' : ' unread'}`;
+      const head = document.createElement('div');
+      head.className = 'mail-head';
+      head.innerHTML = `<span class="mail-seal">${mail.read ? '📄' : '✉️'}</span><div><div class="mail-title">${mail.title}</div><div class="mail-from">De: ${mail.sender} • Dia ${mail.day}</div></div>`;
+      card.appendChild(head);
+      const body = document.createElement('div');
+      body.className = 'mail-body';
+      body.textContent = mail.body;
+      card.appendChild(body);
+      const recipe = mail.recipeId ? COOKING_RECIPES.find((r) => r.id === mail.recipeId) : null;
+      if (recipe && ITEMS[recipe.outputId]) {
+        const rec = document.createElement('div');
+        rec.className = 'mail-recipe';
+        rec.innerHTML = `📜 <b>Receita secreta:</b> ${ITEMS[recipe.outputId].name} — ${materialsText(recipe.ingredients)}${mail.read ? ' <i>(já no seu fogão)</i>' : ''}`;
+        card.appendChild(rec);
+      }
+      const foot = document.createElement('div');
+      foot.className = 'mail-foot';
+      if (mail.attachment && ITEMS[mail.attachment.id]) {
+        const gift = document.createElement('div');
+        gift.className = 'mail-gift';
+        const icon = document.createElement('div');
+        icon.className = 'shop-icon-box';
+        SPRITES.renderItemToElement(mail.attachment.id, icon, 26);
+        gift.appendChild(icon);
+        const label = document.createElement('span');
+        label.textContent = `${mail.attachment.qty}x ${ITEMS[mail.attachment.id].name}`;
+        gift.appendChild(label);
+        foot.appendChild(gift);
+      }
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      if (mail.attachment && !mail.claimed) {
+        btn.className = 'game-btn green';
+        btn.textContent = '🎁 Pegar presente';
+      } else if (!mail.read) {
+        btn.className = 'game-btn';
+        btn.textContent = 'Marcar como lida';
+      } else {
+        btn.className = 'game-btn secondary';
+        btn.textContent = mail.attachment ? '✔ Presente recebido' : '✔ Lida';
+        btn.disabled = true;
+      }
+      btn.addEventListener('click', () => {
+        const res = STATE.claimMailAttachment(state, mail.id);
+        if (!res.ok) { showToast(res.message); return; }
+        AUDIO.playClick();
+        if (res.itemId) showToast(`🎁 Você recebeu ${res.qty}x ${ITEMS[res.itemId].name}!`);
+        if (res.learnedRecipe) {
+          const r = COOKING_RECIPES.find((x) => x.id === res.learnedRecipe);
+          if (r) showToast(`📜 Receita secreta aprendida: ${ITEMS[r.outputId].name}! Use o fogão de casa.`);
+        }
+        renderHotbar();
+        renderHud();
+        openMailboxModal();
+      });
+      foot.appendChild(btn);
+      card.appendChild(foot);
+      elModalContent.appendChild(card);
+    }
   }
 
   // -------------------- MODAIS & MENU DE PAUSA --------------------
@@ -712,6 +1150,32 @@
       resRow.appendChild(b);
     }
     fpsCard.appendChild(resRow);
+
+    // Distância de renderização: o que fica além dela some na névoa e nem vai para a GPU
+    const distHeader = document.createElement('div');
+    distHeader.className = 'sensitivity-header';
+    distHeader.textContent = '🌲 Distância de renderização (menor = mais FPS)';
+    fpsCard.appendChild(distHeader);
+    const distRow = document.createElement('div');
+    distRow.className = 'fps-option-row';
+    const distButtons = [];
+    for (const opt of RENDER_DISTANCES) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = `game-btn secondary${settings.renderDistance === opt.value ? ' active' : ''}`;
+      b.textContent = opt.label;
+      b.title = `${opt.value} blocos`;
+      b.addEventListener('click', () => {
+        AUDIO.playClick();
+        settings.renderDistance = opt.value;
+        runtime.renderDistance = opt.value;
+        for (const other of distButtons) other.classList.toggle('active', other === b);
+        saveSettings();
+      });
+      distButtons.push(b);
+      distRow.appendChild(b);
+    }
+    fpsCard.appendChild(distRow);
     const fpsNote = document.createElement('div');
     fpsNote.style.fontSize = '11px';
     fpsNote.style.opacity = '0.8';
@@ -1071,7 +1535,7 @@
         if (!def || !def.sellPrice || def.category === 'tool') continue;
         hasSellable = true;
 
-        const unitPrice = Math.round(def.sellPrice * (slot.quality > 0 ? 1.5 : 1));
+        const unitPrice = STATE.getEffectiveSellPrice(state, slot.id, slot.quality || 0);
         const row = document.createElement('div');
         row.className = 'shop-row';
 
@@ -1082,7 +1546,7 @@
         SPRITES.renderItemToElement(slot.id, iconBox, 30);
         info.appendChild(iconBox);
         const textWrap = document.createElement('div');
-        textWrap.innerHTML = `<div class="shop-name">${def.name}${slot.quality > 0 ? ' ★' : ''} (x${slot.qty})</div><div class="shop-desc">${unitPrice}g cada</div>`;
+        textWrap.innerHTML = `<div class="shop-name">${def.name}${slot.quality > 0 ? ' ★' : ''} (x${slot.qty})</div><div class="shop-desc">${unitPrice}g cada${marketBoostTag(slot.id)}</div>`;
         info.appendChild(textWrap);
         row.appendChild(info);
 
@@ -1250,7 +1714,7 @@
       if (!slot) continue;
       const def = ITEMS[slot.id];
       if (!def || !def.sellPrice || def.category === 'tool') continue;
-      const unitPrice = Math.round(def.sellPrice * (slot.quality > 0 ? 1.5 : 1));
+      const unitPrice = STATE.getEffectiveSellPrice(state, slot.id, slot.quality || 0);
 
       const row = document.createElement('div');
       row.className = 'shop-row';
@@ -1261,7 +1725,7 @@
       SPRITES.renderItemToElement(slot.id, iconBox, 28);
       info.appendChild(iconBox);
       const textWrap = document.createElement('div');
-      textWrap.innerHTML = `<div class="shop-name">${def.name}${slot.quality > 0 ? ' ★' : ''} (x${slot.qty})</div><div class="shop-desc">${unitPrice * slot.qty}g ao amanhecer</div>`;
+      textWrap.innerHTML = `<div class="shop-name">${def.name}${slot.quality > 0 ? ' ★' : ''} (x${slot.qty})</div><div class="shop-desc">${unitPrice * slot.qty}g ao amanhecer${marketBoostTag(slot.id)}</div>`;
       info.appendChild(textWrap);
       row.appendChild(info);
 
@@ -1532,7 +1996,8 @@
           <kbd>Clique Esquerdo</kbd>: Usar ferramenta / quebrar árvore ou pedra (segure p/ repetir)<br>
           <kbd>Clique Direito</kbd> ou <kbd>E</kbd>: Interagir, colher, plantar semente, comer ou conversar<br>
           <kbd>Scroll</kbd> ou <kbd>1</kbd>–<kbd>9</kbd>, <kbd>0</kbd>: Trocar item na mão • <kbd>F5</kbd>: Alternar visão<br>
-          <kbd>I</kbd>: Mochila • <kbd>C</kbd>: Fabricar • <kbd>Tab</kbd>: Diário • <kbd>G</kbd>: Estúdio 3D
+          <kbd>I</kbd>: Mochila • <kbd>C</kbd>: Fabricar • <kbd>Tab</kbd>: Diário • <kbd>G</kbd>: Estúdio 3D<br>
+          <kbd>J</kbd>: Jornal do Vale • <kbd>P</kbd>: Modo Foto (cartão-postal)
         </div>
         <div class="help-card">
           <h3>🛒 Carroça de Mão</h3>
@@ -1554,7 +2019,10 @@
           • Atravesse a ponte a leste para visitar o <b>Armazém do Pedro</b>.<br>
           • Pesque mirando na água com a <b>Vara de Pesca (6)</b>.<br>
           • Cada estação dura <b>10 dias</b> — fique atento às sementes da estação!<br>
-          • <b>Aspersores</b> regam automaticamente os 4 lados toda manhã.
+          • <b>Aspersores</b> regam automaticamente a área 3x3 em volta (8 blocos) toda manhã.<br>
+          • 📰 O <b>Jornal do Vale</b> chega toda manhã: alguns produtos valem bem mais naquele dia.<br>
+          • 📬 A <b>caixa de correio</b> ao lado da porta recebe cartas dos moradores (presentes e receitas secretas).<br>
+          • ✨ Dizem que existe uma <b>caverna de cristais</b> atrás da Cachoeira do Vale, ao norte...
         </div>
         <div class="help-card">
           <h3>Rancho</h3>
@@ -1977,7 +2445,9 @@
     openModal('cooking', '🍳 Fogão da Casa');
     const list = document.createElement('div');
     list.className = 'shop-list';
+    let lockedSecrets = 0;
     for (const recipe of COOKING_RECIPES) {
+      if (!STATE.isRecipeKnown(state, recipe)) { lockedSecrets++; continue; }
       const outDef = ITEMS[recipe.outputId];
       const canCook = recipe.ingredients.every((ing) => STATE.getIngredientCount(state, ing.id) >= ing.qty);
       const row = document.createElement('div');
@@ -1989,7 +2459,7 @@
       SPRITES.renderItemToElement(recipe.outputId, iconBox, 30);
       info.appendChild(iconBox);
       const textWrap = document.createElement('div');
-      textWrap.innerHTML = `<div class="shop-name">${outDef.name}</div><div class="shop-desc">${outDef.description}<br><b>Ingredientes:</b> ${materialsText(recipe.ingredients)} • Vende por ${outDef.sellPrice}g</div>`;
+      textWrap.innerHTML = `<div class="shop-name">${outDef.name}${recipe.secret ? ' <span class="secret-tag">✉️ Receita secreta</span>' : ''}</div><div class="shop-desc">${outDef.description}<br><b>Ingredientes:</b> ${materialsText(recipe.ingredients)} • Vende por ${sellPriceText(recipe.outputId, 0)}</div>`;
       info.appendChild(textWrap);
       row.appendChild(info);
       const btn = document.createElement('button');
@@ -2011,6 +2481,12 @@
       list.appendChild(row);
     }
     elModalContent.appendChild(list);
+    if (lockedSecrets > 0) {
+      const tease = document.createElement('div');
+      tease.className = 'help-card';
+      tease.innerHTML = `🔒 <b>${lockedSecrets} receita${lockedSecrets > 1 ? 's' : ''} secreta${lockedSecrets > 1 ? 's' : ''}</b> ainda escondida${lockedSecrets > 1 ? 's' : ''}. Os moradores ensinam por carta (📬 caixa de correio) quando a amizade cresce!`;
+      elModalContent.appendChild(tease);
+    }
   }
 
   function openBookshelfModal() {
@@ -2100,7 +2576,12 @@
 
   function openDaySummaryModal(summary) {
     openModal('summary', `Amanheceu! ${summary.season}, Dia ${summary.dayOfSeason}`);
+    // Jornal do Vale da manhã: o que está valendo mais hoje
+    elModalContent.appendChild(newsCard(summary.marketEvent || STATE.getActiveMarketEvent(state), true));
     const notices = [];
+    if (summary.unreadMailCount > 0) {
+      notices.push(`📬 Chegou carta na caixa de correio ao lado da porta de casa! (${summary.unreadMailCount} nova${summary.unreadMailCount > 1 ? 's' : ''})`);
+    }
     if (summary.passedOut) {
       notices.push('Você ficou acordado até tarde demais e desmaiou! Acordou com energia reduzida.');
     }
@@ -2440,6 +2921,13 @@
       return true;
     }
 
+    // 3b. Caixa de Correio (cartas dos moradores + Jornal do Vale)
+    if (tile === TILES.MAILBOX && isWithinReach(tx, ty, 4.2)) {
+      faceTowards(tx, ty);
+      openMailboxModal();
+      return true;
+    }
+
     // 4. Caixa de Entregas
     if (tile === TILES.SHIPPING_BIN && isWithinReach(tx, ty, 4.2)) {
       const slot = state.inventory[state.selectedSlot];
@@ -2583,9 +3071,13 @@
       if (res.action === 'chop_down') {
         spawnFloatingText(tx, ty, `+${res.qty} Madeira`, '#f0c584');
       }
+    } else if (res.action === 'mine_crystal') {
+      AUDIO.playMine();
+      spawnParticles(tx, ty, '#c48bff', 12);
+      spawnFloatingText(tx, ty, res.drops.map((d) => `+${d.qty} ${ITEMS[d.id].name}`).join(' • '), '#e3c8ff');
     } else if (res.action === 'mine_hit' || res.action === 'mine_break') {
       AUDIO.playMine();
-      spawnParticles(tx, ty, '#aeb7c2', 6);
+      spawnParticles(tx, ty, res.crystal ? '#c48bff' : '#aeb7c2', 6);
       if (res.action === 'mine_break') {
         const extra = res.bonus.length > 0 ? ` + ${ITEMS[res.bonus[0]].name}` : '';
         spawnFloatingText(tx, ty, `+${res.stoneQty} Pedra${extra}`, '#d7e1eb');
@@ -3053,25 +3545,108 @@
     }
   }
 
+  // Rotina dos moradores: cada um anda (de verdade, desviando de tudo) até o ponto do horário atual
+  // (DATA.NPC_SCHEDULES). Chegando lá, fica de frente para o que está fazendo e dá uns passinhos em volta.
+  const NPC_WALK_SPEED = 1.75; // blocos por segundo
+  // A carroça não mora na grade: o caminho dos moradores desvia dela à parte
+  const NPC_PATH_OPTS = { npc: true, avoid: (x, y) => isInCart(x, y, 0.3) };
+  function npcFaceDir(pos, dir) {
+    pos.dir = dir || 'down';
+    pos.rotY = { down: 0, right: -Math.PI / 2, up: Math.PI, left: Math.PI / 2 }[pos.dir] || 0;
+  }
   function updateNpcs(dt) {
+    if (!runtime.npcNav) runtime.npcNav = {};
     for (const [id, npc] of Object.entries(NPCS)) {
-      runtime.npcTimers[id] -= dt;
-      if (runtime.npcTimers[id] <= 0) {
-        runtime.npcTimers[id] = 2.5 + Math.random() * 3.5;
-        const pos = state.npcStates[id];
-        if (!pos) continue;
-        const dirs = [
-          ['up', 0, -1], ['down', 0, 1], ['left', -1, 0], ['right', 1, 0], ['down', 0, 0]
-        ];
-        const [dir, dx, dy] = dirs[Math.floor(Math.random() * dirs.length)];
-        pos.dir = dir;
-        const nx = pos.x + dx;
-        const ny = pos.y + dy;
-        const distHome = Math.hypot(nx - npc.homeX, ny - npc.homeY);
-        if (distHome <= 2.2 && !STATE.isTileBlockedForMovement(state, nx, ny, { npc: true }) && !STATE.isTileOccupiedByEntity(state, nx, ny) && !isInCart(nx, ny, 0.3)) {
-          pos.x = nx;
-          pos.y = ny;
+      const pos = state.npcStates[id];
+      if (!pos) continue;
+      const nav = runtime.npcNav[id] || (runtime.npcNav[id] = { goal: null, path: null, wait: 0, idle: 2 + Math.random() * 3, home: null });
+      const slot = STATE.getNpcScheduleTarget(state, id);
+      pos.activity = slot.label || npc.role || '';
+      const gk = `${slot.x},${slot.y}`;
+      if (nav.goal !== gk) {
+        nav.goal = gk;
+        nav.path = null;
+        nav.home = { x: slot.x, y: slot.y, dir: slot.dir };
+        nav.wait = 0;
+      }
+      // Caminho até o ponto da rotina (refeito se travar)
+      if (!nav.path) {
+        const atGoal = Math.abs(pos.x - slot.x) < 0.06 && Math.abs(pos.y - slot.y) < 0.06;
+        if (!atGoal && !nav.arrived) {
+          nav.path = STATE.findWalkPath(state, pos.x, pos.y, slot.x, slot.y, NPC_PATH_OPTS);
+          if (!nav.path) {
+            // Sem caminho (algo do jogador fechou a passagem): longe da vista ele "chega" sozinho
+            const far = Math.hypot(pos.x - state.player.x, pos.y - state.player.y) > 16;
+            if (far) { pos.x = slot.x; pos.y = slot.y; }
+            nav.arrived = true;
+            npcFaceDir(pos, slot.dir);
+          }
         }
+      }
+      if (nav.path && nav.path.length) {
+        nav.arrived = false;
+        const next = nav.path[0];
+        // Não atropela o jogador nem entra na carroça (ela pode ter sido empurrada para o caminho):
+        // espera um pouco e procura outro caminho
+        const pRound = [Math.round(state.player.x), Math.round(state.player.y)];
+        if ((pRound[0] === next.x && pRound[1] === next.y) || isInCart(next.x, next.y, 0.3)) {
+          nav.wait += dt;
+          pos.moving = false;
+          if (nav.wait > 1.6) { nav.wait = 0; nav.path = null; }
+          continue;
+        }
+        nav.wait = 0;
+        const dx = next.x - pos.x, dy = next.y - pos.y;
+        const d = Math.hypot(dx, dy);
+        const step = NPC_WALK_SPEED * dt;
+        if (d <= step) {
+          pos.x = next.x; pos.y = next.y;
+          nav.path.shift();
+        } else {
+          pos.x += (dx / d) * step;
+          pos.y += (dy / d) * step;
+        }
+        if (d > 0.001) {
+          const target = Math.atan2(-dx, dy);
+          let diff = target - (pos.rotY || 0);
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+          pos.rotY = (pos.rotY || 0) + diff * Math.min(1, dt * 10);
+          pos.dir = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up');
+        }
+        pos.moving = true;
+        pos.walkPhase = (pos.walkPhase || 0) + dt * 13;
+        if (!nav.path.length) {
+          nav.path = null;
+          if (Math.abs(pos.x - slot.x) < 0.06 && Math.abs(pos.y - slot.y) < 0.06) {
+            nav.arrived = true;
+            npcFaceDir(pos, slot.dir);
+          }
+        }
+        continue;
+      }
+      pos.moving = false;
+      // Parado no ponto: de vez em quando dá um passo para o lado e volta
+      nav.idle -= dt;
+      if (nav.idle <= 0 && nav.arrived) {
+        nav.idle = 4 + Math.random() * 6;
+        const h = nav.home || slot;
+        const offHome = Math.abs(pos.x - h.x) > 0.06 || Math.abs(pos.y - h.y) > 0.06;
+        if (offHome) {
+          nav.path = STATE.findWalkPath(state, pos.x, pos.y, h.x, h.y, NPC_PATH_OPTS);
+          nav.arrived = false;
+        } else if (Math.random() < 0.55) {
+          const opts = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([ox, oy]) => ({ x: h.x + ox, y: h.y + oy }))
+            .filter((t) => !STATE.isTileBlockedForMovement(state, t.x, t.y, { npc: true }) && !STATE.isTileOccupiedByEntity(state, t.x, t.y) && !isInCart(t.x, t.y, 0.3));
+          if (opts.length) {
+            nav.path = [opts[Math.floor(Math.random() * opts.length)]];
+            nav.arrived = false;
+          }
+        }
+      }
+      if (nav.arrived && nav.path === null && !pos.moving) {
+        const h = nav.home || slot;
+        if (Math.abs(pos.x - h.x) < 0.06 && Math.abs(pos.y - h.y) < 0.06 && pos.dir !== h.dir) npcFaceDir(pos, h.dir);
       }
     }
   }
@@ -3159,6 +3734,25 @@
       const def = (ANIMALS && ANIMALS[ani.species]) || { speed: 0.6, canSwim: false };
       if (!ani.inside) nudgeAnimalOutOfCart(ani, dt);
       if (ani.owned && updateOwnedAnimalShelter(ani, def, dt, outsideTime, geoById)) continue;
+
+      // Sons espontâneos dos animais soltos (com volume proporcional à distância até o jogador)
+      if (ani.voiceTimer === undefined) {
+        ani.voiceTimer = 3.5 + Math.random() * 14.0;
+      } else {
+        ani.voiceTimer -= dt;
+        if (ani.voiceTimer <= 0) {
+          ani.voiceTimer = 7.0 + Math.random() * 16.0;
+          const distToPlayer = Math.hypot(ani.x - state.player.x, ani.y - state.player.y);
+          const maxHearDist = 18.0;
+          const nowMs = performance.now();
+          if (distToPlayer < maxHearDist && nowMs - (runtime.lastAmbientAnimalSoundAt || 0) > 1800) {
+            runtime.lastAmbientAnimalSoundAt = nowMs;
+            const prox = Math.max(0.18, 1 - (distToPlayer / maxHearDist) * 0.82);
+            AUDIO.playAnimalSound(ani.species, prox * 0.85);
+          }
+        }
+      }
+
       ani.pauseTimer = (ani.pauseTimer || 0) - dt;
       if (ani.pauseTimer <= 0) {
         if (ani.moving) {
@@ -3206,7 +3800,87 @@
     }
   }
 
+  // -------------------- VAGALUMES 3D (modelo gerado na Tripo AI) --------------------
+  // Só visual (não vai no save): ~10 vagalumes voam em volta de você nas noites sem chuva (menos no inverno),
+  // escolhendo para onde ir, fugindo quando você chega perto, batendo as asas e piscando a lanterna.
+  const FIREFLY_COUNT = 10;
+  function fireflyNightActive() {
+    if (!renderer3d || runtime.cam.mode === '2d' || !renderer3d.hasFireflyModel || !renderer3d.hasFireflyModel()) return false;
+    if (state.weather === 'rainy' || STATE.getSeasonName(state) === 'Inverno') return false;
+    if (state.timeMinutes < 1130) return false; // a partir das 18:50
+    if (WORLD.isInsideHouse(state.player.x, state.player.y)) return false;
+    if (WORLD.isInsideCave && WORLD.isInsideCave(state.player.x, state.player.y)) return false;
+    return true;
+  }
+  function placeFirefly(f, nearPlayer) {
+    const a = Math.random() * Math.PI * 2, r = nearPlayer ? 2.5 + Math.random() * 7.5 : 3 + Math.random() * 8;
+    f.x = state.player.x + 0.5 + Math.cos(a) * r;
+    f.z = state.player.y + 0.5 + Math.sin(a) * r;
+    f.y = groundY(f.x, f.z) + 0.5 + Math.random() * 1.3;
+    f.vx = 0; f.vy = 0; f.vz = 0;
+    f.goal = null;
+    f.goalTimer = 0;
+    return f;
+  }
+  function updateFireflies(dt) {
+    const list = runtime.fireflies || (runtime.fireflies = []);
+    const active = fireflyNightActive();
+    if (active) {
+      while (list.length < FIREFLY_COUNT) {
+        list.push(placeFirefly({ size: 0.24 + Math.random() * 0.08, fade: 0, t: 0, phase: Math.random() * 6.28, wing: Math.random() * 6.28, rotY: Math.random() * 6.28, tilt: 0, glow: 1, speed: 0.55 + Math.random() * 0.45 }, true));
+      }
+    }
+    const px = state.player.x + 0.5, pz = state.player.y + 0.5;
+    for (let i = list.length - 1; i >= 0; i--) {
+      const f = list[i];
+      f.t += dt;
+      f.fade += ((active ? 1 : 0) - f.fade) * Math.min(1, dt * 1.2);
+      if (!active && f.fade < 0.02) { list.splice(i, 1); continue; }
+      if (Math.hypot(f.x - px, f.z - pz) > 16) { placeFirefly(f, true); f.fade = 0; continue; }
+      // Novo destino de tempos em tempos (perto de onde está e sem se afastar demais de você)
+      f.goalTimer -= dt;
+      const toGoal = f.goal ? Math.hypot(f.goal[0] - f.x, f.goal[2] - f.z) : 0;
+      if (!f.goal || f.goalTimer <= 0 || toGoal < 0.3) {
+        let gx = f.x + (Math.random() - 0.5) * 5, gz = f.z + (Math.random() - 0.5) * 5;
+        const dp = Math.hypot(gx - px, gz - pz);
+        if (dp > 10) { gx = px + (gx - px) * (8 / dp); gz = pz + (gz - pz) * (8 / dp); }
+        f.goal = [gx, groundY(gx, gz) + 0.45 + Math.random() * 1.5, gz];
+        f.goalTimer = 2.5 + Math.random() * 4;
+      }
+      // Foge quando você chega perto
+      const dx = f.x - px, dz = f.z - pz, dpl = Math.hypot(dx, dz);
+      if (dpl < 1.7) {
+        const k = 2.8 / Math.max(0.2, dpl);
+        f.goal = [f.x + dx * k, groundY(f.x, f.z) + 1.2 + Math.random() * 0.8, f.z + dz * k];
+        f.goalTimer = 2;
+      }
+      const gx = f.goal[0] - f.x, gy = f.goal[1] - f.y, gz = f.goal[2] - f.z;
+      const gl = Math.hypot(gx, gy, gz) || 1;
+      const sp = f.speed * (dpl < 1.7 ? 2.2 : 1);
+      const k = Math.min(1, dt * 1.6);
+      f.vx += ((gx / gl) * sp - f.vx) * k;
+      f.vy += ((gy / gl) * sp * 0.6 - f.vy) * k;
+      f.vz += ((gz / gl) * sp - f.vz) * k;
+      f.x += f.vx * dt;
+      f.z += f.vz * dt;
+      f.y += f.vy * dt + Math.sin(f.t * 3.1 + f.phase) * 0.12 * dt; // leve sobe-e-desce
+      f.y = Math.max(f.y, groundY(f.x, f.z) + 0.3);
+      // Vira para onde voa e inclina para a frente quando acelera
+      const hs = Math.hypot(f.vx, f.vz);
+      if (hs > 0.05) {
+        let diff = Math.atan2(-f.vx, f.vz) - f.rotY;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        f.rotY += diff * Math.min(1, dt * 5);
+      }
+      f.tilt += (Math.min(0.5, hs * 0.4) - f.tilt) * Math.min(1, dt * 4);
+      f.wing += dt * 42;
+      f.glow = 0.5 + 0.5 * Math.sin(f.t * 2.3 + f.phase); // lanterna piscando devagar
+    }
+  }
+
   function updateAmbientEffects(dt) {
+    updateFireflies(dt);
     // Fumaça da chaminé da casa (2D e 3D)
     if (Math.random() < dt * 2.2) {
       runtime.particles.push({
@@ -3263,12 +3937,13 @@
       const season = STATE.getSeasonName(state);
       const isNight = state.timeMinutes >= 1120;
       const rx = state.player.x + (Math.random() - 0.5) * 19;
+      const ambY = groundY(rx + 0.5, state.player.y + 0.5); // vagalumes, pólen e folhas acompanham o relevo
       const rz = state.player.y + (Math.random() - 0.5) * 19;
 
       if (isNight && season !== 'Inverno') {
         runtime.particles3D.push({
           x: rx,
-          y: 0.35 + Math.random() * 1.3,
+          y: ambY + 0.35 + Math.random() * 1.3,
           z: rz,
           vx: (Math.random() - 0.5) * 0.45,
           vy: (Math.random() - 0.5) * 0.25,
@@ -3282,7 +3957,7 @@
       } else if (season === 'Verão') {
         runtime.particles3D.push({
           x: rx,
-          y: 0.55 + Math.random() * 2.4,
+          y: ambY + 0.55 + Math.random() * 2.4,
           z: rz,
           vx: 0.18 + (Math.random() - 0.5) * 0.25,
           vy: 0.08 + (Math.random() - 0.5) * 0.18,
@@ -3301,7 +3976,7 @@
             : [0.96, 0.98, 1.0];
         runtime.particles3D.push({
           x: rx,
-          y: 3.3 + Math.random() * 2.4,
+          y: ambY + 3.3 + Math.random() * 2.4,
           z: rz,
           vx: 0.42 + (Math.random() - 0.5) * 0.38,
           vy: -0.58 - Math.random() * 0.32,
@@ -3345,14 +4020,17 @@
 
   function updateCameraSmoothing(dt) {
     const cam = runtime.cam;
-    const distJump = Math.hypot(state.player.x - cam.smoothX, state.player.y - cam.smoothZ);
-    if (distJump > 6.0 || cam.mode === 'first') {
-      cam.smoothX = state.player.x;
-      cam.smoothZ = state.player.y;
+    if (runtime.photo) updatePhotoCamera(dt);
+    const focusX = state.player.x + (runtime.photo ? runtime.photo.offX : 0);
+    const focusZ = state.player.y + (runtime.photo ? runtime.photo.offZ : 0);
+    const distJump = Math.hypot(focusX - cam.smoothX, focusZ - cam.smoothZ);
+    if ((distJump > 6.0 && !runtime.photo) || cam.mode === 'first') {
+      cam.smoothX = focusX;
+      cam.smoothZ = focusZ;
     } else {
-      const kp = 1 - Math.exp(-dt * 10.5);
-      cam.smoothX += (state.player.x - cam.smoothX) * kp;
-      cam.smoothZ += (state.player.y - cam.smoothZ) * kp;
+      const kp = 1 - Math.exp(-dt * (runtime.photo ? 6 : 10.5));
+      cam.smoothX += (focusX - cam.smoothX) * kp;
+      cam.smoothZ += (focusZ - cam.smoothZ) * kp;
     }
 
     // Em 1ª pessoa com Pointer Lock, resposta 1:1 instantânea igual ao Minecraft (sem atraso nem saltos!)
@@ -3361,8 +4039,11 @@
       cam.smoothPitch = cam.pitch;
     } else {
       const kr = 1 - Math.exp(-dt * 14.0);
+      // Na caverna (vista em corte) a câmera olha mais de cima para as paredes não taparem o personagem
+      const inCave = !runtime.photo && WORLD.isInsideCave && WORLD.isInsideCave(state.player.x, state.player.y);
+      const wantPitch = inCave ? Math.min(cam.pitch, -1.0) : cam.pitch;
       cam.smoothYaw += (cam.yaw - cam.smoothYaw) * kr;
-      cam.smoothPitch += (cam.pitch - cam.smoothPitch) * kr;
+      cam.smoothPitch += (wantPitch - cam.smoothPitch) * (inCave ? 1 - Math.exp(-dt * 5) : kr);
       cam.smoothDist += (cam.dist - cam.smoothDist) * kr;
     }
 
@@ -3433,6 +4114,13 @@
 
     movePlayer(dt);
     updateCart(dt);
+    // Primeira visita à Caverna Cristalina
+    if (state.cave && !state.cave.discovered && WORLD.isInsideCave && WORLD.isInsideCave(state.player.x, state.player.y)) {
+      state.cave.discovered = true;
+      AUDIO.playFishCatch();
+      spawnFloatingText(state.player.x, state.player.y, '✨ Caverna Cristalina!', '#d8b8ff');
+      showToast('✨ Você descobriu a Caverna Cristalina! Minere a ametista com a picareta, colha os cogumelos que brilham e pesque no lago escondido.');
+    }
     updateNpcs(dt);
     updateAnimals(dt);
 
@@ -3441,6 +4129,9 @@
     if (runtime.timeAccumulator >= 4.2) {
       runtime.timeAccumulator -= 4.2;
       state.timeMinutes += 10;
+      // Plantas molhadas crescem com o relógio (a rega vale até o próximo amanhecer)
+      const readyNow = STATE.tickCrops(state);
+      if (readyNow.length) announceReadyCrops(readyNow);
       renderHud();
 
       // Aviso às 00:00 e desmaio às 02:00 (1560 min)
@@ -3633,11 +4324,34 @@
     ctx.fillStyle = vig;
     ctx.fillRect(0, 0, viewW, viewH);
 
+    // Halo de luz em volta da lanterna de cada vagalume (entra também no cartão-postal do Modo Foto)
+    if (runtime.fireflies && runtime.fireflies.length && runtime.firefliesDrawn) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      for (const f of runtime.fireflies) {
+        if (f.fade < 0.05) continue;
+        const pt = renderer3d.projectToScreen(f.x, f.y + f.size * 0.29, f.z);
+        if (!pt || !pt.depth || pt.depth > 40) continue;
+        const night = Math.max(0.35, Math.min(1, (state.timeMinutes - 1110) / 120)); // mais forte quando escurece
+        const r = Math.max(9, Math.min(110, (f.size * 1500) / pt.depth)) * (0.8 + 0.35 * f.glow);
+        const a = (0.3 + 0.35 * f.glow) * f.fade * night;
+        const g = ctx.createRadialGradient(pt.x, pt.y, 0, pt.x, pt.y, r);
+        g.addColorStop(0, `rgba(225, 255, 140, ${a.toFixed(3)})`);
+        g.addColorStop(0.35, `rgba(190, 245, 90, ${(a * 0.45).toFixed(3)})`);
+        g.addColorStop(1, 'rgba(160, 230, 60, 0)');
+        ctx.fillStyle = g;
+        ctx.fillRect(pt.x - r, pt.y - r, r * 2, r * 2);
+      }
+      ctx.restore();
+    }
+
+    if (runtime.photo) return; // Modo Foto: só a cena (sem nomes nem dicas)
+
     // Nomes de NPCs próximos projetados do 3D para a tela
     for (const [id, pos] of Object.entries(state.npcStates)) {
       if (Math.hypot(pos.x - state.player.x, pos.y - state.player.y) < 7.5) {
-        const pt = renderer3d.projectToScreen(pos.x + 0.5, 1.32, pos.y + 0.5);
-        if (pt) drawWorldTag(pt.x, pt.y, NPCS[id].name);
+        const pt = renderer3d.projectToScreen(pos.x + 0.5, groundY(pos.x + 0.5, pos.y + 0.5) + 1.32, pos.y + 0.5);
+        if (pt) drawWorldTag(pt.x, pt.y, pos.activity ? `${NPCS[id].name} • ${pos.activity}` : NPCS[id].name);
       }
     }
     for (const [id, ani] of Object.entries(state.animalStates || {})) {
@@ -3671,6 +4385,13 @@
       const pt = renderer3d.projectToScreen(f.x + 0.5, f.h, f.y + 0.5);
       if (pt) drawWorldTag(pt.x, pt.y, f.label);
     }
+    // Canteiro na mira: quanto falta para a planta ficar pronta
+    const aim = runtime.targetTile3D;
+    const aimPlot = aim && state.tilled[`${aim.x},${aim.y}`];
+    if (aimPlot && aimPlot.crop && isWithinReach(aim.x, aim.y, 5)) {
+      const pt = renderer3d.projectToScreen(aim.x + 0.5, groundY(aim.x + 0.5, aim.y + 0.5) + 0.95, aim.y + 0.5);
+      if (pt) drawWorldTag(pt.x, pt.y, cropStatusText(aimPlot));
+    }
     if (Math.hypot(state.player.x - (VX + 10), state.player.y - (VY + 7)) < 3.2) {
       const pt = renderer3d.projectToScreen(VX + 10.5, 1.18, VY + 7.5);
       if (pt) drawWorldTag(pt.x, pt.y, '[E] Caixa de Entregas');
@@ -3696,7 +4417,7 @@
     ctx.font = 'bold 15px "Trebuchet MS", sans-serif';
     ctx.textAlign = 'center';
     for (const ft of runtime.floatingTexts) {
-      const pt = renderer3d.projectToScreen((ft.tx ?? state.player.x) + 0.5, 1.05 + (ft.rise3d || 0), (ft.ty ?? state.player.y) + 0.5);
+      const pt = renderer3d.projectToScreen((ft.tx ?? state.player.x) + 0.5, (ft.baseY || 0) + 1.05 + (ft.rise3d || 0), (ft.ty ?? state.player.y) + 0.5);
       if (!pt) continue;
       ctx.globalAlpha = Math.min(1, ft.life * 1.4);
       ctx.lineWidth = 3.5;
@@ -3759,6 +4480,10 @@
       updateBuildPreview();
       renderer3d.renderScene(state, runtime, runtime.cam);
       render3DOverlay();
+      if (runtime.photo && runtime.photo.capture) {
+        runtime.photo.capture = false;
+        capturePhoto(); // no mesmo quadro: o buffer do WebGL ainda tem a imagem
+      }
       return;
     }
 
@@ -4294,6 +5019,15 @@
   document.addEventListener('mozpointerlockerror', onPointerLockError);
 
   window.addEventListener('keydown', (e) => {
+    if (runtime.photo) {
+      handlePhotoKey(e, true);
+      return;
+    }
+    if (e.code === 'KeyP' && !e.metaKey && !e.ctrlKey && !isUiBlocked() && renderer3d && runtime.cam.mode !== '2d') {
+      e.preventDefault();
+      enterPhotoMode();
+      return;
+    }
     if (e.code === 'Escape') {
       if (runtime.fishing) {
         endFishing();
@@ -4341,6 +5075,12 @@
     if (e.code === 'KeyI') {
       if (runtime.activeModal === 'bag') closeModal(true);
       else if (!runtime.fishing && !runtime.passingOut) openBagModal();
+      return;
+    }
+
+    if (e.code === 'KeyJ') {
+      if (runtime.activeModal === 'news') closeModal(true);
+      else if (!runtime.fishing && !runtime.passingOut) openNewsModal();
       return;
     }
 
@@ -4402,6 +5142,7 @@
 
   window.addEventListener('keyup', (e) => {
     runtime.keys.delete(e.code);
+    if (runtime.photo) runtime.photo.keys.delete(e.code);
     if (runtime.fishing && e.code === 'Space') {
       runtime.fishing.holding = false;
     }
@@ -4519,6 +5260,11 @@
     AUDIO.playClick();
     if (runtime.activeModal === 'bag') closeModal(true);
     else if (!isUiBlocked()) openBagModal();
+  });
+  if (elNews) elNews.addEventListener('click', () => {
+    AUDIO.playClick();
+    if (runtime.activeModal === 'news') closeModal(true);
+    else if (!isUiBlocked()) openNewsModal();
   });
   btnCraft.addEventListener('click', () => {
     AUDIO.playClick();

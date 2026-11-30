@@ -696,6 +696,33 @@
       fillCircle(ctx, 32, 32, 3, '#fff6d6');
       return;
     }
+    if (id === 'doce_de_abobora') {
+      fillEllipse(ctx, 32, 47, 23, 7, '#f2e6cf', out, 2);
+      fillRoundRect(ctx, 16, 24, 32, 22, 8, '#f4f1ea', out, 2.2);
+      fillEllipse(ctx, 32, 26, 15, 5, col, out, 1.6);
+      for (const [cx, cy] of [[26, 26], [34, 25], [39, 27]]) fillRoundRect(ctx, cx - 3, cy - 2, 6, 4, 1.5, '#c9611c');
+      fillEllipse(ctx, 26, 33, 3, 6, 'rgba(255,255,255,0.45)');
+      return;
+    }
+    if (id === 'moqueca') {
+      fillEllipse(ctx, 32, 44, 25, 10, '#5a3a24', out, 2.2);
+      fillEllipse(ctx, 32, 38, 22, 9, col, out, 1.8);
+      ctx.beginPath();
+      ctx.moveTo(22, 37); ctx.quadraticCurveTo(30, 30, 38, 37); ctx.quadraticCurveTo(30, 42, 22, 37);
+      ctx.fillStyle = '#d9d9cf'; ctx.fill(); ctx.strokeStyle = out; ctx.lineWidth = 1.4; ctx.stroke();
+      fillCircle(ctx, 43, 36, 3, '#f2d24b');
+      fillCircle(ctx, 25, 41, 2.4, '#5aa83c');
+      return;
+    }
+    if (id === 'cha_luminoso') {
+      fillCircle(ctx, 32, 34, 20, 'rgba(80, 230, 255, 0.22)');
+      fillRoundRect(ctx, 18, 24, 26, 26, 7, '#f2f6f8', out, 2.2);
+      ctx.beginPath(); ctx.arc(46, 36, 6, -Math.PI / 2, Math.PI / 2); ctx.lineWidth = 3; ctx.strokeStyle = out; ctx.stroke();
+      fillEllipse(ctx, 31, 27, 11, 3.5, col, out, 1.4);
+      fillCircle(ctx, 27, 19, 2.2, '#bdfcff');
+      fillCircle(ctx, 35, 15, 1.8, '#bdfcff');
+      return;
+    }
     if (id === 'pao_de_queijo') {
       fillEllipse(ctx, 32, 44, 24, 9, '#c98a4b', out, 2);
       for (const [bx, by] of [[22, 36], [42, 36], [32, 30], [32, 41]]) {
@@ -982,6 +1009,37 @@
       fillEllipse(ctx, 29, 25, 4, 9, '#ffffff');
       return;
     }
+    if (itemId === 'amethyst') {
+      for (const [cx, cy, w, h, col] of [[24, 34, 12, 24, '#8a3be0'], [39, 36, 11, 22, '#7126c4'], [32, 29, 14, 30, '#a85cff']]) {
+        ctx.beginPath();
+        ctx.moveTo(cx, cy - h / 2);
+        ctx.lineTo(cx + w / 2, cy - h / 6);
+        ctx.lineTo(cx + w / 3, cy + h / 2);
+        ctx.lineTo(cx - w / 3, cy + h / 2);
+        ctx.lineTo(cx - w / 2, cy - h / 6);
+        ctx.closePath();
+        ctx.fillStyle = col;
+        ctx.fill();
+        ctx.strokeStyle = out;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+      fillEllipse(ctx, 30, 24, 3, 7, '#e9d4ff');
+      return;
+    }
+    if (itemId === 'glow_mushroom') {
+      fillEllipse(ctx, 32, 34, 22, 18, 'rgba(72, 225, 255, 0.25)');
+      fillRoundRect(ctx, 25, 31, 14, 20, 5, '#d6f5ff', out, 2);
+      ctx.beginPath();
+      ctx.arc(32, 33, 19, Math.PI, 0);
+      ctx.closePath();
+      ctx.fillStyle = '#1fb8e8'; ctx.fill();
+      ctx.strokeStyle = out; ctx.lineWidth = 2.2; ctx.stroke();
+      fillCircle(ctx, 24, 25, 3.8, '#b4ffff');
+      fillCircle(ctx, 37, 23, 4.2, '#b4ffff');
+      fillCircle(ctx, 31, 19, 2.8, '#ffffff');
+      return;
+    }
 
     if (itemId === 'wild_berry') {
       fillCircle(ctx, 26, 36, 11, '#6f32a3', out, 2);
@@ -1017,7 +1075,7 @@
         fillRoundRect(ctx, 20, 36, 26, 13, 5, '#543927', out, 2.2);
         return;
       }
-      const colors = { sardine: '#6fa4d4', trout: '#d67449', catfish: '#5c788a', golden_carp: '#f7c134' };
+      const colors = { sardine: '#6fa4d4', trout: '#d67449', catfish: '#5c788a', golden_carp: '#f7c134', ghost_fish: '#9bf7ff' };
       const c = colors[itemId] || '#5599cc';
       ctx.beginPath();
       ctx.moveTo(45, 32); ctx.lineTo(55, 21); ctx.lineTo(55, 43);
@@ -1206,6 +1264,45 @@
       fillRoundRect(ctx, 39, 14, 11, 38, 3, '#8f5528', out, 2);
       fillRoundRect(ctx, 9, 24, 46, 7, 2, '#ad6b36', out, 1.8);
       fillRoundRect(ctx, 9, 38, 46, 7, 2, '#ad6b36', out, 1.8);
+      return;
+    }
+    if (itemId === 'garden_lamp') {
+      fillCircle(ctx, 32, 22, 18, 'rgba(255, 215, 95, 0.32)');
+      fillRoundRect(ctx, 28, 28, 8, 26, 2, '#3a404a', out, 2);
+      fillRoundRect(ctx, 22, 50, 20, 6, 2, '#4e5663', out, 1.8);
+      fillRoundRect(ctx, 21, 13, 22, 16, 4, '#ffe47a', out, 2);
+      fillRoundRect(ctx, 18, 9, 28, 5, 2, '#3a404a', out, 1.8);
+      return;
+    }
+    if (itemId === 'wooden_bench') {
+      fillRoundRect(ctx, 10, 22, 44, 12, 3, '#a86834', out, 2);
+      fillRoundRect(ctx, 8, 33, 48, 8, 3, '#c47d42', out, 2);
+      fillRoundRect(ctx, 13, 40, 7, 13, 2, '#73421c', out, 1.8);
+      fillRoundRect(ctx, 44, 40, 7, 13, 2, '#73421c', out, 1.8);
+      return;
+    }
+    if (itemId === 'stone_path_item') {
+      for (const [cx, cy, rx, ry, col] of [[22, 22, 12, 9, '#a7a29a'], [42, 26, 11, 8, '#bcb6ac'], [26, 42, 11, 9, '#b3ada3'], [44, 45, 9, 7, '#9c968d']]) {
+        fillEllipse(ctx, cx, cy, rx, ry, col);
+        ctx.beginPath();
+        ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+        ctx.strokeStyle = out; ctx.lineWidth = 2; ctx.stroke();
+        fillEllipse(ctx, cx - rx * 0.3, cy - ry * 0.35, rx * 0.35, ry * 0.25, 'rgba(255,255,255,0.35)');
+      }
+      return;
+    }
+    if (itemId === 'flower_arch') {
+      fillRoundRect(ctx, 12, 18, 8, 36, 3, '#8f5528', out, 2);
+      fillRoundRect(ctx, 44, 18, 8, 36, 3, '#8f5528', out, 2);
+      ctx.beginPath();
+      ctx.arc(32, 22, 18, Math.PI, 0);
+      ctx.lineWidth = 8;
+      ctx.strokeStyle = '#3b8c32';
+      ctx.stroke();
+      for (const [fx, fy, col] of [[16, 18, '#ff78a8'], [24, 10, '#ffd43b'], [32, 8, '#ff85b3'], [40, 10, '#70d6ff'], [48, 18, '#ffd43b']]) {
+        fillCircle(ctx, fx, fy, 4.5, col, out, 1.4);
+      }
+      return;
     }
   }
 

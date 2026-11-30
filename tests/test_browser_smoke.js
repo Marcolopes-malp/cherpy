@@ -243,9 +243,16 @@ const scripts = [
   'src/models_farm.js',
   'src/models_animals.js',
   'src/models_food.js',
+  'src/models_nature.js',
+  'src/models_tripo.js',
   'src/renderer3d.js',
   'src/game.js'
 ];
+// O teste carrega exatamente o que o index.html carrega, na mesma ordem (sem esquecer um arquivo novo)
+{
+  const htmlScripts = [...html.matchAll(/<script src="([^"?]+)/g)].map((m) => m[1]);
+  assert.deepStrictEqual(htmlScripts, scripts, 'Smoke test script list must match index.html');
+}
 
 for (const rel of scripts) {
   const code = fs.readFileSync(path.join(rootDir, rel), 'utf8');
@@ -370,6 +377,44 @@ r3.renderScene(testState, testRuntime, { mode: 'orbit', yaw: -0.28, pitch: -0.46
 testRuntime.animTick = 26;
 r3.renderScene(testState, testRuntime, { mode: 'orbit', yaw: -0.28, pitch: -0.46, dist: 10.6 });
 assert.ok(drawCalls > 10, '3D orbit scene should emit draw calls');
+// Caverna Cristalina (vista em corte e 1ª pessoa) e decoração colocada pelo jogador, à noite
+{
+  const cs = sandbox.ValeDourado.STATE.createNewGameState(() => 0.3);
+  cs.player.x = 9; cs.player.y = 5; cs.timeMinutes = 21 * 60;
+  for (const [x, y, type, rot] of [[40, 40, 'garden_lamp', 0], [41, 40, 'wooden_bench', Math.PI / 2], [42, 40, 'flower_arch', 0], [43, 40, 'stone_path_item', 0]]) {
+    delete cs.tilled[`${x},${y}`];
+    cs.objects[`${x},${y}`] = { type, hp: 1, rot };
+  }
+  const before = drawCalls;
+  r3.renderScene(cs, testRuntime, { mode: 'orbit', yaw: 0, pitch: -1.0, dist: 10.6 });
+  r3.renderScene(cs, testRuntime, { mode: 'first', yaw: 0, pitch: -0.2, dist: 9.5 });
+  cs.player.x = 40; cs.player.y = 42;
+  r3.renderScene(cs, testRuntime, { mode: 'orbit', yaw: 0, pitch: -0.46, dist: 10.6, hidePlayer: true });
+  assert.ok(drawCalls > before + 30, 'Cave and decorations render');
+  // Vagalumes 3D gerados na Tripo AI: corpo, asas e lanterna
+  assert.ok(r3.hasFireflyModel(), 'Firefly model from models_tripo.js is loaded');
+  const ffRuntime = Object.assign({}, testRuntime, { fireflies: [{ x: 40.5, y: 0.9, z: 41.0, size: 0.2, fade: 1, rotY: 0.4, tilt: 0.2, wing: 1, glow: 0.8 }] });
+  const ffBefore = drawCalls;
+  r3.renderScene(cs, ffRuntime, { mode: 'orbit', yaw: 0, pitch: -0.46, dist: 6 });
+  assert.strictEqual(ffRuntime.firefliesDrawn, 1, 'Firefly is drawn');
+  assert.ok(drawCalls - ffBefore > 3);
+}
+// Prévia do alcance do aspersor: com ele na mão (ou mirando um instalado) desenha os 8 blocos da área 3x3
+{
+  const sState = sandbox.ValeDourado.STATE.createNewGameState();
+  const empty = sState.inventory.findIndex((s) => !s);
+  const VXs = sandbox.ValeDourado.DATA.VILLAGE_OFFSET_X, VYs = sandbox.ValeDourado.DATA.VILLAGE_OFFSET_Y;
+  const rt = { animTick: 30, viewW: 960, viewH: 600, targetTile3D: { x: VXs + 8, y: VYs + 11 }, particles3D: [], fishing: null };
+  const cam = { mode: 'orbit', yaw: -0.28, pitch: -0.46, dist: 10.6 };
+  const countFrame = () => { r3.renderScene(sState, rt, cam); const b = drawCalls; r3.renderScene(sState, rt, cam); return drawCalls - b; };
+  sState.selectedSlot = empty;
+  const base = countFrame();
+  sState.inventory[empty] = { id: 'sprinkler', qty: 1, quality: 0 };
+  assert.strictEqual(countFrame() - base, 8, 'Holding a sprinkler previews exactly its 8 watered tiles (3x3)');
+  sState.inventory[empty] = null;
+  rt.targetTile3D = { x: VXs + 8, y: VYs + 11, kind: 'sprinkler' };
+  assert.strictEqual(countFrame() - base, 8, 'Aiming at an installed sprinkler previews its range');
+}
 // Colinas/montanhas/bosques do horizonte nunca podem invadir o mapa jogável (bug: jogador "dentro" de colina)
 {
   const hv = r3.debugHorizonVerts();
@@ -380,6 +425,17 @@ assert.ok(drawCalls > 10, '3D orbit scene should emit draw calls');
     if (y > 0.05 && x > 0.5 && x < sandbox.ValeDourado.DATA.MAP_WIDTH - 0.5 && z > 0.5 && z < sandbox.ValeDourado.DATA.MAP_HEIGHT - 0.5) intrusions++;
   }
   assert.strictEqual(intrusions, 0, `Horizon geometry intrudes into the playable map (${intrusions} vertices)`);
+  // Bosques de fora da cerca: as mesmas árvores do MegaKit do mapa, com a copa inteira do lado de fora
+  const outer = r3.debugOuterTrees();
+  const MW = sandbox.ValeDourado.DATA.MAP_WIDTH, MH = sandbox.ValeDourado.DATA.MAP_HEIGHT;
+  const treeModels = new Set(sandbox.ValeDourado.WORLD.TREE_MODELS.map((m) => m.model));
+  assert.ok(outer.length > 300, `Outer forest should be dense (${outer.length} trees)`);
+  for (const t of outer) {
+    assert.ok(treeModels.has(t.model.replace('@red', '')), `Outer tree must be a map species (${t.model})`);
+    const d = Math.hypot(Math.max(-t.x, 0, t.x - MW), Math.max(-t.z, 0, t.z - MH));
+    assert.ok(d >= t.r * 0.8, `Outer tree canopy intrudes into the map at (${t.x.toFixed(1)}, ${t.z.toFixed(1)})`);
+  }
+  assert.ok(new Set(outer.map((t) => t.model)).size >= 6, 'Outer forest mixes the biome species');
 }
 // Câmera de 3ª pessoa ao lado do paredão da cachoeira não pode colapsar para dentro da cabeça do personagem
 {
@@ -421,7 +477,8 @@ assert.ok(fpHit && Number.isFinite(fpHit.x) && Number.isFinite(fpHit.y), 'First-
   let area = null;
   for (let y = 5; y < MAP_HEIGHT - 15 && !area; y++) {
     for (let x = 6; x < MAP_WIDTH - 6 && !area; x++) {
-      let ok = true;
+      // (num bosque de árvores de folha larga: o pinheiral do norte quase só tem pinheiros)
+      let ok = ['oak', 'valley', 'meadow'].includes(WORLD.getBiomeAt(x, y + 2));
       for (let dy = -3; dy <= 12 && ok; dy++) {
         for (let dx = -5; dx <= 5 && ok; dx++) {
           if (!NATURAL.has(ps.tiles[y + dy][x + dx]) || WORLD.isStructureTile(x + dx, y + dy)) ok = false;
@@ -437,12 +494,16 @@ assert.ok(fpHit && Number.isFinite(fpHit.x) && Number.isFinite(fpHit.y), 'First-
       delete ps.objects[`${area.x + dx},${area.y + dy}`];
     }
   }
-  // Carvalho (espécie 0: copa alta e larga) — a espécie vem do hash do tile, igual ao renderer
+  // Árvore de folha larga do MegaKit (copa alta e larga) de tamanho médio — a espécie vem do bioma/posição,
+  // igual ao renderer e à colisão
+  const WORLDs = sandbox.ValeDourado.WORLD;
   let treeAt = null;
-  for (let dy = 0; dy <= 2 && !treeAt; dy++) {
-    for (let dx = -1; dx <= 1 && !treeAt; dx++) {
+  for (let dy = 0; dy <= 5 && !treeAt; dy++) {
+    for (let dx = -4; dx <= 4 && !treeAt; dx++) {
       const ox = area.x + dx, oy = area.y + dy;
-      if ((((ox * 31) + (oy * 17)) >>> 0) % 3 === 0) treeAt = { x: ox, y: oy };
+      const v = WORLDs.getObjectVariant(ox, oy);
+      // (as de copa mais larga: CommonTree 1, 2 e 5)
+      if (/^CommonTree_[125]$/.test(WORLDs.TREE_MODELS[v.treeSpecies].model) && v.treeScale > 0.85 && v.treeScale < 1.15) treeAt = { x: ox, y: oy };
     }
   }
   assert.ok(treeAt, 'Aim tests need an oak tile');
@@ -456,6 +517,8 @@ assert.ok(fpHit && Number.isFinite(fpHit.x) && Number.isFinite(fpHit.y), 'First-
     ps.player.y = treeAt.y + back;
     const base = { mode: 'first', yaw: 0, pitch: 0, dist: 9.5 };
     const eye = r3.debugCameraVectors(ps, base).eye;
+    // Alturas do alvo são medidas a partir do chão no ponto mirado (o terreno tem ondulações e morros)
+    P = [P[0], P[1] + r3.groundHeightAt(ps, P[0], P[2]), P[2]];
     const dx = P[0] - eye[0], dy = P[1] - eye[1], dz = P[2] - eye[2];
     const cfg = Object.assign({}, base, { yaw: Math.atan2(dx, -dz), pitch: Math.atan2(dy, Math.hypot(dx, dz)) });
     r3.renderScene(ps, testRuntime, cfg);
@@ -465,7 +528,8 @@ assert.ok(fpHit && Number.isFinite(fpHit.x) && Number.isFinite(fpHit.y), 'First-
   // 1. Tronco: seleciona a árvore
   const trunk = aimAt(3, [tcx, 0.45, tcz]);
   assert.ok(trunk && trunk.kind === 'tree' && trunk.x === treeAt.x && trunk.y === treeAt.y, `Aiming at the trunk must select the tree (got ${JSON.stringify(trunk && trunk.kind)})`);
-  assert.ok(trunk.box && trunk.box[4] > 2.0 && trunk.box[3] - trunk.box[0] > 1.4, 'Tree outline must wrap the whole model (canopy included)');
+  // (copa bem mais larga que o tronco: as árvores do MegaKit são mais altas e um pouco mais estreitas)
+  assert.ok(trunk.box && trunk.box[4] > 2.0 && trunk.box[3] - trunk.box[0] > 1.0, `Tree outline must wrap the whole model (canopy included): ${JSON.stringify(trunk.box)}`);
   for (let i = 0; i < 3; i++) {
     assert.ok(trunk.point[i] >= trunk.box[i] - 1e-6 && trunk.point[i] <= trunk.box[i + 3] + 1e-6, 'Hit point must lie inside the drawn outline');
   }
@@ -620,10 +684,12 @@ assert.ok(bootDrawCalls > drawsBefore, 'Frames within the FPS limit must render'
   for (const id of ['tree_0', 'tree_1', 'tree_2', 'rock_0', 'rock_1', 'rock_2', 'sprinkler', 'scarecrow']) {
     assert.ok(info.extents[id], `Collider profile ${id} should come from the 3D model`);
   }
-  // Tronco do carvalho ~0.3, pinheiro/bétula só o tronco (folhagem é macia), pedra ~0.3-0.45
-  assert.ok(info.extents.tree_0.maxR > 0.25 && info.extents.tree_0.maxR < 0.4, `Oak trunk profile ${info.extents.tree_0.maxR}`);
-  assert.ok(info.extents.tree_1.maxR < 0.3, `Pine profile must be the trunk, not the needles (${info.extents.tree_1.maxR})`);
-  assert.ok(info.extents.tree_2.maxR < 0.25, `Birch trunk profile ${info.extents.tree_2.maxR}`);
+  // Árvores do Stylized Nature MegaKit: o contorno é só o tronco (folhas recortadas são macias), pedra ~0.3-0.45
+  W.TREE_MODELS.forEach((def, i) => {
+    const e = info.extents[`tree_${i}`];
+    assert.ok(e, `Collider profile tree_${i} (${def.model}) should come from the 3D model`);
+    assert.ok(e.maxR > 0.06 && e.maxR < 0.5, `${def.model} trunk profile must be the trunk, not the canopy (${e.maxR})`);
+  });
   assert.ok(info.extents.rock_0.maxR > 0.25 && info.extents.rock_0.maxR < 0.5, `Rock profile ${info.extents.rock_0.maxR}`);
   assert.ok(info.tileCount > 100, 'Walls, furniture, shop and farm buildings should have model-based colliders');
 

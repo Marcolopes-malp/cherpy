@@ -1114,3 +1114,185 @@ kbd {
     height: 44px;
   }
 }
+
+/* -------------------- Jornal do Vale & Caixa de Correio -------------------- */
+.hud-news-strip {
+  display: block;
+  width: 100%;
+  margin: 4px 0 6px;
+  padding: 4px 6px;
+  border: 2px solid var(--wood-dark);
+  border-radius: 6px;
+  background: #f5dfb2;
+  color: var(--ink);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 800;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  box-shadow: inset 0 -2px 0 #d5b479;
+}
+.hud-news-strip.hot {
+  background: #ffe08a;
+  animation: news-glow 2.4s ease-in-out infinite;
+}
+@keyframes news-glow {
+  0%, 100% { box-shadow: inset 0 -2px 0 #d5b479; }
+  50% { box-shadow: inset 0 -2px 0 #d5b479, 0 0 10px rgba(255, 196, 40, 0.85); }
+}
+.hud-mail-pill {
+  margin: 0 0 6px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  background: #c9463d;
+  color: #fff6e6;
+  font-size: 11px;
+  font-weight: 900;
+  text-align: center;
+  animation: mail-bob 1.6s ease-in-out infinite;
+}
+@keyframes mail-bob {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-2px); }
+}
+.news-card {
+  background: #fbf3df;
+  border: 2px solid #8a6a3c;
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  font-family: Georgia, 'Times New Roman', serif;
+  color: #2e2214;
+}
+.news-masthead {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  border-bottom: 3px double #8a6a3c;
+  padding-bottom: 4px;
+  margin-bottom: 6px;
+  font-weight: 900;
+  font-size: 16px;
+  letter-spacing: 0.5px;
+}
+.news-masthead span { font-size: 11px; font-weight: 600; color: #6b5236; }
+.news-title { font-size: 18px; font-weight: 900; margin: 2px 0; }
+.news-headline { font-size: 13px; line-height: 1.45; }
+.news-bonus {
+  margin-top: 6px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: #ffe08a;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 800;
+}
+.news-items {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 6px;
+  margin-top: 8px;
+}
+.news-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px;
+  border: 1px solid #d9c49a;
+  border-radius: 6px;
+  font-family: system-ui, sans-serif;
+  font-size: 11px;
+  line-height: 1.3;
+}
+.news-item.owned { background: #fff1c4; border-color: #c79857; }
+.news-owned { color: #2f7a28; font-weight: 800; }
+.news-tip { font-size: 12px; color: #5b4128; margin: 4px 0 0; }
+.market-tag {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: #ffcf4a;
+  color: #5c2a00;
+  font-size: 10px;
+  font-weight: 900;
+}
+.secret-tag {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: #5b3b8c;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 800;
+}
+.mail-card {
+  background: rgba(255, 249, 234, 0.78);
+  border: 2px solid #c79857;
+  border-radius: 8px;
+  padding: 8px 10px;
+  margin-bottom: 8px;
+}
+.mail-card.unread { border-color: #c9463d; background: #fff7e8; }
+.mail-head { display: flex; gap: 8px; align-items: center; }
+.mail-seal { font-size: 22px; }
+.mail-title { font-weight: 900; font-size: 14px; color: #53260b; }
+.mail-from { font-size: 11px; color: #7a5a3a; }
+.mail-body { font-size: 13px; line-height: 1.5; margin: 6px 0; font-family: Georgia, serif; }
+.mail-recipe {
+  font-size: 12px;
+  background: #efe4ff;
+  border: 1px solid #b59adf;
+  border-radius: 6px;
+  padding: 4px 8px;
+  margin-bottom: 6px;
+}
+.mail-foot { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.mail-gift { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 800; }
+
+/* -------------------- Modo Foto -------------------- */
+body.photo-mode #hud-top-right,
+body.photo-mode #hud-top-left,
+body.photo-mode #hud-energy-wrap,
+body.photo-mode #hotbar,
+body.photo-mode #selected-item-banner,
+body.photo-mode #touch-controls,
+body.photo-mode #dialogue-box { display: none !important; }
+.photo-bar {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  z-index: 30;
+  padding: 8px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: calc(100% - 32px);
+  color: #fff3dd;
+  font-size: 12px;
+}
+.photo-bar.hidden { display: none; }
+.photo-title { font-weight: 900; font-size: 14px; }
+.photo-title span { font-weight: 600; font-size: 11px; opacity: 0.8; margin-left: 6px; }
+.photo-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.photo-label { min-width: 44px; font-weight: 800; }
+.photo-filter { padding: 3px 8px; font-size: 12px; }
+.photo-filter.active { outline: 2px solid #ffd85c; }
+.photo-time { width: 220px; }
+.photo-check { display: inline-flex; align-items: center; gap: 4px; margin-right: 10px; cursor: pointer; }
+.photo-actions { justify-content: flex-end; }
+.photo-flash {
+  position: absolute;
+  inset: 0;
+  background: #fff;
+  pointer-events: none;
+  z-index: 40;
+  animation: photo-flash 0.55s ease-out forwards;
+}
+@keyframes photo-flash { from { opacity: 0.85; } to { opacity: 0; } }

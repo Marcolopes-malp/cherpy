@@ -252,6 +252,20 @@ function runTests() {
     assert.strictEqual(CART.isPointInCart(cart, away[0], away[1]), false);
   }
 
+  // 12. Rotina dos moradores: o caminho a pé contorna a carroça (opts.avoid, como o game.js usa)
+  {
+    const state = freshState();
+    const cart = state.cart;
+    const inCart = (x, y) => CART.isPointInCart(cart, x, y, 0.3);
+    const a = CART.toWorld(cart.x, cart.y, cart.rot, -2.5, 0.3);
+    const b = CART.toWorld(cart.x, cart.y, cart.rot, 2.5, 0.3);
+    const straight = STATE.findWalkPath(state, a[0], a[1], b[0], b[1]);
+    assert.ok(straight && straight.some((t) => inCart(t.x, t.y)), 'Test setup: plain path crosses the cart');
+    const around = STATE.findWalkPath(state, a[0], a[1], b[0], b[1], { npc: true, avoid: inCart });
+    assert.ok(around && around.length > 0, 'Villager still finds a way around the cart');
+    assert.ok(around.every((t) => !inCart(t.x, t.y)), 'Villager path never steps into the cart');
+  }
+
   console.log('Carroça de mão: todos os testes de física e colisão passaram!');
 }
 

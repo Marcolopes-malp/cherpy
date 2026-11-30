@@ -11,6 +11,9 @@
   const VILLAGE_OFFSET_X = 27;
   const VILLAGE_OFFSET_Y = 22;
   const DAYS_PER_SEASON = 10;
+  // Crescimento das plantas pelo relógio do jogo: cada "dia" de cultivo de CROPS[].days dura isto em minutos do
+  // jogo (240 = 4 horas ≈ 100 s reais; a chirívia, com 3, fica pronta em 12 horas do jogo ≈ 5 min reais)
+  const CROP_DAY_MINUTES = 240;
   const INVENTORY_SIZE = 24;
   const HOTBAR_SIZE = 12;
 
@@ -32,6 +35,8 @@
     SHOP_ROOF: 'shop_roof',
     SHOP_COUNTER: 'shop_counter',
     SHIPPING_BIN: 'shipping_bin',
+    MAILBOX: 'mailbox',
+    CAVE_FLOOR: 'cave_floor',
     WELL: 'well',
     LAMP: 'lamp',
     FENCE: 'fence',
@@ -65,6 +70,7 @@
     TILES.SHOP_ROOF,
     TILES.SHOP_COUNTER,
     TILES.SHIPPING_BIN,
+    TILES.MAILBOX,
     TILES.WELL,
     TILES.LAMP,
     TILES.FENCE,
@@ -450,6 +456,13 @@
       sellPrice: 35,
       description: 'Cristal claro encontrado em rochas.'
     },
+    amethyst: {
+      id: 'amethyst',
+      name: 'Ametista Cristalina',
+      category: 'resource',
+      sellPrice: 125,
+      description: 'Drusa violeta bioluminescente encontrada na Caverna atrás da Cachoeira.'
+    },
 
     // Coleta selvagem
     wild_berry: {
@@ -475,6 +488,14 @@
       sellPrice: 40,
       energyRestore: 24,
       description: 'Cogumelo fresco do vale. Restaura 24 de energia.'
+    },
+    glow_mushroom: {
+      id: 'glow_mushroom',
+      name: 'Cogumelo Luminescente',
+      category: 'forage',
+      sellPrice: 90,
+      energyRestore: 55,
+      description: 'Cogumelo azul brilhante da Caverna da Cachoeira. Restaura 55 de energia.'
     },
 
     // Peixes
@@ -513,6 +534,15 @@
       energyRestore: 40,
       difficulty: 0.72,
       description: 'Peixe raro de escamas brilhantes!'
+    },
+    ghost_fish: {
+      id: 'ghost_fish',
+      name: 'Peixe-Fantasma Cristalino',
+      category: 'fish',
+      sellPrice: 260,
+      energyRestore: 65,
+      difficulty: 0.68,
+      description: 'Peixe translúcido e luminoso que habita o lago subterrâneo atrás da Cachoeira.'
     },
     old_boot: {
       id: 'old_boot',
@@ -599,7 +629,7 @@
       placeType: 'sprinkler',
       buyPrice: 130,
       sellPrice: 50,
-      description: 'Coloque no solo para regar automaticamente os 4 lados toda manhã!'
+      description: 'Coloque no solo para regar sozinho a área 3x3 em volta (8 blocos) toda manhã!'
     },
     scarecrow: {
       id: 'scarecrow',
@@ -618,6 +648,42 @@
       buyPrice: 15,
       sellPrice: 4,
       description: 'Cerca para organizar sua fazenda e o pasto dos animais.'
+    },
+    garden_lamp: {
+      id: 'garden_lamp',
+      name: 'Lampião de Jardim',
+      category: 'placeable',
+      placeType: 'garden_lamp',
+      buyPrice: 95,
+      sellPrice: 35,
+      description: 'Coloque em qualquer lugar para iluminar sua fazenda com luz quente à noite!'
+    },
+    wooden_bench: {
+      id: 'wooden_bench',
+      name: 'Banco de Madeira',
+      category: 'placeable',
+      placeType: 'wooden_bench',
+      buyPrice: 110,
+      sellPrice: 40,
+      description: 'Banco aconchegante de jardim para admirar o pôr do sol e tirar fotos.'
+    },
+    flower_arch: {
+      id: 'flower_arch',
+      name: 'Arco de Flores',
+      category: 'placeable',
+      placeType: 'flower_arch',
+      buyPrice: 190,
+      sellPrice: 70,
+      description: 'Arco florido artesanal que decora entradas e jardins (você passa por baixo).'
+    },
+    stone_path_item: {
+      id: 'stone_path_item',
+      name: 'Lajota de Caminho',
+      category: 'placeable',
+      placeType: 'stone_path_item',
+      buyPrice: 18,
+      sellPrice: 6,
+      description: 'Caminho de pedras rústicas colocável sobre a grama ou terra.'
     },
 
     // Rancho: produtos dos animais
@@ -803,6 +869,37 @@
       energyRestore: 120,
       description: 'Pudim com calda de caramelo. Restaura 120 de energia.'
     },
+    // Receitas secretas (chegam por carta quando a amizade cresce)
+    doce_de_abobora: {
+      id: 'doce_de_abobora',
+      name: 'Doce de Abóbora da Vovó',
+      category: 'consumable',
+      dish: true,
+      color: '#e8822f',
+      sellPrice: 460,
+      energyRestore: 125,
+      description: 'Receita secreta do Pedro: abóbora cozida devagar no açúcar e no leite. Restaura 125 de energia.'
+    },
+    moqueca: {
+      id: 'moqueca',
+      name: 'Moqueca do Rio',
+      category: 'consumable',
+      dish: true,
+      color: '#e0692c',
+      sellPrice: 340,
+      energyRestore: 130,
+      description: 'Receita secreta da Marina: peixes do rio cozidos com batata. Restaura 130 de energia.'
+    },
+    cha_luminoso: {
+      id: 'cha_luminoso',
+      name: 'Chá Luminoso',
+      category: 'consumable',
+      dish: true,
+      color: '#38d6f0',
+      sellPrice: 300,
+      energyRestore: 160,
+      description: 'Receita secreta da Luna: cogumelo da caverna com amora. Brilha no escuro! Restaura 160 de energia.'
+    },
     pao_de_queijo: {
       id: 'pao_de_queijo',
       name: 'Pão de Queijo',
@@ -856,7 +953,11 @@
     { id: 'cook_pudding', outputId: 'pudding', outputQty: 1, ingredients: [{ id: 'egg', qty: 2 }, { id: 'milk', qty: 2 }, { id: 'sugar', qty: 1 }] },
     { id: 'cook_pao_de_queijo', outputId: 'pao_de_queijo', outputQty: 1, ingredients: [{ id: 'cheese', qty: 1 }, { id: 'egg', qty: 1 }, { id: 'wheat_flour', qty: 1 }] },
     { id: 'cook_truffle_omelette', outputId: 'truffle_omelette', outputQty: 1, ingredients: [{ id: 'egg', qty: 2 }, { id: 'truffle', qty: 1 }] },
-    { id: 'cook_corn_cake', outputId: 'corn_cake', outputQty: 1, ingredients: [{ id: 'egg', qty: 2 }, { id: 'milk', qty: 1 }, { id: 'corn', qty: 2 }, { id: 'sugar', qty: 1 }] }
+    { id: 'cook_corn_cake', outputId: 'corn_cake', outputQty: 1, ingredients: [{ id: 'egg', qty: 2 }, { id: 'milk', qty: 1 }, { id: 'corn', qty: 2 }, { id: 'sugar', qty: 1 }] },
+    // Secretas: só aparecem no fogão depois da carta do morador
+    { id: 'cook_doce_de_abobora', outputId: 'doce_de_abobora', outputQty: 1, secret: true, ingredients: [{ id: 'pumpkin', qty: 1 }, { id: 'sugar', qty: 1 }, { id: 'milk', qty: 1 }] },
+    { id: 'cook_moqueca', outputId: 'moqueca', outputQty: 1, secret: true, ingredients: [{ id: 'trout', qty: 1 }, { id: 'sardine', qty: 1 }, { id: 'potato', qty: 1 }] },
+    { id: 'cook_cha_luminoso', outputId: 'cha_luminoso', outputQty: 1, secret: true, ingredients: [{ id: 'glow_mushroom', qty: 1 }, { id: 'wild_berry', qty: 1 }] }
   ];
 
   // Cores de camisa do guarda-roupa
@@ -869,7 +970,7 @@
     'Guia do Pescador: quando chove, o Peixe-Gato aparece com muito mais frequência.',
     'Receitas da Vovó: Sopa de Legumes leva só uma chirívia e uma batata. Simples e restaura bastante energia!',
     'Botânica de Luna: os cogumelos crescem à sombra das árvores da Floresta do Norte.',
-    'Manual da Fazenda: aspersores regam os 4 vizinhos sozinhos ao amanhecer.',
+    'Manual da Fazenda: aspersores regam sozinhos os 8 blocos em volta (3x3) ao amanhecer.',
     'Anotação na margem: "Dá para atravessar o rio nadando, mas a ponte da vila é mais rápida."',
     'Lenda do Vale: dizem que a Carpa Dourada só aparece para quem tem paciência no outono.',
     'Caderno do Rancho: animal feliz é animal alimentado e com carinho todo dia. Com 3 corações, um casal no mesmo abrigo pode ter filhotes!',
@@ -909,6 +1010,41 @@
       outputQty: 1,
       ingredients: [
         { id: 'wild_berry', qty: 3 }
+      ]
+    },
+    {
+      id: 'craft_garden_lamp',
+      outputId: 'garden_lamp',
+      outputQty: 1,
+      ingredients: [
+        { id: 'wood', qty: 6 },
+        { id: 'copper_ore', qty: 1 }
+      ]
+    },
+    {
+      id: 'craft_wooden_bench',
+      outputId: 'wooden_bench',
+      outputQty: 1,
+      ingredients: [
+        { id: 'wood', qty: 12 }
+      ]
+    },
+    {
+      id: 'craft_flower_arch',
+      outputId: 'flower_arch',
+      outputQty: 1,
+      ingredients: [
+        { id: 'wood', qty: 10 },
+        { id: 'fiber', qty: 6 },
+        { id: 'golden_flower', qty: 1 }
+      ]
+    },
+    {
+      id: 'craft_stone_path',
+      outputId: 'stone_path_item',
+      outputQty: 2,
+      ingredients: [
+        { id: 'stone', qty: 4 }
       ]
     }
   ];
@@ -980,8 +1116,103 @@
     { title: 'Rancho', items: ['hay', 'milk_pail', 'shears'] },
     { title: 'Despensa', items: ['wheat_flour', 'sugar', 'coffee'] },
     { title: 'Fazenda', items: ['sprinkler', 'fertilizer_quality', 'fertilizer_speed', 'scarecrow', 'wood_fence'] },
+    { title: 'Decoração', items: ['garden_lamp', 'wooden_bench', 'flower_arch', 'stone_path_item'] },
     { title: 'Presentes', items: ['bouquet'] }
   ];
+
+  // Eventos econômicos dinâmicos do "Jornal do Vale" (Economia Viva)
+  const MARKET_EVENTS = [
+    {
+      id: 'steady',
+      title: 'Mercado Estável no Vale',
+      headline: 'Comércio local opera com preços habituais hoje.',
+      bonusText: 'Preços padrão',
+      multiplier: 1.0,
+      items: [],
+      categories: []
+    },
+    {
+      id: 'cold_front_soups',
+      title: 'Frente Fria na Serra!',
+      headline: 'Moradores procuram pratos quentes: Sopas, Ensopados e Café valem o DOBRO hoje!',
+      bonusText: '+100% em Sopas, Ensopados e Café',
+      multiplier: 2.0,
+      items: ['veggie_soup', 'mushroom_stew', 'coffee'],
+      categories: []
+    },
+    {
+      id: 'capital_caravan',
+      title: 'Caravana Gourmet da Capital',
+      headline: 'Mercadores da capital compram Queijo, Pão de Queijo, Omeletes e Trufas com +50% de bônus!',
+      bonusText: '+50% em Queijos, Trufas e Pratos do Rancho',
+      multiplier: 1.5,
+      items: ['cheese', 'pao_de_queijo', 'omelette', 'truffle_omelette', 'pudding', 'truffle', 'milk', 'wool'],
+      categories: []
+    },
+    {
+      id: 'fisherman_festival',
+      title: 'Feira do Pescado Fresco',
+      headline: 'Restaurantes da região pagam +60% por todos os Peixes e Peixe Assado hoje!',
+      bonusText: '+60% em todos os Peixes',
+      multiplier: 1.6,
+      items: ['roasted_fish'],
+      categories: ['fish']
+    },
+    {
+      id: 'bakery_boom',
+      title: 'Encomenda da Confeitaria Real',
+      headline: 'Tortas, Panquecas, Bolo de Fubá e Frutas doces estão com +60% de valor!',
+      bonusText: '+60% em Tortas, Bolos e Frutas',
+      multiplier: 1.6,
+      items: ['berry_pie', 'pumpkin_pie', 'pancakes', 'corn_cake', 'corn_bread', 'strawberry', 'blueberry', 'melon', 'cranberry', 'wild_berry'],
+      categories: []
+    },
+    {
+      id: 'jeweler_guild',
+      title: 'Guilda dos Joalheiros & Alquimistas',
+      headline: 'Alta demanda por Quartzo, Ametista, Cobre e Cogumelos Luminescentes (+75% de bônus)!',
+      bonusText: '+75% em Cristais, Minérios e Cogumelos',
+      multiplier: 1.75,
+      items: ['quartz', 'amethyst', 'copper_ore', 'glow_mushroom', 'mushroom', 'frost_bloom'],
+      categories: []
+    },
+    {
+      id: 'harvest_fair',
+      title: 'Feira Agrícola do Vale Dourado',
+      headline: 'Dia de feira! Todas as Colheitas frescas da fazenda valem +40% hoje.',
+      bonusText: '+40% em todas as Colheitas',
+      multiplier: 1.4,
+      items: [],
+      categories: ['crop']
+    }
+  ];
+
+  // Rotina dos NPCs pelo mundo 3D de acordo com o horário (minutos do dia; eles andam até cada ponto).
+  // De manhã a Marina pesca no píer, à tarde o Pedro atende no balcão e à noite todos se encontram na praça.
+  const NPC_SCHEDULES = {
+    pedro: [
+      { from: 360, to: 540, x: 57, y: 31, dir: 'down', label: 'Abrindo o Armazém' },
+      { from: 540, to: 720, x: 58, y: 30, dir: 'down', label: 'Atendendo no Balcão' },
+      { from: 720, to: 810, x: 45, y: 34, dir: 'right', label: 'Almoçando perto da Ponte' },
+      { from: 810, to: 1080, x: 58, y: 30, dir: 'down', label: 'Atendendo no Balcão' },
+      { from: 1080, to: 1320, x: 56, y: 35, dir: 'right', label: 'Conversando na Praça' },
+      { from: 1320, to: 1600, x: 57, y: 31, dir: 'down', label: 'Fechando o Armazém' }
+    ],
+    marina: [
+      { from: 360, to: 720, x: 48, y: 39, dir: 'right', label: 'Pescando na ponta do Píer' },
+      { from: 720, to: 1020, x: 47, y: 35, dir: 'up', label: 'Olhando o Rio da Ponte' },
+      { from: 1020, to: 1320, x: 57, y: 36, dir: 'up', label: 'Perto do Lampião da Praça' },
+      { from: 1320, to: 1600, x: 47, y: 38, dir: 'down', label: 'Descansando perto do Píer' }
+    ],
+    luna: [
+      { from: 360, to: 660, x: 56, y: 32, dir: 'left', label: 'Cuidando dos Canteiros da Praça' },
+      { from: 660, to: 900, x: 39, y: 30, dir: 'left', label: 'Visitando a horta da Fazenda' },
+      { from: 900, to: 1080, x: 58, y: 41, dir: 'down', label: 'Coletando Ervas no Bosque Sul' },
+      { from: 1080, to: 1320, x: 58, y: 35, dir: 'left', label: 'Encontro na Praça' },
+      { from: 1320, to: 1600, x: 60, y: 36, dir: 'down', label: 'Estudando Botânica' }
+    ]
+  };
+
 
   const SHOP_UPGRADES = [
     {
@@ -1297,6 +1528,7 @@
     VILLAGE_OFFSET_X,
     VILLAGE_OFFSET_Y,
     DAYS_PER_SEASON,
+    CROP_DAY_MINUTES,
     INVENTORY_SIZE,
     HOTBAR_SIZE,
     SEASONS,
@@ -1318,6 +1550,8 @@
     RANCH_BUILDINGS,
     SILO_CAPACITY,
     SHOP_STOCK,
+    MARKET_EVENTS,
+    NPC_SCHEDULES,
     INGREDIENT_GROUPS,
     getShopSeedIdsForSeason,
     getMixedCropForSeason
