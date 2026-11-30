@@ -3005,6 +3005,7 @@
     let meadowMesh = null;
     let houseUpperMesh = null;  // metade de cima das paredes + forro da casa
     let houseRoofMesh = null;   // telhado da casa (some na vista em corte)
+    let shopRoofMesh = null;    // telhado da Vendinha (some na vista em corte quando dentro)
     let caveRoofMesh = null;    // teto da Caverna Cristalina (some na vista em corte, mas faz sombra)
     let caveMassifMesh = null;  // rochedo em volta da caverna (fica baixinho na vista em corte)
     let worldSpinners = [];     // pás giratórias de moinhos e cataventos
@@ -4403,12 +4404,14 @@
       // Peças avulsas do mapa, montadas exatamente como no terreno
       const props = new MeshBuilder();
       const wellProto = buildIsolatedAssetBuilder('well');
+      const hasVendinhaModel = !!(TRIPO && TRIPO.models && TRIPO.models.vendinha);
       for (let y = 0; y < MAP_HEIGHT; y++) {
         for (let x = 0; x < MAP_WIDTH; x++) {
           const t = tiles[y][x];
           const cx = x + 0.5, cz = y + 0.5;
-          if (t === TILES.SHOP_COUNTER) appendShopCounter(props, cx, cz);
-          else if (t === TILES.SHIPPING_BIN) appendShippingBin(props, cx, cz);
+          if (t === TILES.SHOP_COUNTER) {
+            if (!hasVendinhaModel) appendShopCounter(props, cx, cz);
+          } else if (t === TILES.SHIPPING_BIN) appendShippingBin(props, cx, cz);
           else if (t === TILES.MAILBOX) appendMailbox(props, cx, cz);
           else if (t === TILES.WELL) props.appendBuilder(wellProto, cx, 0, cz);
           else if (t === TILES.LAMP) appendLampPost(props, cx, getTileWeightsAndHeight(cx, cz, tiles).h, cz);
@@ -4529,10 +4532,12 @@
       }
       disposeMesh(houseUpperMesh);
       disposeMesh(houseRoofMesh);
+      disposeMesh(shopRoofMesh);
       disposeMesh(caveRoofMesh);
       disposeMesh(caveMassifMesh);
       houseUpperMesh = null;
       houseRoofMesh = null;
+      shopRoofMesh = null;
       caveRoofMesh = null;
       caveMassifMesh = null;
       for (const c of objectChunks) disposeMesh(c && c.mesh);
@@ -4712,17 +4717,37 @@
         }
       }
 
-      // 2. Arquitetura Medieval Aconchegante (Casa da Fazenda com interior & Guilda/Armazém do Pedro)
+      // 2. Arquitetura Medieval Aconchegante (Casa da Fazenda com interior & Vendinha do Pedro)
       // Construídas no layout clássico e deslocadas para o centro do mundo aberto
       const colliderSources = []; // malhas sólidas que viram hitbox (corte na altura do corpo)
+      const vendinhaDef = TRIPO && TRIPO.models && TRIPO.models.vendinha;
       {
-        const shopMb = new MeshBuilder(MAT.ROUGH_WOOD);
-        const shopFol = new MeshBuilder(MAT.WAXY_FOLIAGE);
-        buildMerchantGuildShop(shopMb, shopFol, season);
-        const ci = chunkIndexOf(31.0 + VX, 6.0 + VY);
-        mbs[ci].appendBuilder(shopMb, VX, 0, VY);
-        colliderSources.push({ verts: shopMb.verts, ox: VX, oz: VY, raised: true });
-        fols[ci].appendBuilder(shopFol, VX, 0, VY);
+        const ci = chunkIndexOf(31.0 + VX, 5.0 + VY);
+        if (vendinhaDef && vendinhaDef.parts && vendinhaDef.parts.base) {
+          const shopBase = decodeNaturePart(vendinhaDef.parts.base, MAT.ROUGH_WOOD, 1);
+          if (shopBase) mbs[ci].appendBuilder(shopBase, VX, 0, VY);
+          const shopRoof = vendinhaDef.parts.roof
+            ? decodeNaturePart(vendinhaDef.parts.roof, MAT.ROUGH_WOOD, 1)
+            : null;
+          if (shopRoof) {
+            const shopRoofMb = new MeshBuilder();
+            shopRoofMb.appendBuilder(shopRoof, VX, 0, VY);
+            shopRoofMesh = shopRoofMb.build(gl);
+          }
+          const shopCol = vendinhaDef.parts.collider
+            ? decodeNaturePart(vendinhaDef.parts.collider, MAT.ROUGH_WOOD, 1)
+            : shopBase;
+          if (shopCol) {
+            colliderSources.push({ verts: shopCol.verts, ox: VX, oz: VY, raised: true });
+          }
+        } else {
+          const shopMb = new MeshBuilder(MAT.ROUGH_WOOD);
+          const shopFol = new MeshBuilder(MAT.WAXY_FOLIAGE);
+          buildMerchantGuildShop(shopMb, shopFol, season);
+          mbs[ci].appendBuilder(shopMb, VX, 0, VY);
+          colliderSources.push({ verts: shopMb.verts, ox: VX, oz: VY, raised: true });
+          fols[ci].appendBuilder(shopFol, VX, 0, VY);
+        }
 
         const hp = {
           base: new MeshBuilder(MAT.ROUGH_WOOD),
@@ -4779,11 +4804,12 @@
 
       rebuildTileColliders(tiles, season, colliderSources);
 
-      // Pontos de luz quente: alpendre da casa, lustre de dentro, porta do armazém (a lareira entra só acesa)
+      // Pontos de luz quente: alpendre da casa, lustre de dentro, lanterna e interior da Vendinha (a lareira entra só acesa)
       worldLights = [
         [VX + 8.32, 1.5, VY + 8.12],
         [VX + 6.0, 1.75, VY + 4.0],
-        [VX + 31.0, 1.25, VY + 8.3]
+        [VX + 33.15, 1.72, VY + 7.55],
+        [VX + 30.85, 1.95, VY + 5.18]
       ];
 
       // 3. Grama Densa, Arbustos, Flores, Ponte Arqueada, Água e Detalhes Artesanais por Bloco
@@ -4957,9 +4983,9 @@
             }
           }
 
-          // Estruturas individuais fora da Casa e do Armazém
+          // Estruturas individuais fora da Casa e da Vendinha
           if (t === TILES.SHOP_COUNTER) {
-            appendShopCounter(mb, cx, cz);
+            if (!vendinhaDef) appendShopCounter(mb, cx, cz);
           } else if (t === TILES.SHIPPING_BIN) {
             appendShippingBin(mb, cx, cz);
           } else if (t === TILES.MAILBOX) {
@@ -5531,8 +5557,11 @@
       const oz = Math.cos(yaw) * Math.cos(pitch) * dist;
       let eye = [px + ox, Math.max(0.75, oy), pz + oz];
       const target = [px, groundY + 0.68 + jumpY, pz];
-      // Câmera não atravessa a casa nem o armazém (se o jogador estiver fora deles)
-      if (!WORLD.isInsideHouse(state.player.x, state.player.y)) {
+      // Câmera não atravessa a casa nem a Vendinha (se o jogador estiver fora delas)
+      const inInterior =
+        WORLD.isInsideHouse(state.player.x, state.player.y) ||
+        (WORLD.isInsideShop && WORLD.isInsideShop(state.player.x, state.player.y));
+      if (!inInterior) {
         eye = clampCameraOutsideBuildings(target, eye);
         // ...nem entra num morro: sobe o suficiente para enxergar o jogador por cima do relevo
         let raise = 0;
@@ -5551,7 +5580,7 @@
     // Volumes sólidos para a câmera: corpo da construção + telhado em prisma (cumeeira ao longo de X)
     const CAMERA_BLOCKERS = [
       { x0: VX + 2.1, x1: VX + 9.9, z0: VY - 0.05, z1: VY + 8.2, wallTop: 2.15, ridge: 4.5, zMid: VY + 4.0, halfDepth: 4.2 },
-      { x0: VX + 27.8, x1: VX + 34.2, z0: VY + 3.8, z1: VY + 8.2, wallTop: 1.8, ridge: 3.6, zMid: VY + 6.0, halfDepth: 2.3 },
+      { x0: VX + 27.8, x1: VX + 34.0, z0: VY + 2.2, z1: VY + 8.1, wallTop: 2.1, ridge: 3.65, zMid: VY + 5.18, halfDepth: 3.0 },
       // Paredão da cachoeira: 3 linhas de pedra no meio (x 16..25), 2 linhas nas pontas (x 13..15 e 26..28)
       { x0: 15.6, x1: 25.4, z0: -3.0, z1: 3.05, wallTop: 4.7, ridge: 4.7, zMid: 0, halfDepth: 10 },
       { x0: 12.6, x1: 29.4, z0: -3.0, z1: 2.05, wallTop: 4.7, ridge: 4.7, zMid: 0, halfDepth: 10 },
@@ -6063,7 +6092,7 @@
         for (const [, pos] of Object.entries(state.npcStates)) {
           const nl = liftAt(pos.x, pos.y);
           if (!isBoxVisible(pos.x, nl - 0.2, pos.y, pos.x + 1, nl + 1.6, pos.y + 1, lightPlanes)) continue;
-          const nGy = Math.max(0, getTileWeightsAndHeight(pos.x + 0.5, pos.y + 0.5, state.tiles).h);
+          const nGy = Math.max(0, getPlayerWalkHeight(pos.x + 0.5, pos.y + 0.5, state.tiles));
           bindShadowAndDraw(meshes.char_torso, shadowFBO.sLoc, [pos.x + 0.5, nGy, pos.y + 0.5], [1, 1, 1], pos.rotY !== undefined ? pos.rotY : (dirToRotY[pos.dir] || 0));
           bindShadowAndDraw(meshes.char_head, shadowFBO.sLoc, [pos.x + 0.5, nGy, pos.y + 0.5]);
         }
@@ -6092,6 +6121,7 @@
         }
         bindShadowAndDraw(houseUpperMesh, shadowFBO.sLoc, [0, 0, 0]);
         bindShadowAndDraw(houseRoofMesh, shadowFBO.sLoc, [0, 0, 0]);
+        if (shopRoofMesh && isMeshVisible(shopRoofMesh, lightPlanes)) bindShadowAndDraw(shopRoofMesh, shadowFBO.sLoc, [0, 0, 0]);
         if (caveRoofMesh && isMeshVisible(caveRoofMesh, lightPlanes)) bindShadowAndDraw(caveRoofMesh, shadowFBO.sLoc, [0, 0, 0]);
         if (caveMassifMesh && isMeshVisible(caveMassifMesh, lightPlanes)) bindShadowAndDraw(caveMassifMesh, shadowFBO.sLoc, [0, 0, 0]);
         for (const sp of worldSpinners) {
@@ -6172,8 +6202,10 @@
       gl.uniform1f(loc.uFogNear, FOG_NEAR);
       gl.uniform1f(loc.uFogFar, FOG_FAR);
       gl.uniform1f(loc.uTime, uTimeVal);
-      // Dentro de casa as luzes (lareira, lustre) ficam acesas mesmo de dia
-      const insideHouse = WORLD.isInsideHouse(state.player.x, state.player.y);
+      // Dentro de casa ou da Vendinha as luzes (lareira, lustre, lanterna) ficam acesas mesmo de dia
+      const insideHouse =
+        WORLD.isInsideHouse(state.player.x, state.player.y) ||
+        (WORLD.isInsideShop && WORLD.isInsideShop(state.player.x, state.player.y));
       gl.uniform1f(loc.uPointStrength, playerInCave ? 0.55 : insideHouse ? Math.max(atm.pointStrength, 0.8) : atm.pointStrength);
       gl.uniform3fv(loc.uPointColor, playerInCave ? [0.58, 0.42, 1.0] : [1.0, 0.73, 0.36]);
 
@@ -6292,6 +6324,10 @@
       if (!houseCutaway) {
         if (isMeshVisible(houseUpperMesh, viewPlanes, eye, CULL_DIST)) bindAttribAndDraw(houseUpperMesh, [0, 0, 0]);
         if (isMeshVisible(houseRoofMesh, viewPlanes, eye, CULL_DIST)) bindAttribAndDraw(houseRoofMesh, [0, 0, 0]);
+      }
+      const shopCutaway = WORLD.isInsideShop && WORLD.isInsideShop(state.player.x, state.player.y) && camCfg.mode !== 'first';
+      if (!shopCutaway && shopRoofMesh && isMeshVisible(shopRoofMesh, viewPlanes, eye, CULL_DIST)) {
+        bindAttribAndDraw(shopRoofMesh, [0, 0, 0]);
       }
       // Fogo da lareira (chamas tremeluzentes)
       if (fireOn && Math.hypot(eye[0] - (VX + 7.5), eye[2] - (VY + 1.1)) < 40) {
@@ -6442,7 +6478,7 @@
         const nl = liftAt(pos.x, pos.y);
         if (!isBoxVisible(pos.x, nl - 0.2, pos.y, pos.x + 1, nl + 1.7, pos.y + 1, viewPlanes, eye, CULL_DIST)) continue;
         const nx = pos.x + 0.5, nz = pos.y + 0.5;
-        const ny = getTileWeightsAndHeight(nx, nz, state.tiles).h;
+        const ny = getPlayerWalkHeight(nx, nz, state.tiles);
         drawCharacter3D(nx, Math.max(0, ny), nz, pos.rotY !== undefined ? pos.rotY : (dirToRotY[pos.dir] || 0), pos.moving ? (pos.walkPhase || 0) : 0, 0, {
           shirt: hexToRgb(npc.shirtColor),
           hair: hexToRgb(npc.hairColor),
@@ -6914,7 +6950,7 @@
 
       for (const [id, pos] of Object.entries(state.npcStates || {})) {
         const nx = pos.x + 0.5, nz = pos.y + 0.5;
-        const ny = Math.max(0, getTileWeightsAndHeight(nx, nz, state.tiles).h);
+        const ny = Math.max(0, getPlayerWalkHeight(nx, nz, state.tiles));
         const rotY = DIR_TO_ROT_Y[pos.dir] || 0;
         const parts = characterParts(nx, ny, nz, rotY, 0, 0, NPC_PICK_OPTS)
           .map((p) => [p.mesh, p.pos[0], p.pos[1], p.pos[2], p.scale, rotY, p.rotX]);
@@ -6979,8 +7015,13 @@
             const box = [tx, 0, ty, tx + 1, 1.85, ty + 1.18];
             consider(intersectRayAABB(ray, box[0], box[1], box[2], box[3], box[4], box[5], bestT), { x: tx, y: ty, kind: 'door' }, null, box);
           } else if (tile === TILES.SHOP_COUNTER) {
-            const parts = [[pickProtos.shop_counter, cx, 0, cz, 1, 0]];
-            consider(pickParts(ray, parts, bestT), { x: tx, y: ty, kind: 'shop' }, parts);
+            if (TRIPO && TRIPO.models && TRIPO.models.vendinha) {
+              const box = [tx, HOUSE_FLOOR_Y, ty + 0.34, tx + 1.0, HOUSE_FLOOR_Y + 0.82, ty + 0.98];
+              consider(intersectRayAABB(ray, box[0], box[1], box[2], box[3], box[4], box[5], bestT), { x: tx, y: ty, kind: 'shop' }, null, box);
+            } else {
+              const parts = [[pickProtos.shop_counter, cx, 0, cz, 1, 0]];
+              consider(pickParts(ray, parts, bestT), { x: tx, y: ty, kind: 'shop' }, parts);
+            }
           } else if (tile === TILES.SHIPPING_BIN) {
             const parts = [[pickProtos.shipping_bin, cx, 0, cz, 1, 0]];
             consider(pickParts(ray, parts, bestT), { x: tx, y: ty, kind: 'shipping_bin' }, parts);

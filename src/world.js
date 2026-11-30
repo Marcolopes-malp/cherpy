@@ -34,6 +34,18 @@
     return lx > HOUSE.x0 && lx < HOUSE.x1 && ly > HOUSE.y0 && ly < HOUSE.y1;
   }
 
+  // Vendinha do Pedro (coordenadas locais da vila) com interior navegável
+  const SHOP = { x0: 28, x1: 33, y0: 2, y1: 7, doorX: 32, doorY: 7 };
+
+  function isInsideShop(x, y) {
+    const lx = Math.round(x) - VX;
+    const ly = Math.round(y) - VY;
+    return (
+      (lx > SHOP.x0 && lx < SHOP.x1 && ly > SHOP.y0 && ly < SHOP.y1) ||
+      (lx === SHOP.doorX && ly === SHOP.doorY)
+    );
+  }
+
   // -------------------- CAVERNA CRISTALINA (atrás da Cachoeira do Vale) --------------------
   // Um rochedo a oeste do paredão esconde um salão de cristais com um lago. Um túnel por dentro da pedra
   // liga o salão a uma passagem logo atrás da cortina d'água: você entra andando (sem teleporte).
@@ -1114,19 +1126,36 @@
       for (let lx = 29; lx <= 34; lx++) V(lx, ly, TILES.PATH);
     }
 
-    // Armazém do Pedro
-    for (let ly = 4; ly <= 5; ly++) {
-      for (let lx = 28; lx <= 33; lx++) V(lx, ly, TILES.SHOP_ROOF);
+    if (v5Ground) {
+      // Layout histórico do v5 (usado apenas para migração de saves v5 -> v6)
+      for (let ly = 4; ly <= 5; ly++) {
+        for (let lx = 28; lx <= 33; lx++) V(lx, ly, TILES.SHOP_ROOF);
+      }
+      for (let ly = 6; ly <= 7; ly++) {
+        for (let lx = 28; lx <= 33; lx++) V(lx, ly, TILES.SHOP_WALL);
+      }
+      V(30, 7, TILES.SHOP_COUNTER);
+      V(31, 7, TILES.SHOP_COUNTER);
+      V(30, 8, TILES.PATH);
+      V(31, 8, TILES.PATH);
+      V(30, 9, TILES.PATH);
+      V(31, 9, TILES.PATH);
+    } else {
+      // Vendinha do Pedro (interior navegável, balcão de atendimento e porta aberta para a praça)
+      for (let ly = SHOP.y0; ly <= SHOP.y1; ly++) {
+        for (let lx = SHOP.x0; lx <= SHOP.x1; lx++) {
+          const edge =
+            lx === SHOP.x0 || lx === SHOP.x1 || ly === SHOP.y0 || ly === SHOP.y1;
+          V(lx, ly, edge ? TILES.SHOP_WALL : TILES.HOUSE_FLOOR);
+        }
+      }
+      V(SHOP.doorX, SHOP.doorY, TILES.DOOR);
+      V(31, 3, TILES.SHOP_COUNTER);
+      V(32, 3, TILES.SHOP_COUNTER);
+      for (let ly = 8; ly <= 9; ly++) {
+        for (let lx = 30; lx <= 32; lx++) V(lx, ly, TILES.PATH);
+      }
     }
-    for (let ly = 6; ly <= 7; ly++) {
-      for (let lx = 28; lx <= 33; lx++) V(lx, ly, TILES.SHOP_WALL);
-    }
-    V(30, 7, TILES.SHOP_COUNTER);
-    V(31, 7, TILES.SHOP_COUNTER);
-    V(30, 8, TILES.PATH);
-    V(31, 8, TILES.PATH);
-    V(30, 9, TILES.PATH);
-    V(31, 9, TILES.PATH);
 
     // Canteiros de flores e lampiões na vila
     V(28, 10, TILES.FLOWER_BED);
@@ -1350,6 +1379,16 @@
     for (let y = 1; y < MAP_HEIGHT - 1; y++) {
       for (let x = 1; x < MAP_WIDTH - 1; x++) {
         const t = tiles[y][x];
+        const { lx, ly } = toLocal(x, y);
+        const wasV5Shop =
+          !v5 &&
+          lx >= SHOP.x0 &&
+          lx <= SHOP.x1 &&
+          (ly === 2 || ly === 3);
+        if (wasV5Shop) {
+          rngLegacy();
+          continue;
+        }
         if (SOLID_TILES.has(t) || !isOpenGround(t) || isGenerationReserved(x, y)) continue;
         const obj = isInLegacyValley(x, y)
           ? legacyObjectAt(tiles, x, y, rngLegacy)
@@ -1529,6 +1568,7 @@
     RIVER_NORTH,
     RIVER_SOUTH,
     isInsideHouse,
+    isInsideShop,
     isInsideCave,
     isInCavePool,
     caveTileAt,
@@ -1556,6 +1596,7 @@
     isStructureWellTile,
     HOUSE,
     HOUSE_FURNITURE,
+    SHOP,
     REGIONS,
     RIVER_X0,
     RIVER_X1

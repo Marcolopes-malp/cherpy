@@ -779,7 +779,8 @@ function runTests() {
     const [plotKey, crowKey] = freeKeys;
     base.tilled[plotKey] = { watered: true, crop: { id: 'parsnip', stageDays: 2, ready: false } };
     base.objects[crowKey] = { type: 'scarecrow', hp: 1 };
-    const valleyBefore = Object.keys(base.objects).filter((k) => { const [x, y] = k.split(',').map(Number); return WORLD.isInLegacyValley(x, y); }).sort();
+    const inShopFootprint = (x, y) => WORLD.SHOP && x >= DATA.VILLAGE_OFFSET_X + WORLD.SHOP.x0 && x <= DATA.VILLAGE_OFFSET_X + WORLD.SHOP.x1 && y >= DATA.VILLAGE_OFFSET_Y + WORLD.SHOP.y0 && y <= DATA.VILLAGE_OFFSET_Y + WORLD.SHOP.y1;
+    const valleyBefore = Object.keys(base.objects).filter((k) => { const [x, y] = k.split(',').map(Number); return WORLD.isInLegacyValley(x, y) && !inShopFootprint(x, y); }).sort();
 
     const v6 = STATE.deserializeState(JSON.stringify(base));
     assert.strictEqual(v6.worldVersion, STATE.WORLD_VERSION);
@@ -1269,8 +1270,12 @@ function runTests() {
     }
     g.timeMinutes = 7 * 60;
     assert.ok(/Píer/.test(STATE.getNpcScheduleTarget(g, 'marina').label), 'Marina fishes on the pier in the morning');
+    for (const slot of DATA.NPC_SCHEDULES.pedro) {
+      assert.ok(WORLD.isInsideShop(slot.x, slot.y), `Pedro circulates inside the Vendinha (${slot.x},${slot.y})`);
+    }
     g.timeMinutes = 19 * 60;
-    for (const id of ['pedro', 'marina', 'luna']) assert.ok(/Praça/.test(STATE.getNpcScheduleTarget(g, id).label), `${id} meets at the plaza at night`);
+    for (const id of ['marina', 'luna']) assert.ok(/Praça/.test(STATE.getNpcScheduleTarget(g, id).label), `${id} meets at the plaza at night`);
+    assert.ok(WORLD.isInsideShop(STATE.getNpcScheduleTarget(g, 'pedro').x, STATE.getNpcScheduleTarget(g, 'pedro').y), 'Pedro tends the Vendinha at night');
     const p = STATE.findWalkPath(g, 57, 31, 48, 39);
     for (const step of p) assert.strictEqual(STATE.isTileBlockedForMovement(g, step.x, step.y, { npc: true }), false, 'NPC path avoids blocked tiles');
   }

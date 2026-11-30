@@ -1191,12 +1191,12 @@
   // De manhã a Marina pesca no píer, à tarde o Pedro atende no balcão e à noite todos se encontram na praça.
   const NPC_SCHEDULES = {
     pedro: [
-      { from: 360, to: 540, x: 57, y: 31, dir: 'down', label: 'Abrindo o Armazém' },
-      { from: 540, to: 720, x: 58, y: 30, dir: 'down', label: 'Atendendo no Balcão' },
-      { from: 720, to: 810, x: 45, y: 34, dir: 'right', label: 'Almoçando perto da Ponte' },
-      { from: 810, to: 1080, x: 58, y: 30, dir: 'down', label: 'Atendendo no Balcão' },
-      { from: 1080, to: 1320, x: 56, y: 35, dir: 'right', label: 'Conversando na Praça' },
-      { from: 1320, to: 1600, x: 57, y: 31, dir: 'down', label: 'Fechando o Armazém' }
+      { from: 360, to: 540, x: 56, y: 25, dir: 'up', label: 'Organizando as Gavetas de Sementes' },
+      { from: 540, to: 720, x: 58, y: 26, dir: 'up', label: 'Atendendo no Balcão da Vendinha' },
+      { from: 720, to: 840, x: 56, y: 27, dir: 'left', label: 'Arrumando as Prateleiras' },
+      { from: 840, to: 1080, x: 59, y: 26, dir: 'up', label: 'Atendendo no Balcão da Vendinha' },
+      { from: 1080, to: 1320, x: 57, y: 28, dir: 'down', label: 'Cuidando da Vitrine da Vendinha' },
+      { from: 1320, to: 1600, x: 59, y: 27, dir: 'down', label: 'Conferindo o Estoque da Vendinha' }
     ],
     marina: [
       { from: 360, to: 720, x: 48, y: 39, dir: 'right', label: 'Pescando na ponta do Píer' },
@@ -1242,9 +1242,9 @@
     pedro: {
       id: 'pedro',
       name: 'Pedro',
-      role: 'Comerciante do Armazém',
-      homeX: 57,
-      homeY: 31,
+      role: 'Atendente da Vendinha',
+      homeX: 58,
+      homeY: 26,
       shirtColor: '#2d6fa3',
       hairColor: '#5c381c',
       skinColor: '#f3c196',

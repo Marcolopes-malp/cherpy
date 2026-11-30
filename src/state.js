@@ -2208,8 +2208,31 @@
         parsed.player.y = PLAYER_SPAWN.y;
       }
       if (!parsed.npcStates) parsed.npcStates = {};
+      if (parsed.objects && WORLD.SHOP) {
+        for (let ly = WORLD.SHOP.y0; ly <= WORLD.SHOP.y1 + 1; ly++) {
+          for (let lx = WORLD.SHOP.x0; lx <= WORLD.SHOP.x1; lx++) {
+            const k = tileKey(VILLAGE_OFFSET_X + lx, VILLAGE_OFFSET_Y + ly);
+            const obj = parsed.objects[k];
+            if (obj && NATURAL_TYPES.has(obj.type)) delete parsed.objects[k];
+          }
+        }
+      }
       for (const npc of Object.values(NPCS)) {
-        if (!parsed.npcStates[npc.id]) parsed.npcStates[npc.id] = { x: npc.homeX, y: npc.homeY, dir: 'down' };
+        if (!parsed.npcStates[npc.id]) {
+          parsed.npcStates[npc.id] = { x: npc.homeX, y: npc.homeY, dir: 'down' };
+        } else {
+          const ns = parsed.npcStates[npc.id];
+          const nx = Math.round(ns.x);
+          const ny = Math.round(ns.y);
+          if (
+            isTileBlockedForMovement(parsed, nx, ny) ||
+            (npc.id === 'pedro' && WORLD.isInsideShop && !WORLD.isInsideShop(nx, ny))
+          ) {
+            ns.x = npc.homeX;
+            ns.y = npc.homeY;
+            ns.dir = 'down';
+          }
+        }
         if (parsed.relationships && !parsed.relationships[npc.id]) {
           parsed.relationships[npc.id] = { points: 0, talkedToday: false, giftedToday: false };
         }

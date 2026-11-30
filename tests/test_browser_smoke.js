@@ -750,20 +750,24 @@ assert.ok(bootDrawCalls > drawsBefore, 'Frames within the FPS limit must render'
   const towardWall = S.moveCircle(hs, wallN.x, wallN.y + 2, 0, -2, R);
   assert.ok(towardWall.y - wallN.y < 0.5 + R - 0.1, `Player gets close to the inner wall (${(towardWall.y - wallN.y).toFixed(2)})`);
 
-  // Balcão do armazém avança para a calçada: a colisão acompanha o modelo
-  const counter = findTiles(T.SHOP_COUNTER)[0];
-  const front = S.getTileColliders(hs, counter.x, counter.y + 1);
-  assert.ok(front.length > 0 && bbox(front).y0 < counter.y + 0.6, 'Shop counter overhang blocks the sidewalk tile in front of it');
+  // Vendinha do Pedro: porta aberta permite entrar, balcão interno tem hitbox do modelo e paredes bloqueiam os lados fechados
+  const shopDoor = findTiles(T.DOOR)[1];
+  const insideShop = S.moveCircle(hs, shopDoor.x, shopDoor.y + 1.2, 0, -2.4, R);
+  assert.ok(insideShop.y < shopDoor.y - 0.85, 'Player walks through the Vendinha door');
 
-  // Ninguém entra no armazém nem nas construções fechadas vindo de fora, por nenhum lado
-  const shopTiles = [...findTiles(T.SHOP_ROOF), ...findTiles(T.SHOP_WALL), ...findTiles(T.SHOP_COUNTER)];
+  const counter = findTiles(T.SHOP_COUNTER)[0];
+  const counterCol = S.getTileColliders(hs, counter.x, counter.y);
+  assert.ok(counterCol.length > 0 && bbox(counterCol).h < 0.9, 'Vendinha interior counter collider matches the counter geometry');
+
+  // Ninguém atravessa as paredes fechadas da Vendinha nem as construções fechadas vindo de fora
+  const shopTiles = [...findTiles(T.SHOP_WALL)];
   const sb = {
     x0: Math.min(...shopTiles.map((p) => p.x)), x1: Math.max(...shopTiles.map((p) => p.x)),
     y0: Math.min(...shopTiles.map((p) => p.y)), y1: Math.max(...shopTiles.map((p) => p.y))
   };
-  const approachStaysOut = (box, label) => {
+  const approachStaysOut = (box, label, closedStarts) => {
     const cx = (box.x0 + box.x1) / 2, cy = (box.y0 + box.y1) / 2;
-    const starts = [[box.x0 - 1.6, cy], [box.x1 + 1.6, cy], [cx, box.y0 - 1.6], [cx, box.y1 + 1.8]];
+    const starts = closedStarts || [[box.x0 - 1.6, cy], [box.x1 + 1.6, cy], [cx, box.y0 - 1.6], [cx, box.y1 + 1.8]];
     for (const [sx, sy] of starts) {
       if (S.isCircleBlocked(hs, sx, sy, R)) continue; // lado encostado em outra coisa
       const end = S.moveCircle(hs, sx, sy, cx - sx, cy - sy, R);
@@ -772,7 +776,9 @@ assert.ok(bootDrawCalls > drawsBefore, 'Frames within the FPS limit must render'
       assert.ok(!inside, `${label}: walking in from (${sx},${sy}) must stay outside, ended at ${end.x.toFixed(2)},${end.y.toFixed(2)}`);
     }
   };
-  approachStaysOut(sb, 'Shop');
+  const shopCy = (sb.y0 + sb.y1) / 2;
+  const shopCx = (sb.x0 + sb.x1) / 2;
+  approachStaysOut(sb, 'Vendinha', [[sb.x0 - 1.6, shopCy], [sb.x1 + 1.6, shopCy], [shopCx, sb.y0 - 1.6], [sb.x0 + 1.5, sb.y1 + 1.6]]);
   for (const b of W.FARM_BUILDINGS) {
     if (b.kind === 'open_barn' || b.kind === 'well' || b.kind === 'water_tower' || b.kind === 'windmill' || b.kind === 'coop') continue; // abertos/sobre pilares
     approachStaysOut(b.footprint, b.id);

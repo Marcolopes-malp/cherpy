@@ -3771,32 +3771,43 @@
     pos.dir = dir || 'down';
     pos.rotY = { down: 0, right: -Math.PI / 2, up: Math.PI, left: Math.PI / 2 }[pos.dir] || 0;
   }
+  // Estações internas por onde o Pedro circula atendendo e organizando a Vendinha
+  const PEDRO_SHOP_WAYPOINTS = [
+    { x: VX + 31, y: VY + 4, dir: 'up', label: 'Atendendo no Balcão da Vendinha' },
+    { x: VX + 32, y: VY + 4, dir: 'up', label: 'Atendendo no Balcão da Vendinha' },
+    { x: VX + 29, y: VY + 3, dir: 'up', label: 'Organizando as Gavetas de Sementes' },
+    { x: VX + 29, y: VY + 5, dir: 'left', label: 'Arrumando as Prateleiras' },
+    { x: VX + 30, y: VY + 6, dir: 'down', label: 'Cuidando da Vitrine da Vendinha' },
+    { x: VX + 32, y: VY + 5, dir: 'down', label: 'Recebendo Clientes na Entrada' }
+  ];
+
   function updateNpcs(dt) {
     if (!runtime.npcNav) runtime.npcNav = {};
     for (const [id, npc] of Object.entries(NPCS)) {
       const pos = state.npcStates[id];
       if (!pos) continue;
-      const nav = runtime.npcNav[id] || (runtime.npcNav[id] = { goal: null, path: null, wait: 0, idle: 2 + Math.random() * 3, home: null });
+      const nav = runtime.npcNav[id] || (runtime.npcNav[id] = { goal: null, path: null, wait: 0, idle: 2 + Math.random() * 3, home: null, patrolIdx: 0 });
       const slot = STATE.getNpcScheduleTarget(state, id);
-      pos.activity = slot.label || npc.role || '';
       const gk = `${slot.x},${slot.y}`;
       if (nav.goal !== gk) {
         nav.goal = gk;
         nav.path = null;
-        nav.home = { x: slot.x, y: slot.y, dir: slot.dir };
+        nav.home = { x: slot.x, y: slot.y, dir: slot.dir, label: slot.label };
         nav.wait = 0;
       }
+      const activeHome = nav.home || slot;
+      pos.activity = activeHome.label || slot.label || npc.role || '';
       // Caminho até o ponto da rotina (refeito se travar)
       if (!nav.path) {
-        const atGoal = Math.abs(pos.x - slot.x) < 0.06 && Math.abs(pos.y - slot.y) < 0.06;
+        const atGoal = Math.abs(pos.x - activeHome.x) < 0.06 && Math.abs(pos.y - activeHome.y) < 0.06;
         if (!atGoal && !nav.arrived) {
-          nav.path = STATE.findWalkPath(state, pos.x, pos.y, slot.x, slot.y, NPC_PATH_OPTS);
+          nav.path = STATE.findWalkPath(state, pos.x, pos.y, activeHome.x, activeHome.y, NPC_PATH_OPTS);
           if (!nav.path) {
             // Sem caminho (algo do jogador fechou a passagem): longe da vista ele "chega" sozinho
             const far = Math.hypot(pos.x - state.player.x, pos.y - state.player.y) > 16;
-            if (far) { pos.x = slot.x; pos.y = slot.y; }
+            if (far) { pos.x = activeHome.x; pos.y = activeHome.y; }
             nav.arrived = true;
-            npcFaceDir(pos, slot.dir);
+            npcFaceDir(pos, activeHome.dir);
           }
         }
       }
@@ -3835,29 +3846,51 @@
         pos.walkPhase = (pos.walkPhase || 0) + dt * 13;
         if (!nav.path.length) {
           nav.path = null;
-          if (Math.abs(pos.x - slot.x) < 0.06 && Math.abs(pos.y - slot.y) < 0.06) {
+          if (Math.abs(pos.x - activeHome.x) < 0.06 && Math.abs(pos.y - activeHome.y) < 0.06) {
             nav.arrived = true;
-            npcFaceDir(pos, slot.dir);
+            npcFaceDir(pos, activeHome.dir);
           }
         }
         continue;
       }
       pos.moving = false;
-      // Parado no ponto: de vez em quando dá um passo para o lado e volta
+      // Parado no ponto: Pedro circula pelas estações internas da Vendinha; outros NPCs dão um passo para o lado e voltam
       nav.idle -= dt;
       if (nav.idle <= 0 && nav.arrived) {
-        nav.idle = 4 + Math.random() * 6;
-        const h = nav.home || slot;
-        const offHome = Math.abs(pos.x - h.x) > 0.06 || Math.abs(pos.y - h.y) > 0.06;
-        if (offHome) {
-          nav.path = STATE.findWalkPath(state, pos.x, pos.y, h.x, h.y, NPC_PATH_OPTS);
-          nav.arrived = false;
-        } else if (Math.random() < 0.55) {
-          const opts = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([ox, oy]) => ({ x: h.x + ox, y: h.y + oy }))
-            .filter((t) => !STATE.isTileBlockedForMovement(state, t.x, t.y, { npc: true }) && !STATE.isTileOccupiedByEntity(state, t.x, t.y) && !isInCart(t.x, t.y, 0.3));
-          if (opts.length) {
-            nav.path = [opts[Math.floor(Math.random() * opts.length)]];
+        if (id === 'pedro') {
+          nav.idle = 2.6 + Math.random() * 2.2;
+          const candidates = PEDRO_SHOP_WAYPOINTS.filter((wp) =>
+            (Math.abs(wp.x - pos.x) > 0.4 || Math.abs(wp.y - pos.y) > 0.4) &&
+            !STATE.isTileBlockedForMovement(state, wp.x, wp.y, { npc: true }) &&
+            !STATE.isTileOccupiedByEntity(state, wp.x, wp.y) &&
+            !isInCart(wp.x, wp.y, 0.3)
+          );
+          if (candidates.length) {
+            nav.patrolIdx = ((nav.patrolIdx || 0) + 1) % candidates.length;
+            const pick = Math.random() < 0.65
+              ? candidates[nav.patrolIdx % candidates.length]
+              : candidates[Math.floor(Math.random() * candidates.length)];
+            const p = STATE.findWalkPath(state, pos.x, pos.y, pick.x, pick.y, NPC_PATH_OPTS);
+            if (p && p.length) {
+              nav.home = { x: pick.x, y: pick.y, dir: pick.dir, label: pick.label };
+              nav.path = p;
+              nav.arrived = false;
+            }
+          }
+        } else {
+          nav.idle = 4 + Math.random() * 6;
+          const h = nav.home || slot;
+          const offHome = Math.abs(pos.x - h.x) > 0.06 || Math.abs(pos.y - h.y) > 0.06;
+          if (offHome) {
+            nav.path = STATE.findWalkPath(state, pos.x, pos.y, h.x, h.y, NPC_PATH_OPTS);
             nav.arrived = false;
+          } else if (Math.random() < 0.55) {
+            const opts = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([ox, oy]) => ({ x: h.x + ox, y: h.y + oy }))
+              .filter((t) => !STATE.isTileBlockedForMovement(state, t.x, t.y, { npc: true }) && !STATE.isTileOccupiedByEntity(state, t.x, t.y) && !isInCart(t.x, t.y, 0.3));
+            if (opts.length) {
+              nav.path = [opts[Math.floor(Math.random() * opts.length)]];
+              nav.arrived = false;
+            }
           }
         }
       }
@@ -4026,6 +4059,7 @@
     if (state.weather === 'rainy' || STATE.getSeasonName(state) === 'Inverno') return false;
     if (state.timeMinutes < 1130) return false; // a partir das 18:50
     if (WORLD.isInsideHouse(state.player.x, state.player.y)) return false;
+    if (WORLD.isInsideShop && WORLD.isInsideShop(state.player.x, state.player.y)) return false;
     if (WORLD.isInsideCave && WORLD.isInsideCave(state.player.x, state.player.y)) return false;
     return true;
   }
@@ -4632,9 +4666,14 @@
         }
       }
     }
-    if (Math.hypot(state.player.x - (VX + 30.5), state.player.y - (VY + 7.5)) < 3.8) {
-      const pt = renderer3d.projectToScreen(VX + 31.0, 1.9, VY + 8.1);
-      if (pt) drawWorldTag(pt.x, pt.y, '[E] Armazém do Pedro');
+    if (WORLD.isInsideShop && WORLD.isInsideShop(state.player.x, state.player.y)) {
+      if (Math.hypot(state.player.x - (VX + 31.5), state.player.y - (VY + 3.5)) < 2.6) {
+        const pt = renderer3d.projectToScreen(VX + 32.0, 1.15, VY + 3.7);
+        if (pt) drawWorldTag(pt.x, pt.y, '[E] Balcão da Vendinha');
+      }
+    } else if (Math.hypot(state.player.x - (VX + 32), state.player.y - (VY + 7.5)) < 3.6) {
+      const pt = renderer3d.projectToScreen(VX + 32.5, 2.0, VY + 7.5);
+      if (pt) drawWorldTag(pt.x, pt.y, 'Vendinha do Pedro');
     }
     const nearBuilding = runtime.buildPreview ? null : getNearbyBuilding(1.8);
     if (nearBuilding) {
@@ -5064,8 +5103,10 @@
         : '[E] Caixa de Entregas';
       drawWorldTag((VX + 10.5) * TILE_SIZE, (VY + 6.7) * TILE_SIZE, binLabel);
     }
-    if (Math.hypot(state.player.x - (VX + 30.5), state.player.y - (VY + 7.5)) < 3.8) {
-      drawWorldTag((VX + 30.5) * TILE_SIZE, (VY + 6.8) * TILE_SIZE, '[E] Armazém do Pedro');
+    if (Math.hypot(state.player.x - (VX + 31.5), state.player.y - (VY + 3.5)) < 2.8) {
+      drawWorldTag((VX + 31.5) * TILE_SIZE, (VY + 3.1) * TILE_SIZE, '[E] Balcão da Vendinha');
+    } else if (Math.hypot(state.player.x - (VX + 32), state.player.y - (VY + 7.5)) < 3.6) {
+      drawWorldTag((VX + 31.5) * TILE_SIZE, (VY + 6.8) * TILE_SIZE, 'Vendinha do Pedro');
     }
     const nearBuilding2d = getNearbyBuilding(1.8);
     if (nearBuilding2d) {
