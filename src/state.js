@@ -637,6 +637,13 @@
         if (p && (!best || p.depth > best.depth)) best = p;
       }
     }
+    // Corpos que se mexem e não moram na grade (ex.: a carroça): formas já em coordenadas do jogador
+    if (opts && opts.extraShapes) {
+      for (const shape of opts.extraShapes) {
+        const p = shapePenetration(shape, cx, cy, r);
+        if (p && (!best || p.depth > best.depth)) best = p;
+      }
+    }
     return best;
   }
 
@@ -1865,15 +1872,17 @@
 
   // Caminho a pé entre dois blocos (busca em largura na grade, 8 direções sem cortar quina).
   // NPCs não entram na água e desviam de cercas, árvores, móveis e construções. null = sem caminho.
+  // opts.avoid(x, y): bloqueios extras que não moram na grade (ex.: a carroça de mão).
   const WALK_DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
   function findWalkPath(state, sx, sy, gx, gy, opts = { npc: true }) {
     sx = Math.round(sx); sy = Math.round(sy); gx = Math.round(gx); gy = Math.round(gy);
     if (!inBounds(sx, sy) || !inBounds(gx, gy)) return null;
     if (sx === gx && sy === gy) return [];
+    const avoid = typeof opts.avoid === 'function' ? opts.avoid : null;
     const blockedCache = new Int8Array(MAP_WIDTH * MAP_HEIGHT); // 0 = ?, 1 = livre, 2 = bloqueado
     const blocked = (x, y) => {
       const i = y * MAP_WIDTH + x;
-      if (!blockedCache[i]) blockedCache[i] = isTileBlockedForMovement(state, x, y, opts) ? 2 : 1;
+      if (!blockedCache[i]) blockedCache[i] = (isTileBlockedForMovement(state, x, y, opts) || (avoid && avoid(x, y))) ? 2 : 1;
       return blockedCache[i] === 2;
     };
     if (blocked(gx, gy)) return null;
@@ -2232,6 +2241,8 @@
     clearColliderGeometry,
     getColliderGeometryInfo,
     getTileColliders,
+    deepestPenetration,
+    shapePenetration,
     isCircleBlocked,
     moveCircle,
     isTileOccupiedByEntity,

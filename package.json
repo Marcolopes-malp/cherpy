@@ -6,7 +6,7 @@
   "scripts": {
     "start": "node scripts/server.js",
     "dev": "node scripts/server.js",
-    "test": "node tests/test_state.js && node tests/test_browser_smoke.js"
+    "test": "node tests/test_state.js && node tests/test_cart.js && node tests/test_browser_smoke.js"
   },
   "keywords": [
     "cozy-fantasy",

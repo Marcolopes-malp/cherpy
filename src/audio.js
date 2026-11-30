@@ -349,6 +349,29 @@
       this.noiseBurst(0.018, 'bandpass', 1400, 2.0, 0.025);
     }
 
+    // Carroça: pegar os varais (madeira levantando), soltar (varais batendo no chão), trombar e o "toc" das rodas
+    playCartGrab() {
+      this.tone(210, 0.06, 'triangle', 0.08, 150);
+      this.tone(300, 0.08, 'triangle', 0.05, 240, 0.05);
+    }
+
+    playCartDrop() {
+      this.tone(120, 0.12, 'triangle', 0.10, 62);
+      this.tone(180, 0.05, 'square', 0.025, 110, 0.02);
+    }
+
+    playCartBump(strength = 1) {
+      const s = Math.max(0.25, Math.min(1, strength));
+      this.tone(95, 0.16, 'triangle', 0.12 * s, 48);
+      this.tone(250, 0.06, 'square', 0.035 * s, 140, 0.01);
+      this.tone(170, 0.07, 'triangle', 0.04 * s, 120, 0.07);
+    }
+
+    playCartRattle(speed = 1) {
+      const s = Math.max(0.2, Math.min(1, speed));
+      this.tone(160 + Math.random() * 70, 0.035, 'triangle', 0.022 * s, 110);
+    }
+
     playAnimalSound(species, volumeScale = 1.0) {
       const s = Math.max(0.12, Math.min(1.3, Number(volumeScale) || 1.0));
       const spec = SAMPLE_MANIFEST[species];

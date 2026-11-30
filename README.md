@@ -43,6 +43,7 @@ vale-dourado/
 │   ├── models_nature.js     # (gerado) árvores (com LOD), pedras, arbustos, flores, capim, samambaias e seixos
 │   ├── state.js             # Regras de jogo, inventário, plantio, loja e save local
 │   ├── ranch.js             # Rancho: construções do jogador, animais, produtos, feno e filhotes
+│   ├── cart.js              # Carroça de mão: física (empurrar/puxar, embalo, derrapagem), colisão e save
 │   ├── audio.js             # Efeitos sonoros procedurais (Web Audio API)
 │   ├── sprites.js           # Ícones HD, atlas procedural e modo 2D clássico
 │   ├── assets3d.js          # Materiais Cozy Fantasy, prompts V2Fun e exportador .GLB
@@ -50,6 +51,7 @@ vale-dourado/
 │   └── game.js              # Loop principal, câmera cinematográfica, UI e controles
 └── tests/
     ├── test_state.js        # Testes unitários das mecânicas e economia
+    ├── test_cart.js         # Física e colisão da carroça de mão
     └── test_browser_smoke.js # Testes de integridade WebGL, Shaders e exportação GLB
 ```
 
@@ -132,6 +134,16 @@ Na câmera de 3ª pessoa, o telhado some quando você entra (vista em corte).
 
 **Loja ampliada**: além das sementes, o Armazém vende Feno, Balde de Ordenha, Tesoura de Tosa, Farinha de Trigo, Açúcar, Café, Aspersor, Adubo de Qualidade (mais Estrela ★), Adubo Rápido (cresce 50% mais rápido), Espantalho, Cerca de Madeira e Buquê de Flores (todo morador adora).
 
+### 🛒 Carroça de Mão
+
+Fica na frente da casa, logo abaixo da Caixa de Entregas (saves antigos ganham a carroça no mesmo lugar). O modelo 3D foi montado a partir de `Pacotes/image.png`: caçamba de tábuas com corrimão, cantoneiras e cintas de ferro rebitadas, varais com pegada de couro, barra com argola e rodas de 12 raios com aro de ferro. Também aparece no Estúdio 3D (exporta `.glb`).
+
+- **Segurar**: mire nela perto dos **varais** (a frente) e aperte **E**. O jogador vai até as pontas, o olhar alinha com a carroça e os varais sobem até as mãos.
+- **Segurando**: **W** empurra, **S** puxa e o **mouse** vira (com peso: ela gira no máximo ~150°/s). O arranque é pesado e embala; não dá para pular nem usar ferramenta. Se a carroça bate (árvore, pedra, parede, cerca, morador) ela para e segura o jogador junto; raspando de lado, desliza. Nunca entra na água.
+- **Soltar**: **E** de novo. Os varais descem com um "toc" e, se você vinha empurrando, ela segue rolando até o atrito parar.
+- **Solta**: o corpo do jogador empurra no ponto em que encosta — por trás ela rola longe, de lado as rodas travam (quase não sai do lugar) e na ponta dos varais ela gira no eixo.
+- **Detalhes**: cada roda gira pelo quanto andou (nas curvas, uma gira mais que a outra), a carcaça inclina com o terreno e trepida com a velocidade, levanta poeira ao embalar/derrapar/bater e faz barulho de madeira. Bichos e moradores desviam (e saem da frente se ela chegar neles). Se algo for construído em cima dela, ela muda para um lugar livre.
+
 ### 🧱 Colisão no tamanho real (hitbox dinâmica)
 
 A colisão sai dos próprios modelos 3D: ao montar o mundo, o renderer corta cada modelo na altura do corpo do jogador e usa o contorno resultante (as construções do jogador são cortadas na hora em que ficam prontas ou são desmontadas). Tronco de árvore, pedra, parede, móvel, balcão, poço, poste e construção bloqueiam do tamanho que aparecem na tela; se um modelo mudar, a colisão muda junto. Folhagem é macia (dá para passar sob galhos e agulhas, bate só no tronco). O jogador desliza em volta dos obstáculos em vez de travar. Sem WebGL (modo 2D puro) valem medidas fixas equivalentes.
@@ -171,6 +183,7 @@ Créditos: *Farm Buildings* e *Stylized Nature MegaKit* por Quaternius (CC0); *F
 - **WASD / Setas**: Movimentar personagem
 - **Clique Esquerdo / Espaço**: Usar ferramenta ou semente equipada
 - **E / Clique Direito**: Interagir, colher, conversar com NPCs, abrir loja ou dormir
+- **E na carroça**: segurar/soltar • segurando: **W** empurra, **S** puxa, mouse vira
 - **Arrastar Botão Direito (ou Q / R)**: Girar câmera em 360°
 - **Roda do Mouse**: Zoom cinematográfico
 - **V**: Alternar câmera (`Órbita 360°`, `1ª Pessoa 360°`, `Mapa 2D`)

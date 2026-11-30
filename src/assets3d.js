@@ -283,6 +283,18 @@
         materials: 'Ferro fundido acetinado e caldo alaranjado brilhante',
         style: 'Low-poly estilizado de cozinha aconchegante'
       }
+    },
+    {
+      id: 'hand_cart',
+      name: 'Carroça de Mão Ferrada',
+      category: 'Veículo',
+      blocks: {
+        subject: 'Carroça de mão camponesa de duas rodas',
+        geometry: 'Caçamba de tábuas com corrimão sobre postes, cantoneiras e cintas de ferro rebitadas, dois varais com pegada de couro e ponteira de ferro, barra com argola de engate e rodas de 12 raios com aro de ferro',
+        proportions: 'Rodas altas até o meio das laterais, varais longos para empurrar ou puxar a pé',
+        materials: 'Carvalho fosco em três tons, ferro forjado escurecido e rebites de aço',
+        style: 'Prop Stylized 3D Cozy Fantasy artesanal'
+      }
     }
   ];
 

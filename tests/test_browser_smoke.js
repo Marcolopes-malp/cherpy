@@ -236,6 +236,7 @@ const scripts = [
   'src/world.js',
   'src/state.js',
   'src/ranch.js',
+  'src/cart.js',
   'src/audio.js',
   'src/sprites.js',
   'src/assets3d.js',
@@ -837,6 +838,46 @@ assert.ok(bootDrawCalls > drawsBefore, 'Frames within the FPS limit must render'
   assert.strictEqual(S.getTileColliders(rs, Math.round(geo.x - 0.5), Math.round(geo.z - 0.5)).filter((sh) => sh.poly).length, 0, 'Stale coop colliders are ignored after demolishing');
   r3.renderScene(rs, testRuntime, { mode: 'orbit', yaw: 0.2, pitch: -0.5, dist: 9 });
   assert.strictEqual(S.getColliderGeometryInfo().placedTileCount, 0, 'Colliders rebuilt without the demolished coop');
+}
+
+// Carroça de mão: desenhada solta e segurada (1ª e 3ª pessoa) e a mira acerta o próprio modelo
+{
+  const S = sandbox.ValeDourado.STATE;
+  const CRT = sandbox.ValeDourado.CART;
+  assert.ok(CRT && typeof CRT.stepHeld === 'function', 'CART module missing');
+  const cs = S.createNewGameState();
+  cs.npcStates = {};
+  cs.animalStates = {};
+  CRT.ensureCart(cs);
+  const cart = cs.cart;
+  const [gx, gy] = CRT.gripPoint(cart);
+  cs.player.x = gx;
+  cs.player.y = gy;
+  const rt = Object.assign({}, testRuntime, { cartHeld: false, cartLift: 0, cartHandBob: 0, cartEffort: 0, targetTile3D: null });
+  const base = { mode: 'first', yaw: cart.rot, pitch: 0, dist: 9.5 };
+  const eye = r3.debugCameraVectors(cs, base).eye;
+  const aimCart = (P) => {
+    const dx = P[0] - eye[0], dy = P[1] - eye[1], dz = P[2] - eye[2];
+    const cfg = Object.assign({}, base, { yaw: Math.atan2(dx, -dz), pitch: Math.atan2(dy, Math.hypot(dx, dz)) });
+    r3.renderScene(cs, rt, cfg);
+    return r3.raycastTarget(480, 300, cs);
+  };
+  // Meio da caçamba (assoalho) e uma roda: os dois selecionam a carroça
+  const bed = aimCart([cart.x + 0.5, 0.42, cart.y + 0.5]);
+  assert.ok(bed && bed.kind === 'cart', `Aiming at the cart bed must select the cart (got ${JSON.stringify(bed && bed.kind)})`);
+  assert.ok(bed.box && bed.box[4] - bed.box[1] > 0.6, 'Cart outline wraps the whole model');
+  const wheelPos = CRT.toWorld(cart.x, cart.y, cart.rot, CRT.GEOM.track + 0.01, 0);
+  const wheel = aimCart([wheelPos[0] + 0.5, 0.22, wheelPos[1] + 0.5]);
+  assert.ok(wheel && wheel.kind === 'cart', 'Aiming at a wheel selects the cart');
+  // Segurando: varais nas mãos, braços em 1ª pessoa e personagem de frente para a caçamba em 3ª
+  const before = drawCalls;
+  rt.cartHeld = true;
+  rt.cartLift = 1;
+  rt.walkPhase = 3;
+  r3.renderScene(cs, rt, base);
+  r3.renderScene(cs, rt, { mode: 'orbit', yaw: cart.rot, pitch: -0.5, dist: 9 });
+  assert.ok(drawCalls > before, 'Held cart scene should draw');
+  assert.ok(Number.isFinite(r3.groundHeightAt(cs, cart.x + 0.5, cart.y + 0.5)), 'Ground height for cart dust');
 }
 
 console.log(`Browser + 1st-Person Pointer Lock + PBR V2Fun 3D/360 + GLB test OK: ${Object.keys(ITEMS).length} itens, ${A3D.ASSET_SPECS.length} ativos GLB e ${drawCalls} draw calls!`);
