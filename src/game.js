@@ -3,6 +3,7 @@
 
   const { DATA, WORLD, STATE, AUDIO, SPRITES } = root.ValeDourado;
   const RANCH = root.ValeDourado.RANCH;
+  const CART = root.ValeDourado.CART;
   const {
     TILE_SIZE,
     RENDER_SCALE,
@@ -171,16 +172,39 @@
     activeNpcId: null,
     fishing: null,
     passingOut: false,
-    npcTimers: { pedro: 2, marina: 3, luna: 1.5 }
+    npcTimers: { pedro: 2, marina: 3, luna: 1.5 },
+    // Carroça de mão (o renderer lê cartHeld / cartLift / cartHandBob / cartEffort)
+    cartHeld: false,
+    cartLift: 0,        // 0 = varais no chão, 1 = nas mãos
+    cartHandBob: 0,
+    cartEffort: 0,      // força do empurrão (mãos avançam na 1ª pessoa)
+    cartStepped: false, // a física da carroça já rodou neste quadro
+    cartGlide: null,    // jogador deslizando até os varais ao pegar
+    cartAlign: 0,       // segundos alinhando o olhar com a carroça ao pegar
+    cartRamp: 1,        // arranque: começa pesado e embala
+    cartBumpCd: 0,
+    cartRattle: 0,
+    cartDropPending: false,
+    cartSettleTimer: 0,
+    cartSteerYaw: 0     // direção da carroça no modo 2D (sem mouse)
   };
 
   function loadOrInitState() {
+    let loaded = null;
     try {
       const saved = localStorage.getItem(STATE.SAVE_KEY);
-      const parsed = STATE.deserializeState(saved);
-      if (parsed) return parsed;
+      loaded = STATE.deserializeState(saved);
     } catch (_) {}
-    return STATE.createNewGameState();
+    return withCart(loaded || STATE.createNewGameState());
+  }
+
+  // Todo jogo tem a carroça de mão (saves antigos ganham uma na frente da casa)
+  function withCart(st) {
+    if (CART) {
+      CART.ensureCart(st);
+      CART.settleCart(st, st.cart);
+    }
+    return st;
   }
 
   function saveGame(silent = true) {
@@ -1307,7 +1331,8 @@
         resetBtn.textContent = 'Confirmar Novo Jogo?';
         return;
       }
-      state = STATE.createNewGameState();
+      releaseCart(true);
+      state = withCart(STATE.createNewGameState());
       saveGame(true);
       closeModal();
       renderHud();
@@ -1508,6 +1533,13 @@
           <kbd>Clique Direito</kbd> ou <kbd>E</kbd>: Interagir, colher, plantar semente, comer ou conversar<br>
           <kbd>Scroll</kbd> ou <kbd>1</kbd>–<kbd>9</kbd>, <kbd>0</kbd>: Trocar item na mão • <kbd>F5</kbd>: Alternar visão<br>
           <kbd>I</kbd>: Mochila • <kbd>C</kbd>: Fabricar • <kbd>Tab</kbd>: Diário • <kbd>G</kbd>: Estúdio 3D
+        </div>
+        <div class="help-card">
+          <h3>🛒 Carroça de Mão</h3>
+          Fica na frente da casa, ao lado da <b>Caixa de Entregas</b>.<br>
+          Mire nos <b>varais</b> (a frente dela) e aperte <kbd>E</kbd> para segurar.<br>
+          <kbd>W</kbd>: Empurrar • <kbd>S</kbd>: Puxar • <kbd>Mouse</kbd>: Virar • <kbd>E</kbd>: Soltar<br>
+          Solta, ela rola no embalo — dá para empurrar com o corpo (de lado as rodas travam; pela ponta dos varais ela gira).
         </div>
         <div class="help-card">
           <h3>Como Começar</h3>
@@ -2054,6 +2086,7 @@
   }
 
   function performNewDay(passedOut) {
+    releaseCart(true);
     const summary = STATE.advanceToNextDay(state, { passedOut });
     runtime.cam.yaw = 2.68;
     runtime.cam.pitch = -0.10;
@@ -2352,6 +2385,11 @@
     if (!inBounds(tx, ty)) return false;
     const exact = !!(hit && hit.kind);
 
+    // 0. Carroça de mão: segura pelos varais
+    if (CART && state.cart && (exact ? hit.kind === 'cart' : CART.isPointInCart(state.cart, tx, ty, 0.35))) {
+      return grabCart();
+    }
+
     // 1. NPC
     const npcId = exact ? (hit.kind === 'npc' ? hit.npcId : null) : findNpcNearTile(tx, ty);
     if (npcId && state.npcStates[npcId] && isWithinReach(state.npcStates[npcId].x, state.npcStates[npcId].y, 4.2)) {
@@ -2600,7 +2638,14 @@
   // getTargetTileForHighlight já devolve só alvos dentro do alcance (exato na 3D, tile vizinho na 2D)
   function performPrimaryAction() {
     if (!isGameplayActive()) return;
+    // Mãos ocupadas nos varais: nada de ferramenta
+    if (runtime.cartHeld) return;
     const hit = getTargetTileForHighlight();
+    // Ferramenta mirando na carroça: não acerta o chão embaixo dela (mão vazia segura os varais)
+    if (hit && hit.kind === 'cart' && state.inventory[state.selectedSlot]) {
+      runtime.swingTimer = 0.22;
+      return;
+    }
     if (hit) {
       const slot = state.inventory[state.selectedSlot];
       const def = slot ? ITEMS[slot.id] : null;
@@ -2619,6 +2664,10 @@
 
   function performSecondaryAction() {
     if (!isGameplayActive()) return;
+    if (runtime.cartHeld) {
+      releaseCart();
+      return;
+    }
     const hit = getTargetTileForHighlight();
     if (hit) {
       if (tryInteractAt(hit.x, hit.y, hit)) return;
@@ -2634,6 +2683,10 @@
 
   function triggerInteractKey() {
     if (isUiBlocked()) return;
+    if (runtime.cartHeld) {
+      releaseCart();
+      return;
+    }
     const hit = getTargetTileForHighlight();
     if (hit && tryInteractAt(hit.x, hit.y, hit)) return;
     // Na 3D só vale o que a mira acerta; procurar em volta do jogador é coisa do modo 2D (sem mira)
@@ -2658,8 +2711,17 @@
     if (runtime.keys.has('KeyA') || runtime.keys.has('ArrowLeft')) mx -= 1;
     if (runtime.keys.has('KeyD') || runtime.keys.has('ArrowRight')) mx += 1;
 
+    const holdingCart = !!(runtime.cartHeld && CART && state.cart);
+    // Indo até os varais (logo depois de pegar): o corpo ainda não responde
+    if (holdingCart && runtime.cartGlide) {
+      runtime.walkPhase = 0;
+      return;
+    }
+
     if (mx === 0 && my === 0) {
       runtime.walkPhase = 0;
+      // Parou com a carroça: o próximo arranque volta a ser pesado
+      if (holdingCart) runtime.cartRamp = Math.max(0.45, runtime.cartRamp - dt * 3);
       return;
     }
 
@@ -2679,7 +2741,9 @@
       wy = rightY * mx + fwdY * (-my);
     }
 
-    if (runtime.cam.mode === 'first') {
+    // No 2D (sem mouse) a carroça segue para onde o jogador anda
+    if (holdingCart && runtime.cam.mode === '2d') runtime.cartSteerYaw = Math.atan2(wx, -wy);
+    if (runtime.cam.mode === 'first' || (holdingCart && runtime.cam.mode !== '2d')) {
       syncPlayerDirFromYaw();
     } else if (Math.abs(wx) > Math.abs(wy)) {
       state.player.dir = wx > 0 ? 'right' : 'left';
@@ -2694,13 +2758,35 @@
     const swimming = isPlayerInWater();
     const waterDrag = swimming ? 0.58 : 1.0;
     const totalBoost = foodBoost * sprintBoost * waterDrag;
-    const speed = 4.6 * totalBoost;
-    // Colisão no tamanho real (tronco, saia do pinheiro, pedra, poste...): desliza em volta em vez de travar
-    const moved = STATE.moveCircle(state, state.player.x, state.player.y, wx * speed * dt, wy * speed * dt, STATE.PLAYER_RADIUS, { npcs: true });
-    state.player.x = moved.x;
-    state.player.y = moved.y;
+    // Com a carroça: mais devagar e com arranque (começa pesado e embala em ~0,3 s)
+    let cartMul = 1;
+    if (holdingCart) {
+      runtime.cartRamp = Math.min(1, runtime.cartRamp + dt * 1.8);
+      cartMul = CART.HELD_SPEED_MUL * (0.55 + 0.45 * runtime.cartRamp);
+    }
+    const speed = 4.6 * totalBoost * cartMul;
+    const mdx = wx * speed * dt, mdy = wy * speed * dt;
+    if (holdingCart) {
+      // O corpo anda e a carroça vai junto (se ela travar, segura o jogador)
+      const p = STATE.moveCircle(state, state.player.x, state.player.y, mdx, mdy, STATE.PLAYER_RADIUS, { npcs: true });
+      heldCartStep(dt, p.x, p.y);
+    } else {
+      // Esbarrar na carroça solta empurra ela no ponto em que encostou; o corpo não atravessa
+      const cart = CART && state.cart;
+      if (cart) {
+        CART.pushByBody(state, cart, state.player.x, state.player.y, STATE.PLAYER_RADIUS, mdx, mdy, dt);
+        freeCartStep(dt);
+      }
+      // Colisão no tamanho real (tronco, saia do pinheiro, pedra, poste...): desliza em volta em vez de travar
+      const moved = STATE.moveCircle(state, state.player.x, state.player.y, mdx, mdy, STATE.PLAYER_RADIUS, {
+        npcs: true,
+        extraShapes: cart ? CART.getBlockShapes(cart) : null
+      });
+      state.player.x = moved.x;
+      state.player.y = moved.y;
+    }
 
-    runtime.walkPhase += dt * 21 * totalBoost;
+    runtime.walkPhase += dt * 21 * totalBoost * (holdingCart ? 0.8 : 1);
     // Entrou ou saiu da água: respingo + som
     const nowInWater = isPlayerInWater();
     if (nowInWater !== runtime.wasInWater) {
@@ -2768,6 +2854,205 @@
     }
   }
 
+  // -------------------- CARROÇA DE MÃO --------------------
+  // [E] mirando na carroça (perto dos varais) segura; [E] de novo solta. Segurando: W empurra, S puxa e o
+  // olhar vira a carroça (com peso). Solta, ela é empurrada pelo corpo e rola no embalo até parar.
+
+  function cartGroundY(wx, wz) {
+    return renderer3d && renderer3d.groundHeightAt ? renderer3d.groundHeightAt(state, wx, wz) : 0;
+  }
+
+  function grabCart() {
+    const cart = state.cart;
+    if (!CART || !cart || runtime.cartHeld) return false;
+    const res = CART.grab(state, cart, state.player.x, state.player.y);
+    if (!res.ok) {
+      showToast(res.reason === 'far'
+        ? '🛒 Segure a carroça pelos varais: vá até a frente dela.'
+        : '🛒 Não há espaço para segurar os varais aqui.');
+      return true;
+    }
+    runtime.cartHeld = true;
+    // Desliza até os varais e alinha o olhar com a carroça (sem tranco de câmera)
+    runtime.cartGlide = { t: 0, dur: 0.16, fromX: state.player.x, fromY: state.player.y, toX: res.x, toY: res.y };
+    runtime.cartAlign = runtime.cam.mode === '2d' ? 0 : 0.4;
+    runtime.cartSteerYaw = cart.rot;
+    runtime.cartRamp = 0.45;
+    runtime.cartDropPending = false;
+    runtime.swingTimer = 0;
+    runtime.equipDip = 1;
+    AUDIO.playCartGrab();
+    return true;
+  }
+
+  function releaseCart(silent = false) {
+    if (!runtime.cartHeld) return;
+    runtime.cartHeld = false;
+    runtime.cartGlide = null;
+    runtime.cartAlign = 0;
+    runtime.cartEffort = 0;
+    if (CART && state.cart) CART.release(state.cart);
+    runtime.equipDip = 1;
+    if (silent) {
+      runtime.cartLift = 0;
+      runtime.cartDropPending = false;
+    } else {
+      runtime.cartDropPending = true; // "toc" quando a ponteira encostar no chão
+    }
+  }
+
+  function heldCartStep(dt, px, py) {
+    const yaw = runtime.cam.mode === '2d' ? runtime.cartSteerYaw : runtime.cam.yaw;
+    const res = CART.stepHeld(state, state.cart, px, py, yaw, dt);
+    state.player.x = res.px;
+    state.player.y = res.py;
+    runtime.cartStepped = true;
+    onCartMotion(res, dt);
+    if (res.impact > 1.2) cartBump(res.impact);
+  }
+
+  function freeCartStep(dt) {
+    const res = CART.stepFree(state, state.cart, dt, { player: { x: state.player.x, y: state.player.y } });
+    runtime.cartStepped = true;
+    onCartMotion(res, dt);
+    if (res.impact > 0.8) cartBump(res.impact);
+  }
+
+  function cartDustColor(wx, wz) {
+    const tx = Math.floor(wx), ty = Math.floor(wz);
+    const t = inBounds(tx, ty) ? state.tiles[ty][tx] : null;
+    if (STATE.getSeasonName(state) === 'Inverno' && t !== TILES.PATH && t !== TILES.DIRT) return [0.92, 0.95, 0.98];
+    if (t === TILES.DIRT || t === TILES.PATH || t === TILES.BRIDGE || t === TILES.PIER) return [0.74, 0.62, 0.46];
+    return [0.58, 0.66, 0.40];
+  }
+
+  // Poeira (ou lascas de grama) saindo do chão em (wx, wz) do mundo 3D
+  function spawnCartDust(wx, wz, count, power) {
+    if (!renderer3d || runtime.cam.mode === '2d') return;
+    const room = 150 - runtime.particles3D.length;
+    const n = Math.min(count, room);
+    if (n <= 0) return;
+    const gy = cartGroundY(wx, wz) + 0.03;
+    const col = cartDustColor(wx, wz);
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const sp = (0.12 + Math.random() * 0.35) * power;
+      const shade = 0.9 + Math.random() * 0.15;
+      runtime.particles3D.push({
+        x: wx + Math.cos(a) * 0.06,
+        y: gy,
+        z: wz + Math.sin(a) * 0.06,
+        vx: Math.cos(a) * sp,
+        vy: 0.25 + Math.random() * 0.4 * power,
+        vz: Math.sin(a) * sp,
+        gravity: 1.4,
+        life: 0.45 + Math.random() * 0.3,
+        maxLife: 0.75,
+        color: [col[0] * shade, col[1] * shade, col[2] * shade],
+        size: 0.03 + Math.random() * 0.03
+      });
+    }
+  }
+
+  // Pontos onde cada roda toca o chão (mundo 3D)
+  function cartWheelContacts() {
+    const cart = state.cart;
+    const G = CART.GEOM;
+    const l = CART.toWorld(cart.x, cart.y, cart.rot, -G.track, 0);
+    const r = CART.toWorld(cart.x, cart.y, cart.rot, G.track, 0);
+    return [[l[0] + 0.5, l[1] + 0.5], [r[0] + 0.5, r[1] + 0.5]];
+  }
+
+  // Barulho das rodas, poeira ao embalar e na derrapagem
+  function onCartMotion(res, dt) {
+    if (!res || !(dt > 0)) return;
+    const speed = CART.speedOf(state.cart);
+    runtime.cartRattle += Math.abs(res.roll || 0);
+    const rattleStep = 0.34 + Math.random() * 0.12;
+    if (runtime.cartRattle > rattleStep) {
+      runtime.cartRattle = 0;
+      if (speed > 0.25) AUDIO.playCartRattle(speed / 3);
+    }
+    const skidSpeed = (res.skid || 0) / dt;
+    const dustRate = Math.max(0, speed - 1.6) * 2.2 + Math.max(0, skidSpeed - 0.5) * 6;
+    if (dustRate > 0) {
+      for (const [wx, wz] of cartWheelContacts()) {
+        if (Math.random() < dustRate * dt) spawnCartDust(wx, wz, 1 + (skidSpeed > 0.8 ? 1 : 0), 0.6 + Math.min(1, speed / 3));
+      }
+    }
+  }
+
+  function cartBump(impact) {
+    if (runtime.cartBumpCd > 0) return;
+    runtime.cartBumpCd = 0.4;
+    const k = Math.min(1, impact / 3.2);
+    AUDIO.playCartBump(k);
+    for (const [wx, wz] of cartWheelContacts()) spawnCartDust(wx, wz, 3 + Math.round(k * 5), 0.8 + k);
+    if (runtime.cartHeld) {
+      // O tranco chega nos braços: a câmera afunda um tiquinho
+      runtime.cam.landDip = Math.max(runtime.cam.landDip || 0, 0.012 + 0.03 * k);
+      runtime.cartEffort = 1;
+    }
+  }
+
+  function updateCart(dt) {
+    const cart = state.cart;
+    if (!CART || !cart) return;
+    runtime.cartBumpCd = Math.max(0, runtime.cartBumpCd - dt);
+
+    if (runtime.cartHeld && runtime.cartGlide) {
+      // Indo até os varais
+      const g = runtime.cartGlide;
+      g.t = Math.min(g.dur, g.t + dt);
+      const k = g.t / g.dur;
+      const e = k * k * (3 - 2 * k);
+      state.player.x = g.fromX + (g.toX - g.fromX) * e;
+      state.player.y = g.fromY + (g.toY - g.fromY) * e;
+      if (g.t >= g.dur) runtime.cartGlide = null;
+      runtime.cartStepped = true;
+    }
+    if (!runtime.cartStepped) {
+      // Ninguém mexeu neste quadro: segurando, ela ainda vira com o olhar; solta, segue no embalo
+      if (runtime.cartHeld) heldCartStep(dt, state.player.x, state.player.y);
+      else freeCartStep(dt);
+    }
+    runtime.cartStepped = false;
+
+    // Jogador separado da carroça (teleporte, desmaio...): solta
+    if (runtime.cartHeld && !runtime.cartGlide) {
+      const [gx, gy] = CART.gripPoint(cart);
+      if (Math.hypot(state.player.x - gx, state.player.y - gy) > 0.6) releaseCart(true);
+    }
+
+    // Olhar alinhando com a carroça logo depois de pegar
+    if (runtime.cartAlign > 0) {
+      runtime.cartAlign = Math.max(0, runtime.cartAlign - dt);
+      const diff = CART.wrapAngle(cart.rot - runtime.cam.yaw);
+      runtime.cam.yaw += diff * (1 - Math.exp(-dt * 12));
+    }
+
+    // Varais sobem (segurando) e descem (soltou) com um "toc" no chão
+    const liftTarget = runtime.cartHeld ? 1 : 0;
+    runtime.cartLift += (liftTarget - runtime.cartLift) * (1 - Math.exp(-dt * (runtime.cartHeld ? 12 : 8)));
+    if (runtime.cartDropPending && runtime.cartLift < 0.08) {
+      runtime.cartDropPending = false;
+      runtime.cartLift = 0;
+      AUDIO.playCartDrop();
+      const tip = CART.toWorld(cart.x, cart.y, cart.rot, 0, CART.GEOM.tipZ);
+      spawnCartDust(tip[0] + 0.5, tip[1] + 0.5, 6, 0.7);
+    }
+    runtime.cartHandBob = runtime.cartHeld && runtime.walkPhase > 0 ? Math.sin(runtime.walkPhase * 0.42) * 0.014 : 0;
+    const effortTarget = runtime.cartHeld ? Math.min(1, CART.speedOf(cart) / 2.4) : 0;
+    runtime.cartEffort += (effortTarget - runtime.cartEffort) * (1 - Math.exp(-dt * 6));
+
+    // De vez em quando: se algo foi construído em cima dela (ou o save trouxe ela presa), ela sai dali
+    runtime.cartSettleTimer -= dt;
+    if (runtime.cartSettleTimer <= 0) {
+      runtime.cartSettleTimer = 2;
+      if (!runtime.cartHeld && !CART.isMoving(cart)) CART.settleCart(state, cart);
+    }
+  }
+
   function updateNpcs(dt) {
     for (const [id, npc] of Object.entries(NPCS)) {
       runtime.npcTimers[id] -= dt;
@@ -2783,7 +3068,7 @@
         const nx = pos.x + dx;
         const ny = pos.y + dy;
         const distHome = Math.hypot(nx - npc.homeX, ny - npc.homeY);
-        if (distHome <= 2.2 && !STATE.isTileBlockedForMovement(state, nx, ny, { npc: true }) && !STATE.isTileOccupiedByEntity(state, nx, ny)) {
+        if (distHome <= 2.2 && !STATE.isTileBlockedForMovement(state, nx, ny, { npc: true }) && !STATE.isTileOccupiedByEntity(state, nx, ny) && !isInCart(nx, ny, 0.3)) {
           pos.x = nx;
           pos.y = ny;
         }
@@ -2823,18 +3108,44 @@
     const nx = ani.x + (dx / d) * step, ny = ani.y + (dy / d) * step;
     ani.rotY = Math.atan2(-dx, dy);
     ani.moving = true;
-    if (!STATE.isTileBlockedForMovement(state, Math.round(nx), Math.round(ny), { npc: true })) {
+    const blockedAt = (x, y) => STATE.isTileBlockedForMovement(state, Math.round(x), Math.round(y), { npc: true }) || isInCart(x, y, 0.2);
+    if (!blockedAt(nx, ny)) {
       ani.x = nx;
       ani.y = ny;
     } else {
       // Contorna pelo eixo livre
       const sx = ani.x + Math.sign(dx) * step;
       const sy = ani.y + Math.sign(dy) * step;
-      if (Math.abs(dx) > 0.05 && !STATE.isTileBlockedForMovement(state, Math.round(sx), Math.round(ani.y), { npc: true })) ani.x = sx;
-      else if (Math.abs(dy) > 0.05 && !STATE.isTileBlockedForMovement(state, Math.round(ani.x), Math.round(sy), { npc: true })) ani.y = sy;
+      if (Math.abs(dx) > 0.05 && !blockedAt(sx, ani.y)) ani.x = sx;
+      else if (Math.abs(dy) > 0.05 && !blockedAt(ani.x, sy)) ani.y = sy;
     }
     ani.walkPhase = (ani.walkPhase || 0) + dt * 2.6;
     return true;
+  }
+
+  function isInCart(x, y, pad = 0) {
+    return !!(CART && state.cart && CART.isPointInCart(state.cart, x, y, pad));
+  }
+
+  // A carroça chegou em cima do bicho: ele sai da frente (para longe do meio da carroça)
+  function nudgeAnimalOutOfCart(ani, dt) {
+    if (!isInCart(ani.x, ani.y, 0.15)) return;
+    const cart = state.cart;
+    const [lx, lz] = CART.toLocal(cart, ani.x, ani.y);
+    // Sai pelo lado mais perto (de lado ou pela frente/trás)
+    const side = Math.abs(lx) / 0.5 > Math.abs(lz - 0.3) / 0.9;
+    const dir = side
+      ? CART.toWorld(0, 0, cart.rot, lx >= 0 ? 1 : -1, 0)
+      : CART.toWorld(0, 0, cart.rot, 0, lz >= 0.3 ? 1 : -1);
+    const step = 2.4 * dt;
+    const nx = ani.x + dir[0] * step, ny = ani.y + dir[1] * step;
+    if (!STATE.isTileBlockedForMovement(state, Math.round(nx), Math.round(ny), { npc: true })) {
+      ani.x = nx;
+      ani.y = ny;
+      ani.rotY = Math.atan2(-dir[0], dir[1]);
+      ani.moving = true;
+      ani.walkPhase = (ani.walkPhase || 0) + dt * 5;
+    }
   }
 
   function updateAnimals(dt) {
@@ -2846,6 +3157,7 @@
     }
     for (const ani of Object.values(state.animalStates || {})) {
       const def = (ANIMALS && ANIMALS[ani.species]) || { speed: 0.6, canSwim: false };
+      if (!ani.inside) nudgeAnimalOutOfCart(ani, dt);
       if (ani.owned && updateOwnedAnimalShelter(ani, def, dt, outsideTime, geoById)) continue;
       ani.pauseTimer = (ani.pauseTimer || 0) - dt;
       if (ani.pauseTimer <= 0) {
@@ -2879,8 +3191,9 @@
       const blocked = STATE.isTileBlockedForMovement(state, tx, ty, { npc: !def.canSwim });
       const distNext = Math.hypot(nx - ani.homeX, ny - ani.homeY);
       const nearPlayer = Math.hypot(nx - state.player.x, ny - state.player.y) < 0.75;
+      const intoCart = isInCart(nx, ny, 0.25);
 
-      if (blocked || distNext > (ani.radius || 3.2) || nearPlayer) {
+      if (blocked || distNext > (ani.radius || 3.2) || nearPlayer || intoCart) {
         ani.rotY = rotY + Math.PI * (0.65 + Math.random() * 0.7);
         ani.pauseTimer = Math.min(ani.pauseTimer, 0.5);
         ani.moving = false;
@@ -3104,7 +3417,8 @@
     }
     if (isUiBlocked()) return;
 
-    if (runtime.keys.has('Space') && runtime.onGround) {
+    // Com as mãos nos varais não dá para pular
+    if (runtime.keys.has('Space') && runtime.onGround && !runtime.cartHeld) {
       runtime.jumpVy = 4.35;
       runtime.onGround = false;
     }
@@ -3118,6 +3432,7 @@
     }
 
     movePlayer(dt);
+    updateCart(dt);
     updateNpcs(dt);
     updateAnimals(dt);
 
@@ -3340,6 +3655,17 @@
       }
     }
 
+    // Carroça: [E] só quando a mira acerta nela (perto dos varais segura; longe, diz onde pegar)
+    if (CART && state.cart && runtime.targetTile3D && runtime.targetTile3D.kind === 'cart') {
+      const cart = state.cart;
+      const pt = renderer3d.projectToScreen(cart.x + 0.5, 1.05, cart.y + 0.5);
+      if (pt) {
+        drawWorldTag(pt.x, pt.y, CART.canGrab(cart, state.player.x, state.player.y)
+          ? '[E] 🛒 Segurar a carroça'
+          : '🛒 Carroça — segure pelos varais (na frente)');
+      }
+    }
+
     // Dicas contextuais [E] projetadas sobre pontos principais
     for (const f of getNearbyFurniture(2.4)) {
       const pt = renderer3d.projectToScreen(f.x + 0.5, f.h, f.y + 0.5);
@@ -3406,6 +3732,11 @@
       drawWorldTag(viewW / 2, viewH / 2 + 8, '🖱️ Clique na tela para jogar em 1ª Pessoa (ESC abre Pausa)');
     }
 
+    // Segurando a carroça: lembrete dos controles acima da barra de itens
+    if (runtime.cartHeld && !isUiBlocked()) {
+      drawWorldTag(viewW / 2, viewH - 132, '🛒 W empurra • S puxa • Mouse vira • [E] solta');
+    }
+
     // Chuva leve na tela em dias chuvosos
     if (state.weather === 'rainy') {
       ctx.strokeStyle = 'rgba(180, 226, 255, 0.42)';
@@ -3424,7 +3755,7 @@
 
   function render() {
     if (renderer3d && runtime.cam.mode !== '2d') {
-      runtime.targetTile3D = !isUiBlocked() ? getTargetTileForHighlight() : null;
+      runtime.targetTile3D = !isUiBlocked() && !runtime.cartHeld ? getTargetTileForHighlight() : null;
       updateBuildPreview();
       renderer3d.renderScene(state, runtime, runtime.cam);
       render3DOverlay();
@@ -3666,6 +3997,45 @@
           ctx.fill();
           ctx.restore();
           if (nearAni) drawWorldTag(cx, cy - rh - 10, `💕 ${animalTagText(ani, false)}`);
+        }
+      });
+    }
+
+    // Carroça de mão vista de cima (girada no próprio eixo)
+    if (CART && state.cart) {
+      const cart = state.cart;
+      drawQueue.push({
+        sortY: (cart.y + 0.6) * TILE_SIZE,
+        draw: () => {
+          const G = CART.GEOM;
+          const T = TILE_SIZE;
+          ctx.save();
+          ctx.translate((cart.x + 0.5) * T, (cart.y + 0.5) * T);
+          ctx.rotate(cart.rot);
+          ctx.fillStyle = 'rgba(30, 20, 10, 0.22)';
+          ctx.beginPath();
+          ctx.ellipse(0, 0.25 * T, 0.6 * T, 0.95 * T, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#4a2a14';
+          for (const sx of [-1, 1]) ctx.fillRect((sx * G.shaftX - 0.03) * T, G.bedZ1 * T, 0.06 * T, (G.tipZ - G.bedZ1) * T);
+          ctx.fillStyle = '#3a3b3e';
+          for (const sx of [-1, 1]) ctx.fillRect((sx * G.track - 0.045) * T, -G.wheelR * T, 0.09 * T, G.wheelR * 2 * T);
+          ctx.fillStyle = '#6b4020';
+          ctx.fillRect(-G.bedHalfW * T, G.bedZ0 * T, G.bedHalfW * 2 * T, (G.bedZ1 - G.bedZ0) * T);
+          ctx.fillStyle = '#a26a3a';
+          ctx.fillRect((-G.bedHalfW + 0.05) * T, (G.bedZ0 + 0.05) * T, (G.bedHalfW - 0.05) * 2 * T, (G.bedZ1 - G.bedZ0 - 0.1) * T);
+          ctx.strokeStyle = 'rgba(70, 40, 18, 0.55)';
+          ctx.lineWidth = 1;
+          for (let i = 1; i < 5; i++) {
+            const x = (-G.bedHalfW + 0.05 + ((G.bedHalfW - 0.05) * 2 * i) / 5) * T;
+            ctx.beginPath();
+            ctx.moveTo(x, (G.bedZ0 + 0.05) * T);
+            ctx.lineTo(x, (G.bedZ1 - 0.05) * T);
+            ctx.stroke();
+          }
+          ctx.restore();
+          const near = Math.hypot(cart.x - state.player.x, cart.y - state.player.y) < 2.2;
+          if (near && !runtime.cartHeld) drawWorldTag((cart.x + 0.5) * T, (cart.y - 0.4) * T, '[E] 🛒 Carroça');
         }
       });
     }

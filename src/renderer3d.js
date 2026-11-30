@@ -1,7 +1,7 @@
 (function (root) {
   'use strict';
 
-  const { DATA, STATE, SPRITES, ASSETS3D, WORLD, FARM_MODELS, ANIMAL_MODELS, FOOD_MODELS, RANCH } = root.ValeDourado;
+  const { DATA, STATE, SPRITES, ASSETS3D, WORLD, FARM_MODELS, ANIMAL_MODELS, FOOD_MODELS, RANCH, CART } = root.ValeDourado;
   // Filhotes do rancho são desenhados menores e crescem dia a dia
   function animalGrowth(ani) {
     return RANCH && RANCH.getGrowthScale ? RANCH.getGrowthScale(ani) : 1;
@@ -975,6 +975,26 @@
       }
     }
 
+    // Cola outro builder girado por uma matriz 3x3 (linhas) e deslocado: peças inclinadas (raios, aros)
+    appendRotated(other, m, ox = 0, oy = 0, oz = 0, scale = 1) {
+      const v = other.verts;
+      for (let i = 0; i < v.length; i += 13) {
+        const x = v[i] * scale, y = v[i + 1] * scale, z = v[i + 2] * scale;
+        const nx = v[i + 3], ny = v[i + 4], nz = v[i + 5];
+        this.verts.push(
+          m[0] * x + m[1] * y + m[2] * z + ox,
+          m[3] * x + m[4] * y + m[5] * z + oy,
+          m[6] * x + m[7] * y + m[8] * z + oz,
+          m[0] * nx + m[1] * ny + m[2] * nz,
+          m[3] * nx + m[4] * ny + m[5] * nz,
+          m[6] * nx + m[7] * ny + m[8] * nz,
+          v[i + 6], v[i + 7],
+          v[i + 8], v[i + 9], v[i + 10],
+          v[i + 11], v[i + 12]
+        );
+      }
+    }
+
     build(gl) {
       const data = new Float32Array(this.verts);
       // Caixa delimitadora (AABB) para frustum culling dos chunks do mundo aberto
@@ -1391,6 +1411,19 @@
 
     if (assetId === 'watering_can_3d') return buildToolMeshBuilder('watering_can');
 
+    if (assetId === 'hand_cart') {
+      // Parada, com a ponteira dos varais no chão (mesma pose do jogo), centrada no pedestal
+      const G = CART_GEOM;
+      const S = 1.15;
+      const tipR = Math.hypot(CART_TIP_BOTTOM_Y, G.tipZ);
+      const restPitch = Math.atan2(CART_TIP_BOTTOM_Y, G.tipZ) - Math.asin(-G.wheelR / tipR);
+      const cz = -(G.tipZ + G.bedZ0) * 0.5 * S;
+      mb.appendRotated(buildCartBodyBuilder(), rotXMat(restPitch), 0, G.wheelR * S, cz, S);
+      mb.appendRotated(buildCartWheelBuilder(-1), rotXMat(0.3), -G.track * S, G.wheelR * S, cz, S);
+      mb.appendRotated(buildCartWheelBuilder(1), rotXMat(0.3), G.track * S, G.wheelR * S, cz, S);
+      return mb;
+    }
+
     if (assetId === 'sprinkler_3d') {
       mb.setMat(MAT.ROUGH_STONE);
       mb.addCone(0, 0, 0, 0.22, 0.17, 0.14, 8, [0.56, 0.55, 0.52]);
@@ -1535,6 +1568,164 @@
       mb.setMat(MAT.GLOSSY_FRUIT);
       mb.addSphere(0, 0.42, 0.16, 0.045, 0.045, 0.045, 5, 8, [0.90, 0.26, 0.20]);
     }
+    return mb;
+  }
+
+  // -------------------- CARROÇA DE MÃO (referência: Pacotes/image.png) --------------------
+  // Carcaça com origem no meio do eixo das rodas (na altura do eixo) e +Z apontando para os varais.
+  // Cada roda tem origem no próprio centro e o eixo em X; a tampa do cubo fica sempre para fora.
+  // As medidas vêm de CART.GEOM (mesma geometria da física e da colisão).
+  const CART_GEOM = (CART && CART.GEOM) || {
+    wheelR: 0.30, track: 0.46, wheelW: 0.07, bedHalfW: 0.37, bedZ0: -0.52, bedZ1: 0.44,
+    shaftX: 0.21, tipZ: 1.28, handleZ: 1.16, holdZ: 1.40
+  };
+  const CART_SHAFT_Y = 0.06;       // meio dos varais, acima do eixo
+  const CART_TIP_BOTTOM_Y = 0.025; // fundo da ponteira de ferro (encosta no chão com a carroça parada)
+  const CART_HAND_H = 0.42;        // altura das mãos de quem segura
+  const CART_WOOD = [0.56, 0.35, 0.18];
+  const CART_WOOD_DARK = [0.42, 0.25, 0.13];
+  const CART_WOOD_LIGHT = [0.65, 0.43, 0.24];
+  const CART_IRON = [0.29, 0.30, 0.32];
+  const CART_RIVET = [0.52, 0.53, 0.55];
+  const CART_LEATHER = [0.36, 0.21, 0.11];
+
+  function rotXMat(a) {
+    const c = Math.cos(a), s = Math.sin(a);
+    return [1, 0, 0, 0, c, -s, 0, s, c];
+  }
+
+  function rotZMat(a) {
+    const c = Math.cos(a), s = Math.sin(a);
+    return [c, -s, 0, s, c, 0, 0, 0, 1];
+  }
+
+  function buildCartBodyBuilder() {
+    const G = CART_GEOM;
+    const mb = new MeshBuilder(MAT.ROUGH_WOOD);
+    const W = G.bedHalfW;
+    const z0 = G.bedZ0, z1 = G.bedZ1;
+    const len = z1 - z0, zc = (z0 + z1) / 2;
+
+    // Eixo de ferro e mancais presos nos varais
+    mb.setMat(MAT.CAST_IRON);
+    mb.addBox(0, 0, 0, G.track * 2 - 0.03, 0.045, 0.045, CART_IRON);
+    for (const sx of [-1, 1]) mb.addBox(sx * G.shaftX, 0.025, 0, 0.085, 0.05, 0.10, CART_IRON);
+
+    // Varais: correm por baixo da caçamba e saem na frente (pegada de couro e ponteira de ferro)
+    const shaftZ0 = z0 + 0.02, shaftZ1 = G.tipZ - 0.06;
+    for (const sx of [-1, 1]) {
+      const x = sx * G.shaftX;
+      mb.setMat(MAT.VARNISHED_WOOD);
+      mb.addBox(x, CART_SHAFT_Y, (shaftZ0 + shaftZ1) / 2, 0.055, 0.055, shaftZ1 - shaftZ0, CART_WOOD_DARK);
+      mb.setMat(MAT.ROUGH_LEATHER);
+      mb.addBox(x, CART_SHAFT_Y, G.handleZ - 0.01, 0.066, 0.066, 0.14, CART_LEATHER);
+      mb.setMat(MAT.CAST_IRON);
+      mb.addBox(x, CART_SHAFT_Y, G.tipZ - 0.035, 0.07, 0.07, 0.07, CART_IRON);
+      mb.addBox(x, CART_SHAFT_Y, z1 + 0.10, 0.064, 0.064, 0.03, CART_IRON);
+      mb.addBox(x, CART_SHAFT_Y, 0.80, 0.064, 0.064, 0.03, CART_IRON);
+    }
+
+    // Barra de ferro entre os varais com a argola de engate
+    mb.setMat(MAT.CAST_IRON);
+    mb.addBox(0, CART_SHAFT_Y + 0.004, 0.98, G.shaftX * 2, 0.028, 0.028, CART_IRON);
+    const ringSeg = new MeshBuilder(MAT.CAST_IRON);
+    ringSeg.addBox(0, 0.036, 0, 0.014, 0.012, 0.03, CART_IRON);
+    for (let i = 0; i < 10; i++) {
+      mb.appendRotated(ringSeg, rotXMat((i / 10) * Math.PI * 2), 0, CART_SHAFT_Y - 0.03, 1.0);
+    }
+
+    // Assoalho de tábuas (alternando o tom da madeira) e travessas por baixo
+    mb.setMat(MAT.ROUGH_WOOD);
+    const planks = 5, pw = (W * 2) / planks;
+    for (let i = 0; i < planks; i++) {
+      mb.addBox(-W + pw * (i + 0.5), 0.11, zc, pw - 0.008, 0.04, len - 0.01, i % 2 ? CART_WOOD : CART_WOOD_LIGHT);
+    }
+    for (const z of [z0 + 0.06, z1 - 0.06]) mb.addBox(0, 0.075, z, W * 2, 0.03, 0.06, CART_WOOD_DARK);
+
+    // Laterais: duas tábuas cheias + corrimão no alto, preso nos postes (o vão dá o ar de grade)
+    const boardH = 0.088;
+    const sideBoards = [0.18, 0.285];
+    for (const sx of [-1, 1]) {
+      const x = sx * (W - 0.0175);
+      sideBoards.forEach((y, k) => mb.addBox(x, y, zc, 0.035, boardH, len, k ? CART_WOOD : CART_WOOD_LIGHT));
+      mb.addBox(x, 0.43, zc, 0.04, 0.045, len + 0.02, CART_WOOD_DARK);
+    }
+    // Traseira fechada e frente mais baixa
+    for (const y of [0.18, 0.285, 0.39]) mb.addBox(0, y, z0 + 0.0175, W * 2 - 0.07, boardH, 0.035, CART_WOOD);
+    for (const y of sideBoards) mb.addBox(0, y, z1 - 0.0175, W * 2 - 0.07, boardH, 0.035, CART_WOOD_LIGHT);
+
+    // Postes (passam um pouco do corrimão) nos cantos e no meio de cada lado
+    const posts = [z0 + 0.02, zc, z1 - 0.02];
+    for (const sx of [-1, 1]) {
+      for (const z of posts) mb.addBox(sx * (W + 0.018), 0.30, z, 0.04, 0.42, 0.05, CART_WOOD_DARK);
+    }
+
+    // Ferragens: cinta na base das laterais, cantoneiras nos cantos e rebites
+    mb.setMat(MAT.CAST_IRON);
+    for (const sx of [-1, 1]) {
+      mb.addBox(sx * (W + 0.004), 0.135, zc, 0.012, 0.03, len + 0.02, CART_IRON);
+      for (const z of [z0 + 0.02, z1 - 0.02]) {
+        const inward = z < zc ? 1 : -1;
+        for (const y of [0.18, 0.36]) {
+          mb.addBox(sx * (W + 0.041), y, z + inward * 0.03, 0.008, 0.05, 0.13, CART_IRON);
+          mb.addBox(sx * (W - 0.06), y, z - inward * 0.028, 0.12, 0.05, 0.008, CART_IRON);
+        }
+      }
+      for (const z of posts) {
+        mb.addBox(sx * (W + 0.041), 0.43, z, 0.008, 0.06, 0.07, CART_IRON);
+      }
+    }
+    mb.setMat(MAT.BRUSHED_STEEL);
+    for (const sx of [-1, 1]) {
+      for (const z of [z0 + 0.06, z1 - 0.06]) {
+        for (const y of [0.18, 0.36]) mb.addBox(sx * (W + 0.047), y, z, 0.008, 0.014, 0.014, CART_RIVET);
+      }
+    }
+    return mb;
+  }
+
+  // outward = +1 roda direita (tampa em +X), -1 roda esquerda
+  function buildCartWheelBuilder(outward) {
+    const G = CART_GEOM;
+    const R = G.wheelR, W = G.wheelW;
+    const mb = new MeshBuilder(MAT.ROUGH_WOOD);
+    const SEG = 18;
+
+    // Aro de ferro por fora e cambota de madeira por dentro
+    const tire = new MeshBuilder(MAT.CAST_IRON);
+    tire.addBox(0, R - 0.016, 0, W, 0.032, ((2 * Math.PI * R) / SEG) * 1.06, CART_IRON);
+    const felloeR = R - 0.058;
+    const felloe = new MeshBuilder(MAT.ROUGH_WOOD);
+    felloe.addBox(0, felloeR, 0, W * 0.86, 0.056, ((2 * Math.PI * felloeR) / SEG) * 1.1, CART_WOOD);
+    for (let i = 0; i < SEG; i++) {
+      const m = rotXMat((i / SEG) * Math.PI * 2);
+      mb.appendRotated(tire, m);
+      mb.appendRotated(felloe, m);
+    }
+
+    // 12 raios
+    const hubR = 0.058;
+    const spokeIn = hubR - 0.01, spokeOut = felloeR - 0.02;
+    const spoke = new MeshBuilder(MAT.ROUGH_WOOD);
+    spoke.addBox(0, (spokeIn + spokeOut) / 2, 0, 0.026, spokeOut - spokeIn, 0.032, CART_WOOD_LIGHT);
+    for (let i = 0; i < 12; i++) mb.appendRotated(spoke, rotXMat((i / 12) * Math.PI * 2 + 0.13));
+
+    // Rebites na cambota (lado de fora)
+    const rivet = new MeshBuilder(MAT.BRUSHED_STEEL);
+    rivet.addBox(outward * (W * 0.43 + 0.004), felloeR, 0, 0.01, 0.016, 0.016, CART_RIVET);
+    for (let i = 0; i < 9; i++) mb.appendRotated(rivet, rotXMat((i / 9) * Math.PI * 2 + 0.2));
+
+    // Cubo de madeira (tubo deitado em X) com tampa e anel de ferro do lado de fora
+    const hub = new MeshBuilder(MAT.ROUGH_WOOD);
+    hub.addCone(0, -0.055, 0, hubR, hubR * 0.92, 0.11, 10, CART_WOOD_DARK);
+    mb.appendRotated(hub, rotZMat(-Math.PI / 2));
+    mb.setMat(MAT.ROUGH_WOOD);
+    mb.addSphere(-outward * 0.055, 0, 0, 0.012, hubR, hubR, 3, 10, CART_WOOD_DARK);
+    mb.setMat(MAT.CAST_IRON);
+    const band = new MeshBuilder(MAT.CAST_IRON);
+    band.addCone(0, 0, 0, hubR + 0.006, hubR + 0.006, 0.018, 10, CART_IRON);
+    mb.appendRotated(band, rotZMat(-Math.PI / 2), outward > 0 ? 0.03 : -0.048, 0, 0);
+    mb.addSphere(outward * 0.06, 0, 0, 0.03, 0.04, 0.04, 4, 8, CART_IRON);
     return mb;
   }
 
@@ -2919,6 +3110,11 @@
         }
       }
 
+      // Carroça de mão: carcaça + duas rodas soltas (giram de verdade)
+      meshes.cart_body = buildCartBodyBuilder().build(gl);
+      meshes.cart_wheel_l = buildCartWheelBuilder(-1).build(gl);
+      meshes.cart_wheel_r = buildCartWheelBuilder(1).build(gl);
+
       // Kenney Food Kit: itens na mão (1ª pessoa) e colheitas maduras nos canteiros
       if (FOOD_MODELS) {
         for (const itemId of Object.keys(FOOD_ITEM_MODELS)) {
@@ -4136,6 +4332,8 @@
     let lastHeight = 1;
     // Quadro de animação do último desenho: a mira usa a mesma pose dos bichos e das colheitas
     let lastAnimTick = 0;
+    // ...e a mesma pose da carroça (varais erguidos ou no chão)
+    const lastCartRuntime = { cartLift: 0, cartHandBob: 0 };
     const DIR_TO_ROT_Y = { down: 0, right: -Math.PI / 2, up: Math.PI, left: Math.PI / 2 };
 
     function bindShadowAndDraw(mesh, sLoc, offset, scale = [1, 1, 1], rotY = 0, wind = 0, rotX = 0, rotZ = 0) {
@@ -4410,6 +4608,24 @@
       const baseY = -0.23 - bobY + idleY + swayY - equipDip + swingDropY;
       const baseZ = -0.56 + swingPushZ;
 
+      // Segurando a carroça: as duas mãos esticadas para frente, firmes nos varais (o esforço do
+      // empurrão as projeta um pouco e o passo pesado balança uma de cada vez)
+      if (runtime.cartHeld) {
+        const effort = Math.max(0, Math.min(1, runtime.cartEffort || 0));
+        const heave = walk > 0 ? Math.sin(walk * 0.42) * 0.010 : 0;
+        for (const side of [-1, 1]) {
+          bindAttribAndDraw(
+            meshes.fp_arm,
+            [side * 0.34 + bobX * 0.5 + swayX, -0.19 - bobY * 0.6 + idleY + swayY + heave * side - equipDip, -0.52 - effort * 0.035],
+            [0.92, 0.98, 0.92],
+            -side * 0.32,
+            [1, 1, 1],
+            { rotX: -1.12 + effort * 0.06 }
+          );
+        }
+        return;
+      }
+
       if (!activeDef) {
         // Mão direita vazia estilo Minecraft no canto inferior direito
         bindAttribAndDraw(
@@ -4627,6 +4843,8 @@
       const uTimeVal = runtime.animTick * 0.016;
       const dirToRotY = DIR_TO_ROT_Y;
       lastAnimTick = runtime.animTick || 0;
+      lastCartRuntime.cartLift = runtime.cartLift || 0;
+      lastCartRuntime.cartHandBob = runtime.cartHandBob || 0;
       const playerGroundY = getPlayerWalkHeight(state.player.x + 0.5, state.player.y + 0.5, state.tiles);
       const playerSwimming = playerGroundY < -0.2;
       const playerJumpY = camCfg.jumpY || 0;
@@ -4687,6 +4905,13 @@
           const gs = animalGrowth(ani);
           const hop = ani.moving ? Math.abs(Math.sin((ani.walkPhase || 0) * 4.5)) * (ani.species === 'chicken' || ani.species === 'duck' ? 0.055 : 0.024) * gs : 0;
           bindShadowAndDraw(amesh, shadowFBO.sLoc, [ax, agy + hop, az], [gs, gs, gs], ani.rotY || 0);
+        }
+        const cartShadowPose = cartPose(state, runtime);
+        if (cartShadowPose && isBoxVisible(state.cart.x - 1.2, -0.3, state.cart.y - 1.2, state.cart.x + 2.2, 1.2, state.cart.y + 2.2, lightPlanes)) {
+          const cp = cartShadowPose;
+          bindShadowAndDraw(meshes.cart_body, shadowFBO.sLoc, cp.body, WHITE, cp.rotY, 0, cp.pitch, cp.roll);
+          bindShadowAndDraw(meshes.cart_wheel_l, shadowFBO.sLoc, cp.wheelL, WHITE, cp.rotY, 0, cp.spinL);
+          bindShadowAndDraw(meshes.cart_wheel_r, shadowFBO.sLoc, cp.wheelR, WHITE, cp.rotY, 0, cp.spinR);
         }
         bindShadowAndDraw(houseUpperMesh, shadowFBO.sLoc, [0, 0, 0]);
         bindShadowAndDraw(houseRoofMesh, shadowFBO.sLoc, [0, 0, 0]);
@@ -4986,19 +5211,30 @@
         aniIdx++;
       }
 
+      // 5a'. Carroça de mão (carcaça inclina com o terreno/varais; rodas giram pelo quanto andaram)
+      const cpose = cartPose(state, runtime);
+      if (cpose && isBoxVisible(state.cart.x - 1.2, -0.3, state.cart.y - 1.2, state.cart.x + 2.2, 1.2, state.cart.y + 2.2, viewPlanes, eye, CULL_DIST)) {
+        bindAttribAndDraw(meshes.cart_body, cpose.body, WHITE, cpose.rotY, WHITE, { rotX: cpose.pitch, rotZ: cpose.roll });
+        bindAttribAndDraw(meshes.cart_wheel_l, cpose.wheelL, WHITE, cpose.rotY, WHITE, { rotX: cpose.spinL });
+        bindAttribAndDraw(meshes.cart_wheel_r, cpose.wheelR, WHITE, cpose.rotY, WHITE, { rotX: cpose.spinR });
+      }
+
       if (camCfg.mode !== 'first') {
         const px = state.player.x + 0.5, pz = state.player.y + 0.5;
+        // Segurando a carroça: de frente para a caçamba, braços esticados nos varais e sem ferramenta
+        const holdingCart = !!(runtime.cartHeld && state.cart);
         drawCharacter3D(
           px, playerGroundY + playerJumpY, pz,
-          dirToRotY[state.player.dir] || 0,
+          holdingCart ? state.cart.rot + Math.PI : (dirToRotY[state.player.dir] || 0),
           runtime.walkPhase,
-          runtime.swingTimer,
+          holdingCart ? 0 : runtime.swingTimer,
           {
             shirt: hexToRgb((state.player && state.player.shirtColor) || '#c94c38'),
             hair: hexToRgb('#4e2e14'),
             hasHat: true,
             hasPack: true,
-            toolMesh: heldToolKey ? meshes[heldToolKey] : null
+            armsForward: holdingCart,
+            toolMesh: heldToolKey && !holdingCart ? meshes[heldToolKey] : null
           }
         );
       }
@@ -5057,12 +5293,16 @@
       const c = Math.cos(rotY), s = Math.sin(rotY);
       const off = (lx, ly, lz) => [wx + lx * c - lz * s, wy + ly, wz + lx * s + lz * c];
       const body = [wx, wy + bob, wz];
+      // Segurando os varais: os dois braços esticados para frente e um pouco para baixo, sem balançar
+      const armL = opts.armsForward ? off(-0.24, 0.58 + bob, 0.02) : off(-0.26, 0.58 + bob, -armSwing);
+      const armR = opts.armsForward ? off(0.24, 0.58 + bob, 0.02) : off(0.26, 0.58 + bob, armSwing);
+      const armRotX = opts.armsForward ? -1.0 : 0;
 
       const parts = [
         { mesh: meshes.char_leg, pos: off(-0.11, 0.28, stride), scale: WHITE, tint: WHITE, rotX: 0 },
         { mesh: meshes.char_leg, pos: off(0.11, 0.28, -stride), scale: WHITE, tint: WHITE, rotX: 0 },
-        { mesh: meshes.char_arm, pos: off(-0.26, 0.58 + bob, -armSwing), scale: WHITE, tint: opts.shirt, rotX: 0 },
-        { mesh: meshes.char_arm, pos: off(0.26, 0.58 + bob, armSwing), scale: WHITE, tint: opts.shirt, rotX: 0 },
+        { mesh: meshes.char_arm, pos: armL, scale: WHITE, tint: opts.shirt, rotX: armRotX },
+        { mesh: meshes.char_arm, pos: armR, scale: WHITE, tint: opts.shirt, rotX: armRotX },
         { mesh: meshes.char_torso, pos: body, scale: WHITE, tint: opts.shirt, rotX: 0 }
       ];
       if (opts.hasPack) {
@@ -5103,6 +5343,68 @@
         ? Math.sin((ani.walkPhase || 0) * 4.5) * 0.05
         : Math.max(0, Math.sin(animTick * 0.045 + aniIdx * 1.9)) * (isSmallBird ? 0.16 : 0.07);
       return { x: ax, y: gy + hop, z: az, rotY: ani.rotY || 0, rotX: pitchSway, scale };
+    }
+
+    // Pose da carroça (a mesma no desenho, na sombra e na mira):
+    //  • cada roda pousa no chão embaixo dela (desnível = carcaça tomba de lado)
+    //  • parada, a ponteira dos varais encosta no chão; segurando, os varais sobem até as mãos (runtime.cartLift)
+    //  • rodando, a madeira trepida um pouco conforme a velocidade
+    function cartGroundY(state, wx, wz) {
+      return Math.max(-0.05, getPlayerWalkHeight(wx, wz, state.tiles));
+    }
+
+    // Giro X que leva o ponto local (y, z) da carcaça para a altura t (relativa ao eixo)
+    function cartPitchFor(y, z, t) {
+      const R = Math.hypot(y, z);
+      return Math.atan2(y, z) - Math.asin(Math.max(-1, Math.min(1, t / R)));
+    }
+
+    function cartPose(state, runtime) {
+      const cart = state.cart;
+      if (!cart || !Number.isFinite(cart.x)) return null;
+      const G = CART_GEOM;
+      const ax = cart.x + 0.5, az = cart.y + 0.5;
+      const th = cart.rot || 0;
+      const c = Math.cos(th), s = Math.sin(th);
+      const lwx = ax - c * G.track, lwz = az - s * G.track;
+      const rwx = ax + c * G.track, rwz = az + s * G.track;
+      const hL = cartGroundY(state, lwx, lwz);
+      const hR = cartGroundY(state, rwx, rwz);
+      const axleY = (hL + hR) * 0.5 + G.wheelR;
+      const roll = Math.atan2(hR - hL, 2 * G.track);
+
+      const tipGround = cartGroundY(state, ax - s * G.tipZ, az + c * G.tipZ);
+      let pitch = cartPitchFor(CART_TIP_BOTTOM_Y, G.tipZ, tipGround - axleY);
+      const lift = Math.max(0, Math.min(1, (runtime && runtime.cartLift) || 0));
+      if (lift > 0.001) {
+        const handGround = getPlayerWalkHeight(state.player.x + 0.5, state.player.y + 0.5, state.tiles);
+        const handY = handGround + CART_HAND_H + ((runtime && runtime.cartHandBob) || 0);
+        const held = cartPitchFor(CART_SHAFT_Y, G.handleZ, handY - axleY);
+        pitch += (held - pitch) * lift;
+      }
+      pitch = Math.max(-0.45, Math.min(0.6, pitch));
+
+      const speed = Math.min(1, Math.hypot(cart.vx || 0, cart.vy || 0) / 2.4);
+      const odo = cart.odo || 0;
+      const jig = Math.sin(odo * 23.0) * 0.010 * speed;
+      return {
+        body: [ax, axleY + Math.abs(Math.sin(odo * 31.0)) * 0.008 * speed, az],
+        rotY: th,
+        pitch: pitch + jig,
+        roll: roll + Math.sin(odo * 17.0) * 0.012 * speed,
+        wheelL: [lwx, hL + G.wheelR, lwz],
+        wheelR: [rwx, hR + G.wheelR, rwz],
+        spinL: cart.spinL || 0,
+        spinR: cart.spinR || 0
+      };
+    }
+
+    function cartPickParts(pose) {
+      return [
+        [meshes.cart_body, pose.body[0], pose.body[1], pose.body[2], 1, pose.rotY, pose.pitch],
+        [meshes.cart_wheel_l, pose.wheelL[0], pose.wheelL[1], pose.wheelL[2], 1, pose.rotY, pose.spinL],
+        [meshes.cart_wheel_r, pose.wheelR[0], pose.wheelR[1], pose.wheelR[2], 1, pose.rotY, pose.spinR]
+      ];
     }
 
     // NPCs são desenhados parados (sem passada) e sem mochila/chapéu
@@ -5367,6 +5669,13 @@
         aniIdx++;
       }
 
+      // Carroça de mão (carcaça + rodas, na mesma pose do desenho)
+      const cpose = cartPose(state, lastCartRuntime);
+      if (cpose && meshes.cart_body) {
+        const parts = cartPickParts(cpose);
+        consider(pickParts(ray, parts, bestT), { x: Math.round(state.cart.x), y: Math.round(state.cart.y), kind: 'cart' }, parts);
+      }
+
       // Tiles ao longo do raio (da câmera até o limite do alcance), com folga para copas largas
       const endX = ray.ox + ray.dx * maxT, endZ = ray.oz + ray.dz * maxT;
       const PAD = 2;
@@ -5510,6 +5819,8 @@
       screenToTile,
       raycastTarget,
       projectToScreen,
+      // Altura onde os pés (ou as rodas) pisam no ponto (wx, wz) do mundo 3D
+      groundHeightAt: (state, wx, wz) => getPlayerWalkHeight(wx, wz, state.tiles),
       invalidateWorld: () => { builtSeason = null; objectsBatchKey = ''; fencePickCache.clear(); },
       // Diagnóstico (testes): vértices do horizonte distante (colinas, montanhas, bosques de fora)
       debugHorizonVerts: () => (horizonMesh ? horizonMesh.rawVerts : null),

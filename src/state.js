@@ -599,6 +599,13 @@
         if (p && (!best || p.depth > best.depth)) best = p;
       }
     }
+    // Corpos que se mexem e não moram na grade (ex.: a carroça): formas já em coordenadas do jogador
+    if (opts && opts.extraShapes) {
+      for (const shape of opts.extraShapes) {
+        const p = shapePenetration(shape, cx, cy, r);
+        if (p && (!best || p.depth > best.depth)) best = p;
+      }
+    }
     return best;
   }
 
@@ -1718,6 +1725,8 @@
     clearColliderGeometry,
     getColliderGeometryInfo,
     getTileColliders,
+    deepestPenetration,
+    shapePenetration,
     isCircleBlocked,
     moveCircle,
     isTileOccupiedByEntity,
