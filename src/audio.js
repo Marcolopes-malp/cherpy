@@ -372,6 +372,11 @@
       this.tone(160 + Math.random() * 70, 0.035, 'triangle', 0.022 * s, 110);
     }
 
+    playCartLoad() {
+      this.tone(220, 0.065, 'triangle', 0.08, 130);
+      this.noiseBurst(0.035, 'bandpass', 720, 1.8, 0.03);
+    }
+
     playAnimalSound(species, volumeScale = 1.0) {
       const s = Math.max(0.12, Math.min(1.3, Number(volumeScale) || 1.0));
       const spec = SAMPLE_MANIFEST[species];

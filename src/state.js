@@ -1249,23 +1249,33 @@
     return Math.round(base * mult);
   }
 
-  function shipSlot(state, slotIndex) {
-    const slot = state.inventory[slotIndex];
-    if (!slot) return { ok: false, message: 'Selecione um item na barra para enviar.' };
-    const def = ITEMS[slot.id];
-    if (!def || !def.sellPrice || def.category === 'tool') {
+  function isShippableItem(itemId) {
+    const def = ITEMS[itemId];
+    return !!(def && def.sellPrice && def.category !== 'tool');
+  }
+
+  function shipItemEntry(state, entry) {
+    if (!entry || entry.qty <= 0 || !isShippableItem(entry.id)) {
       return { ok: false, message: 'Este item não pode ser colocado na Caixa de Entregas.' };
     }
-    const quality = slot.quality || 0;
-    const unitPrice = getEffectiveSellPrice(state, slot.id, quality);
+    const quality = entry.quality > 0 ? 1 : 0;
+    const unitPrice = getEffectiveSellPrice(state, entry.id, quality);
     state.shippingBin.push({
-      id: slot.id,
-      qty: slot.qty,
+      id: entry.id,
+      qty: entry.qty,
       quality,
       unitPrice
     });
+    return { ok: true, itemId: entry.id, qty: entry.qty, total: unitPrice * entry.qty };
+  }
+
+  function shipSlot(state, slotIndex) {
+    const slot = state.inventory[slotIndex];
+    if (!slot) return { ok: false, message: 'Selecione um item na barra para enviar.' };
+    const res = shipItemEntry(state, slot);
+    if (!res.ok) return res;
     state.inventory[slotIndex] = null;
-    return { ok: true, itemId: def.id, qty: slot.qty, total: unitPrice * slot.qty };
+    return res;
   }
 
   function buyItem(state, itemId, qty = 1) {
@@ -2253,6 +2263,8 @@
     harvestCropAt,
     useSelectedItemAt,
     rollFishForState,
+    isShippableItem,
+    shipItemEntry,
     shipSlot,
     buyItem,
     sellSlotDirect,

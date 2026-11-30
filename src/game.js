@@ -178,7 +178,7 @@
     particles3D: [],
     floatingTexts: [],
     ambientFlakes: [],
-    activeModal: null, // null | 'pause' | 'bag' | 'shop' | 'craft' | 'journal' | 'shipping' | 'sleep' | 'summary' | 'help' | 'studio'
+    activeModal: null, // null | 'pause' | 'bag' | 'shop' | 'craft' | 'journal' | 'shipping' | 'cart' | 'sleep' | 'summary' | 'help' | 'studio'
     shopTab: 'buy',
     bagSelectedIdx: null,
     activeNpcId: null,
@@ -1694,6 +1694,41 @@
     intro.textContent = 'Itens colocados aqui são vendidos automaticamente ao dormir e rendem ouro na manhã seguinte.';
     elModalContent.appendChild(intro);
 
+    if (CART && state.cart) {
+      const cStats = CART.getCargoStats(state);
+      if (cStats.totalQty > 0) {
+        const nearBin = CART.isCartNearShippingBin(state);
+        const cartRow = document.createElement('div');
+        cartRow.className = 'shop-row';
+        const info = document.createElement('div');
+        info.className = 'shop-row-info';
+        const icon = document.createElement('div');
+        icon.className = 'shop-icon-box shop-emoji';
+        icon.textContent = '🛒';
+        info.appendChild(icon);
+        const textWrap = document.createElement('div');
+        const valueNote = cStats.shippableQty > 0 ? `${cStats.shippableQty} vendável(is) (${cStats.totalGold}g ao amanhecer)` : 'nenhum item vendável';
+        textWrap.innerHTML = `<div class="shop-name">Carga na Carroça (${cStats.slotsUsed}/${CART.CARGO_SLOTS} espaços)</div>
+          <div class="shop-desc">${cStats.totalQty} item(ns) na caçamba • ${valueNote}${nearBin ? '' : '<br>Leve a carroça para perto da Caixa de Entregas para descarregar.'}</div>`;
+        info.appendChild(textWrap);
+        cartRow.appendChild(info);
+        if (cStats.shippableQty > 0) {
+          const shipBtn = document.createElement('button');
+          shipBtn.className = 'game-btn green';
+          shipBtn.textContent = `Descarregar (+${cStats.totalGold}g)`;
+          shipBtn.disabled = !nearBin;
+          shipBtn.title = nearBin ? '' : 'Aproxime a carroça da Caixa de Entregas';
+          shipBtn.addEventListener('click', () => {
+            const res = deliverCartToShippingBin(VX + 10, VY + 7);
+            if (res.ok) openShippingModal();
+            else if (res.message) showToast(res.message);
+          });
+          cartRow.appendChild(shipBtn);
+        }
+        elModalContent.appendChild(cartRow);
+      }
+    }
+
     if (state.shippingBin.length > 0) {
       let total = 0;
       const box = document.createElement('div');
@@ -2000,11 +2035,12 @@
           <kbd>J</kbd>: Jornal do Vale • <kbd>P</kbd>: Modo Foto (cartão-postal)
         </div>
         <div class="help-card">
-          <h3>🛒 Carroça de Mão</h3>
+          <h3>🛒 Carroça de Mão &amp; Carga</h3>
           Fica na frente da casa, ao lado da <b>Caixa de Entregas</b>.<br>
-          Mire nos <b>varais</b> (a frente dela) e aperte <kbd>E</kbd> para segurar.<br>
-          <kbd>W</kbd>: Empurrar • <kbd>S</kbd>: Puxar • <kbd>Mouse</kbd>: Virar • <kbd>E</kbd>: Soltar<br>
-          Solta, ela rola no embalo — dá para empurrar com o corpo (de lado as rodas travam; pela ponta dos varais ela gira).
+          <kbd>E</kbd> nos <b>varais</b> (frente): Segurar / soltar • <kbd>W</kbd>/<kbd>S</kbd>: Empurrar/Puxar • <kbd>Mouse</kbd>: Virar.<br>
+          <kbd>Clique Esquerdo</kbd> com item na mão na carroça: Guardar direto na caçamba.<br>
+          <kbd>F</kbd> (ou <kbd>E</kbd> na lateral/traseira): Abrir <b>Caçamba (6 espaços)</b>.<br>
+          Leve a carroça carregada até a <b>Caixa de Entregas</b> e aperte <kbd>F</kbd> ou <kbd>E</kbd> para descarregar tudo de uma vez!
         </div>
         <div class="help-card">
           <h3>Como Começar</h3>
@@ -2378,6 +2414,12 @@
       const iconWrap = document.createElement('div');
       SPRITES.renderItemToElement(slot.id, iconWrap, 36);
       cell.appendChild(iconWrap);
+      if (slot.quality > 0) {
+        const q = document.createElement('span');
+        q.className = 'slot-quality';
+        q.textContent = '★';
+        cell.appendChild(q);
+      }
       if (slot.qty > 1) {
         const qtySpan = document.createElement('span');
         qtySpan.className = 'slot-qty';
@@ -2390,6 +2432,15 @@
     return cell;
   }
 
+  function makeSlotGrid(cols) {
+    const g = document.createElement('div');
+    g.style.display = 'grid';
+    g.style.gridTemplateColumns = `repeat(${cols}, 56px)`;
+    g.style.gap = '6px';
+    g.style.justifyContent = 'center';
+    return g;
+  }
+
   function openStorageModal() {
     openModal('storage', '📦 Baú da Casa');
     const info = document.createElement('p');
@@ -2398,19 +2449,11 @@
     info.textContent = 'Clique num item da mochila para guardar, ou num item do baú para pegar de volta.';
     elModalContent.appendChild(info);
 
-    const makeGrid = (cols) => {
-      const g = document.createElement('div');
-      g.style.display = 'grid';
-      g.style.gridTemplateColumns = `repeat(${cols}, 56px)`;
-      g.style.gap = '6px';
-      g.style.justifyContent = 'center';
-      return g;
-    };
     const t1 = document.createElement('div');
     t1.className = 'shop-name';
     t1.textContent = 'Baú';
     elModalContent.appendChild(t1);
-    const chestGrid = makeGrid(9);
+    const chestGrid = makeSlotGrid(9);
     const storage = state.storage || [];
     storage.forEach((slot, i) => {
       chestGrid.appendChild(makeSlotCell(slot, () => {
@@ -2428,7 +2471,7 @@
     t2.style.marginTop = '8px';
     t2.textContent = 'Mochila';
     elModalContent.appendChild(t2);
-    const invGrid = makeGrid(12);
+    const invGrid = makeSlotGrid(12);
     state.inventory.forEach((slot, i) => {
       invGrid.appendChild(makeSlotCell(slot, () => {
         if (!slot) return;
@@ -2437,6 +2480,100 @@
         renderHotbar();
         openStorageModal();
       }, slot ? `${ITEMS[slot.id].name} — clique para guardar` : ''));
+    });
+    elModalContent.appendChild(invGrid);
+  }
+
+  function openCartModal() {
+    if (!CART) return;
+    const cart = CART.ensureCart(state);
+    const stats = CART.getCargoStats(state, cart);
+    const nearBin = CART.isCartNearShippingBin(state, cart);
+    openModal('cart', '🛒 Caçamba da Carroça');
+
+    const summary = document.createElement('div');
+    summary.className = 'help-card';
+    const priceText = stats.shippableQty > 0 ? ` • Venda prevista: <b>${stats.totalGold}g</b>` : '';
+    summary.innerHTML = `<b>${stats.slotsUsed}/${CART.CARGO_SLOTS}</b> espaços • <b>${stats.totalQty}</b> item(ns)${priceText}<br>
+      Clique na <b>mochila</b> para carregar a caçamba, ou na <b>caçamba</b> para pegar de volta.`;
+
+    const actions = document.createElement('div');
+    actions.className = 'ranch-actions';
+    if (stats.shippableQty > 0) {
+      actions.appendChild(ranchButton(
+        nearBin ? `📦 Descarregar na Caixa de Entregas (+${stats.totalGold}g)` : '📦 Descarregar (leve até a Caixa)',
+        'green',
+        () => {
+          const res = deliverCartToShippingBin(VX + 10, VY + 7);
+          if (res.ok) openCartModal();
+          else if (res.message) showToast(res.message);
+        },
+        !nearBin,
+        nearBin ? 'Envia todos os itens vendáveis da caçamba para a Caixa de Entregas' : 'Empurre a carroça para perto da Caixa de Entregas'
+      ));
+    }
+    if (stats.totalQty > 0) {
+      actions.appendChild(ranchButton('🎒 Recolher tudo', 'secondary', () => {
+        const res = CART.unloadAllCargo(state);
+        if (res.ok) {
+          AUDIO.playCartLoad();
+          showToast(res.partial ? '🎒 Mochila ficou cheia antes de esvaziar tudo.' : '🎒 Tudo recolhido para a mochila!');
+          renderHotbar();
+          openCartModal();
+        } else if (res.message) {
+          showToast(res.message);
+        }
+      }));
+    }
+    if (actions.children.length > 0) summary.appendChild(actions);
+    elModalContent.appendChild(summary);
+
+    const t1 = document.createElement('div');
+    t1.className = 'shop-name';
+    t1.textContent = 'Caçamba (6 espaços)';
+    elModalContent.appendChild(t1);
+    const cargoGrid = makeSlotGrid(6);
+    cart.cargo.forEach((slot, i) => {
+      const tip = slot
+        ? `${ITEMS[slot.id].name}${slot.quality > 0 ? ' ★' : ''} (x${slot.qty}) — clique para recolher`
+        : 'Espaço livre na caçamba';
+      cargoGrid.appendChild(makeSlotCell(slot, () => {
+        if (!slot) return;
+        const res = CART.unloadToInventorySlot(state, i);
+        if (res.ok) {
+          AUDIO.playCartLoad();
+          renderHotbar();
+          openCartModal();
+        } else if (res.message) {
+          showToast(res.message);
+        }
+      }, tip));
+    });
+    elModalContent.appendChild(cargoGrid);
+
+    const t2 = document.createElement('div');
+    t2.className = 'shop-name';
+    t2.style.marginTop = '8px';
+    t2.textContent = 'Mochila';
+    elModalContent.appendChild(t2);
+    const invGrid = makeSlotGrid(12);
+    state.inventory.forEach((slot, i) => {
+      const tip = slot
+        ? (CART.canCarryItem(slot.id)
+            ? `${ITEMS[slot.id].name}${slot.quality > 0 ? ' ★' : ''} (x${slot.qty}) — clique para carregar`
+            : `${ITEMS[slot.id].name} — ferramentas ficam com você`)
+        : '';
+      invGrid.appendChild(makeSlotCell(slot, () => {
+        if (!slot) return;
+        const res = CART.loadFromInventorySlot(state, i);
+        if (res.ok) {
+          AUDIO.playCartLoad();
+          renderHotbar();
+          openCartModal();
+        } else if (res.message) {
+          showToast(res.message);
+        }
+      }, tip));
     });
     elModalContent.appendChild(invGrid);
   }
@@ -2866,9 +3003,11 @@
     if (!inBounds(tx, ty)) return false;
     const exact = !!(hit && hit.kind);
 
-    // 0. Carroça de mão: segura pelos varais
+    // 0. Carroça de mão: pelos varais segura; pela lateral/traseira abre a caçamba
     if (CART && state.cart && (exact ? hit.kind === 'cart' : CART.isPointInCart(state.cart, tx, ty, 0.35))) {
-      return grabCart();
+      if (CART.canGrab(state.cart, state.player.x, state.player.y)) return grabCart();
+      openCartModal();
+      return true;
     }
 
     // 1. NPC
@@ -2942,6 +3081,10 @@
           renderHotbar();
           return true;
         }
+      }
+      if (CART && state.cart && CART.isCartNearShippingBin(state) && CART.getCargoStats(state).shippableQty > 0) {
+        const res = deliverCartToShippingBin(tx, ty);
+        if (res.ok) return true;
       }
       openShippingModal();
       return true;
@@ -3133,9 +3276,17 @@
     // Mãos ocupadas nos varais: nada de ferramenta
     if (runtime.cartHeld) return;
     const hit = getTargetTileForHighlight();
-    // Ferramenta mirando na carroça: não acerta o chão embaixo dela (mão vazia segura os varais)
-    if (hit && hit.kind === 'cart' && state.inventory[state.selectedSlot]) {
-      runtime.swingTimer = 0.22;
+    // Carroça: com item carregável coloca direto na caçamba; ferramenta balança sem cavar embaixo; mão vazia abre/segura
+    if (hit && hit.kind === 'cart') {
+      const slot = state.inventory[state.selectedSlot];
+      if (slot && CART && CART.canCarryItem(slot.id)) {
+        loadSelectedItemToCart();
+      } else if (!slot) {
+        runtime.swingTimer = 0.22;
+        tryInteractAt(hit.x, hit.y, hit);
+      } else {
+        runtime.swingTimer = 0.22;
+      }
       return;
     }
     if (hit) {
@@ -3189,6 +3340,28 @@
     const py = Math.round(state.player.y);
     for (const [dx, dy] of [[0, 0], [0, -1], [0, 1], [-1, 0], [1, 0]]) {
       if (tryInteractAt(px + dx, py + dy)) return;
+    }
+  }
+
+  function triggerCargoKey() {
+    if (isUiBlocked() || !CART || !state.cart) return;
+    const stats = CART.getCargoStats(state);
+    const nearBin = CART.isCartNearShippingBin(state);
+    const hit = getTargetTileForHighlight();
+    const aimedBin = hit && state.tiles[hit.y] && state.tiles[hit.y][hit.x] === TILES.SHIPPING_BIN;
+    const playerNearBin = nearBin && Math.hypot(state.player.x - nearBin.tx, state.player.y - nearBin.ty) < 3.8;
+
+    if (nearBin && stats.shippableQty > 0 && (aimedBin || runtime.cartHeld || playerNearBin)) {
+      const res = deliverCartToShippingBin(nearBin.tx, nearBin.ty);
+      if (res.ok) return;
+    }
+    if (runtime.cartHeld) {
+      releaseCart(true);
+      openCartModal();
+      return;
+    }
+    if ((hit && hit.kind === 'cart') || isPlayerNearCart(3.0)) {
+      openCartModal();
     }
   }
 
@@ -3250,11 +3423,11 @@
     const swimming = isPlayerInWater();
     const waterDrag = swimming ? 0.58 : 1.0;
     const totalBoost = foodBoost * sprintBoost * waterDrag;
-    // Com a carroça: mais devagar e com arranque (começa pesado e embala em ~0,3 s)
+    // Com a carroça: mais devagar (ainda mais carregada) e com arranque (começa pesado e embala em ~0,3 s)
     let cartMul = 1;
     if (holdingCart) {
       runtime.cartRamp = Math.min(1, runtime.cartRamp + dt * 1.8);
-      cartMul = CART.HELD_SPEED_MUL * (0.55 + 0.45 * runtime.cartRamp);
+      cartMul = CART.getHeldSpeedMul(state.cart) * (0.55 + 0.45 * runtime.cartRamp);
     }
     const speed = 4.6 * totalBoost * cartMul;
     const mdx = wx * speed * dt, mdy = wy * speed * dt;
@@ -3352,6 +3525,50 @@
 
   function cartGroundY(wx, wz) {
     return renderer3d && renderer3d.groundHeightAt ? renderer3d.groundHeightAt(state, wx, wz) : 0;
+  }
+
+  function isPlayerNearCart(maxDist = 3.0) {
+    const cart = state.cart;
+    if (!CART || !cart) return false;
+    const [bx, by] = CART.toWorld(cart.x, cart.y, cart.rot, 0, (CART.GEOM.bedZ0 + CART.GEOM.bedZ1) * 0.5);
+    const [gx, gy] = CART.gripPoint(cart);
+    const px = state.player.x, py = state.player.y;
+    return Math.min(Math.hypot(px - cart.x, py - cart.y), Math.hypot(px - bx, py - by), Math.hypot(px - gx, py - gy)) <= maxDist;
+  }
+
+  function loadSelectedItemToCart() {
+    if (!CART || !state.cart) return false;
+    const slot = state.inventory[state.selectedSlot];
+    if (!slot) return false;
+    const res = CART.loadFromInventorySlot(state, state.selectedSlot);
+    if (!res.ok) {
+      showToast(res.message);
+      return true;
+    }
+    runtime.swingTimer = 0.22;
+    AUDIO.playCartLoad();
+    spawnFloatingText(state.cart.x, state.cart.y, `+${res.qty}x ${ITEMS[res.itemId].name}`, '#ffe49e');
+    showToast(`🛒 Guardado na caçamba: ${res.qty}x ${ITEMS[res.itemId].name}`);
+    renderHotbar();
+    return true;
+  }
+
+  function deliverCartToShippingBin(tx, ty) {
+    if (!CART || !state.cart) return { ok: false };
+    const res = CART.shipCargo(state);
+    if (!res.ok) return res;
+    const binTx = res.bin ? res.bin.tx : tx;
+    const binTy = res.bin ? res.bin.ty : ty;
+    runtime.swingTimer = 0.22;
+    AUDIO.playCartLoad();
+    AUDIO.playCoin();
+    spawnFloatingText(binTx, binTy, `+${res.totalGold}g (noite)`, '#ffd85c');
+    spawnParticles(binTx, binTy, '#ffd85c', 10);
+    spawnParticles(state.cart.x, state.cart.y, '#ffe49e', 8);
+    const extra = res.keptCount > 0 ? ` (${res.keptCount} item não vendável ficou na caçamba)` : '';
+    showToast(`🛒📦 Descarregado: ${res.itemCount} item(ns) (${res.totalGold}g) para venda noturna!${extra}`);
+    renderHotbar();
+    return res;
   }
 
   function grabCart() {
@@ -4369,14 +4586,24 @@
       }
     }
 
-    // Carroça: [E] só quando a mira acerta nela (perto dos varais segura; longe, diz onde pegar)
+    // Carroça: [E] nos varais segura, na lateral/traseira abre a caçamba; [F] abre a caçamba; clique esquerdo carrega
     if (CART && state.cart && runtime.targetTile3D && runtime.targetTile3D.kind === 'cart') {
       const cart = state.cart;
+      const stats = CART.getCargoStats(state, cart);
       const pt = renderer3d.projectToScreen(cart.x + 0.5, 1.05, cart.y + 0.5);
       if (pt) {
-        drawWorldTag(pt.x, pt.y, CART.canGrab(cart, state.player.x, state.player.y)
-          ? '[E] 🛒 Segurar a carroça'
-          : '🛒 Carroça — segure pelos varais (na frente)');
+        const heldSlot = state.inventory[state.selectedSlot];
+        const canLoad = !!(heldSlot && CART.canCarryItem(heldSlot.id));
+        const capTag = `${stats.slotsUsed}/${CART.CARGO_SLOTS}`;
+        if (CART.canGrab(cart, state.player.x, state.player.y)) {
+          drawWorldTag(pt.x, pt.y, canLoad
+            ? `[E] 🛒 Segurar • [Clique Esq] Guardar • [F] Caçamba (${capTag})`
+            : `[E] 🛒 Segurar • [F] Caçamba (${capTag})`);
+        } else {
+          drawWorldTag(pt.x, pt.y, canLoad
+            ? `[Clique Esq] Guardar na caçamba • [E/F] Caçamba (${capTag})`
+            : `[E / F] 🛒 Caçamba (${capTag}) • Segurar: vá aos varais`);
+        }
       }
     }
 
@@ -4394,7 +4621,16 @@
     }
     if (Math.hypot(state.player.x - (VX + 10), state.player.y - (VY + 7)) < 3.2) {
       const pt = renderer3d.projectToScreen(VX + 10.5, 1.18, VY + 7.5);
-      if (pt) drawWorldTag(pt.x, pt.y, '[E] Caixa de Entregas');
+      if (pt) {
+        const binStats = CART && state.cart && CART.isCartNearShippingBin(state) ? CART.getCargoStats(state) : null;
+        if (binStats && binStats.shippableQty > 0) {
+          drawWorldTag(pt.x, pt.y, runtime.cartHeld
+            ? `[F] 📦 Descarregar carroça (+${binStats.totalGold}g)`
+            : `[E / F] 📦 Descarregar carroça (+${binStats.totalGold}g)`);
+        } else {
+          drawWorldTag(pt.x, pt.y, '[E] Caixa de Entregas');
+        }
+      }
     }
     if (Math.hypot(state.player.x - (VX + 30.5), state.player.y - (VY + 7.5)) < 3.8) {
       const pt = renderer3d.projectToScreen(VX + 31.0, 1.9, VY + 8.1);
@@ -4453,9 +4689,16 @@
       drawWorldTag(viewW / 2, viewH / 2 + 8, '🖱️ Clique na tela para jogar em 1ª Pessoa (ESC abre Pausa)');
     }
 
-    // Segurando a carroça: lembrete dos controles acima da barra de itens
+    // Segurando a carroça: lembrete dos controles (e atalho de descarga perto da Caixa de Entregas)
     if (runtime.cartHeld && !isUiBlocked()) {
-      drawWorldTag(viewW / 2, viewH - 132, '🛒 W empurra • S puxa • Mouse vira • [E] solta');
+      const cStats = CART && state.cart ? CART.getCargoStats(state) : null;
+      const nearBin = CART && state.cart ? CART.isCartNearShippingBin(state) : null;
+      const hint = nearBin && cStats && cStats.shippableQty > 0
+        ? `🛒 W empurra • S puxa • Mouse vira • [F] 📦 Descarregar na Caixa (+${cStats.totalGold}g) • [E] solta`
+        : cStats && cStats.totalQty > 0
+          ? `🛒 W empurra • S puxa • Mouse vira • [F] Caçamba (${cStats.totalQty}) • [E] solta`
+          : '🛒 W empurra • S puxa • Mouse vira • [F] Caçamba • [E] solta';
+      drawWorldTag(viewW / 2, viewH - 132, hint);
     }
 
     // Chuva leve na tela em dias chuvosos
@@ -4758,9 +5001,28 @@
             ctx.lineTo(x, (G.bedZ1 - 0.05) * T);
             ctx.stroke();
           }
+          const cargo2d = Array.isArray(cart.cargo) ? cart.cargo : [];
+          const bays2d = [[-0.155, 0.24], [0.155, 0.24], [-0.155, -0.04], [0.155, -0.04], [-0.155, -0.31], [0.155, -0.31]];
+          const catCol = { resource: '#9c7852', forage: '#8cd45a', fish: '#58a8e2', feed: '#e8cc5e', fertilizer: '#d9a452', ingredient: '#f3ebd8', consumable: '#ef8f4f', seed: '#d5b970', gift: '#f06a8a', placeable: '#b88248' };
+          for (let i = 0; i < bays2d.length && i < cargo2d.length; i++) {
+            const slot = cargo2d[i];
+            if (!slot || !slot.qty) continue;
+            const def = ITEMS[slot.id];
+            const col = (CROPS[slot.id] && CROPS[slot.id].color) || (def && catCol[def.category]) || '#d89b4c';
+            const [bx, bz] = bays2d[i];
+            const sz = (slot.qty > 1 ? 0.22 : 0.17) * T;
+            ctx.fillStyle = col;
+            ctx.strokeStyle = slot.quality > 0 ? '#ffd85c' : '#3b210e';
+            ctx.lineWidth = slot.quality > 0 ? 1.8 : 1.1;
+            ctx.fillRect(bx * T - sz * 0.5, bz * T - sz * 0.5, sz, sz);
+            ctx.strokeRect(bx * T - sz * 0.5, bz * T - sz * 0.5, sz, sz);
+          }
           ctx.restore();
           const near = Math.hypot(cart.x - state.player.x, cart.y - state.player.y) < 2.2;
-          if (near && !runtime.cartHeld) drawWorldTag((cart.x + 0.5) * T, (cart.y - 0.4) * T, '[E] 🛒 Carroça');
+          if (near && !runtime.cartHeld) {
+            const st = CART.getCargoStats(state, cart);
+            drawWorldTag((cart.x + 0.5) * T, (cart.y - 0.4) * T, `[E] 🛒 Carroça • [F] Caçamba (${st.slotsUsed}/${CART.CARGO_SLOTS})`);
+          }
         }
       });
     }
@@ -4796,7 +5058,11 @@
       drawWorldTag((f.x + 0.5) * TILE_SIZE, (f.y + 0.1) * TILE_SIZE, f.label);
     }
     if (Math.hypot(state.player.x - (VX + 10), state.player.y - (VY + 7)) < 3.2) {
-      drawWorldTag((VX + 10.5) * TILE_SIZE, (VY + 6.7) * TILE_SIZE, '[E] Caixa de Entregas');
+      const binStats = CART && state.cart && CART.isCartNearShippingBin(state) ? CART.getCargoStats(state) : null;
+      const binLabel = binStats && binStats.shippableQty > 0
+        ? `[E / F] 📦 Descarregar carroça (+${binStats.totalGold}g)`
+        : '[E] Caixa de Entregas';
+      drawWorldTag((VX + 10.5) * TILE_SIZE, (VY + 6.7) * TILE_SIZE, binLabel);
     }
     if (Math.hypot(state.player.x - (VX + 30.5), state.player.y - (VY + 7.5)) < 3.8) {
       drawWorldTag((VX + 30.5) * TILE_SIZE, (VY + 6.8) * TILE_SIZE, '[E] Armazém do Pedro');
@@ -5115,7 +5381,7 @@
     if (
       e.code === 'KeyW' || e.code === 'KeyA' || e.code === 'KeyS' || e.code === 'KeyD' ||
       e.code === 'ArrowUp' || e.code === 'ArrowDown' || e.code === 'ArrowLeft' || e.code === 'ArrowRight' ||
-      e.code === 'Space' || e.code === 'KeyE'
+      e.code === 'Space' || e.code === 'KeyE' || e.code === 'KeyF'
     ) {
       e.preventDefault();
     }
@@ -5137,6 +5403,9 @@
     } else if (e.code === 'KeyE') {
       e.preventDefault();
       performSecondaryAction();
+    } else if (e.code === 'KeyF') {
+      e.preventDefault();
+      triggerCargoKey();
     }
   });
 

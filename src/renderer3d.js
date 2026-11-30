@@ -1090,10 +1090,15 @@
     }
 
     // opts.wind: guarda a altura local de cada vértice (vento a partir da base, mesmo em cima de um morro)
+    // opts.tint: multiplica as cores dos vértices (útil para itens tintados na caçamba da carroça)
     appendBuilder(other, ox = 0, oy = 0, oz = 0, scale = 1, rotY = 0, opts = null) {
       const v = other.verts;
       const c = Math.cos(rotY), s = Math.sin(rotY);
       const wind = !!(opts && opts.wind);
+      const tint = opts && opts.tint ? opts.tint : null;
+      const tr = tint ? tint[0] : 1;
+      const tg = tint ? tint[1] : 1;
+      const tb = tint ? tint[2] : 1;
       for (let i = 0; i < v.length; i += 13) {
         const lx = v[i] * scale, ly = v[i + 1] * scale, lz = v[i + 2] * scale;
         let nx = v[i + 3], ny = v[i + 4], nz = v[i + 5];
@@ -1105,7 +1110,7 @@
           lx * c - lz * s + ox, ly + oy, lx * s + lz * c + oz,
           nx * c - nz * s, ny, nx * s + nz * c,
           v[i + 6], v[i + 7],
-          v[i + 8], v[i + 9], v[i + 10],
+          Math.min(1, v[i + 8] * tr), Math.min(1, v[i + 9] * tg), Math.min(1, v[i + 10] * tb),
           v[i + 11], v[i + 12]
         );
       }
@@ -3010,8 +3015,11 @@
     let cloudClusterMesh = null;
     let atlasTex = null;
     let builtSeason = null;
+    let cartCargoMesh = null;
+    let cartCargoKey = '';
 
     const protoBuilders = {};
+    const fpBuilders = {};
 
     // -------------------- STYLIZED NATURE MEGAKIT (Quaternius, CC0): árvores instanciadas com LOD --------------------
     // Cada modelo vai uma vez só para a GPU e é desenhado N vezes numa chamada (instancing). Perto da câmera:
@@ -3763,7 +3771,8 @@
       }
       meshes.crop_3_leaf = mbLeafBed.build(gl);
 
-      meshes.ripe_pumpkin = buildIsolatedAssetBuilder('pumpkin_ripe').build(gl);
+      protoBuilders.ripe_pumpkin = buildIsolatedAssetBuilder('pumpkin_ripe');
+      meshes.ripe_pumpkin = protoBuilders.ripe_pumpkin.build(gl);
 
       const mbCorn = new MeshBuilder(MAT.WAXY_FOLIAGE);
       mbCorn.addCone(0, 0.04, 0, 0.075, 0.045, 0.88, 7, [0.24, 0.58, 0.20]);
@@ -3773,6 +3782,7 @@
       mbCorn.setMat(MAT.GLOSSY_FRUIT);
       mbCorn.addSphere(0.09, 0.52, 0.04, 0.095, 0.20, 0.095, 6, 8, [0.98, 0.84, 0.22]);
       mbCorn.addSphere(-0.08, 0.38, -0.04, 0.085, 0.17, 0.085, 6, 8, [0.98, 0.84, 0.22]);
+      protoBuilders.ripe_corn = mbCorn;
       meshes.ripe_corn = mbCorn.build(gl);
 
       const mbBerries = new MeshBuilder(MAT.GLOSSY_FRUIT);
@@ -3794,6 +3804,7 @@
         mbFrost.addSphere(Math.cos(a) * 0.15, 0.32, Math.sin(a) * 0.15, 0.11, 0.045, 0.11, 5, 7, [0.52, 0.90, 1.0]);
       }
       mbFrost.addSphere(0, 0.35, 0, 0.095, 0.065, 0.095, 5, 7, [1.0, 0.96, 0.68]);
+      protoBuilders.ripe_frost = mbFrost;
       meshes.ripe_frost = mbFrost.build(gl);
 
       const mbMelon = new MeshBuilder(MAT.GLOSSY_FRUIT);
@@ -3917,6 +3928,15 @@
       mbFruit.addCurvedLeaf(0, 0.22, 0, 0.5, 0.10, 0.05, 0.03, 0.01, [0.20, 0.54, 0.18], [0.42, 0.76, 0.26]);
       meshes.fp_fruit = mbFruit.build(gl);
 
+      fpBuilders.seed_bag = mbSeedBag;
+      fpBuilders.wood_log = mbWoodLog;
+      fpBuilders.stone_block = mbStoneBlk;
+      fpBuilders.crystal = mbCrystal;
+      fpBuilders.mug = mbMug;
+      fpBuilders.pie = mbPie;
+      fpBuilders.fish = mbFish;
+      fpBuilders.fruit = mbFruit;
+
       meshes.fp_sprinkler = protoBuilders.sprinkler.build(gl);
       meshes.fp_truffle = protoBuilders.truffle.build(gl);
 
@@ -3958,10 +3978,16 @@
       mbKit.addCone(-0.03, 0.15, -0.02, 0.025, 0.025, 0.24, 8, [0.36, 0.58, 0.86]);
       mbKit.addBox(0.06, 0.16, 0.03, 0.05, 0.05, 0.05, [0.90, 0.30, 0.20]);
       meshes.fp_kit = mbKit.build(gl);
+      fpBuilders.hay = mbHay;
+      fpBuilders.wool = mbWool;
+      fpBuilders.sack = mbSack;
+      fpBuilders.bouquet = mbBouquet;
+      fpBuilders.kit = mbKit;
       meshes.fp_scarecrow = protoBuilders.scarecrow.build(gl);
       meshes.mailbox_flag = buildMailboxFlag().build(gl);
       meshes.fp_fence = protoBuilders.wood_fence.build(gl);
       meshes.fp_mushroom = protoBuilders.mushroom.build(gl);
+      meshes.fp_glow_mushroom = protoBuilders.glow_mushroom.build(gl);
       meshes.fp_flower = protoBuilders.golden_flower.build(gl);
       meshes.fp_weed = protoBuilders.weed.build(gl);
 
@@ -5574,6 +5600,225 @@
       return eye;
     }
 
+    function resolveNonToolItemSpec(def) {
+      if (!def) return null;
+      if (def.category === 'seed') {
+        const cropCol = (def.cropId && CROPS[def.cropId])
+          ? hexToRgb(CROPS[def.cropId].color)
+          : [0.92, 0.82, 0.36];
+        return {
+          mesh: meshes.fp_seed_bag,
+          builder: fpBuilders.seed_bag,
+          foodId: null,
+          scale: 0.95,
+          tint: cropCol,
+          isSeed: true
+        };
+      }
+
+      let mesh = meshes.fp_fruit;
+      let builder = fpBuilders.fruit;
+      let scale = 0.95;
+      let tint = [1, 1, 1];
+
+      if (def.id === 'wood') {
+        mesh = meshes.fp_wood_log;
+        builder = fpBuilders.wood_log;
+      } else if (def.id === 'stone') {
+        mesh = meshes.fp_stone_block;
+        builder = fpBuilders.stone_block;
+      } else if (def.id === 'copper_ore') {
+        mesh = meshes.fp_crystal;
+        builder = fpBuilders.crystal;
+        tint = [0.90, 0.52, 0.24];
+      } else if (def.id === 'quartz') {
+        mesh = meshes.fp_crystal;
+        builder = fpBuilders.crystal;
+        tint = [0.88, 0.95, 1.0];
+      } else if (def.id === 'amethyst') {
+        mesh = meshes.fp_crystal;
+        builder = fpBuilders.crystal;
+        tint = [0.68, 0.34, 0.94];
+      } else if (def.id === 'fiber') {
+        mesh = meshes.fp_weed;
+        builder = protoBuilders.weed;
+        scale = 0.55;
+      } else if (def.id === 'sprinkler') {
+        mesh = meshes.fp_sprinkler;
+        builder = protoBuilders.sprinkler;
+        scale = 0.52;
+      } else if (def.id === 'scarecrow') {
+        mesh = meshes.fp_scarecrow;
+        builder = protoBuilders.scarecrow;
+        scale = 0.32;
+      } else if (def.placeType === 'wood_fence' || def.id === 'wood_fence') {
+        mesh = meshes.fp_fence;
+        builder = protoBuilders.wood_fence;
+        scale = 0.36;
+      } else if (def.id === 'pumpkin') {
+        mesh = meshes.ripe_pumpkin;
+        builder = protoBuilders.ripe_pumpkin;
+        scale = 0.46;
+      } else if (def.id === 'corn') {
+        mesh = meshes.ripe_corn;
+        builder = protoBuilders.ripe_corn;
+        scale = 0.42;
+      } else if (def.id === 'frost_bloom') {
+        mesh = meshes.ripe_frost;
+        builder = protoBuilders.ripe_frost;
+        scale = 0.65;
+      } else if (def.id === 'coffee') {
+        mesh = meshes.fp_mug;
+        builder = fpBuilders.mug;
+      } else if (def.id === 'berry_pie') {
+        mesh = meshes.fp_pie;
+        builder = fpBuilders.pie;
+      } else if (def.category === 'fish') {
+        mesh = meshes.fp_fish;
+        builder = fpBuilders.fish;
+        if (def.id === 'golden_carp') tint = [1.0, 0.84, 0.25];
+        else if (def.id === 'old_boot') tint = [0.45, 0.30, 0.18];
+      } else if (def.id === 'mushroom') {
+        mesh = meshes.fp_mushroom;
+        builder = protoBuilders.mushroom;
+        scale = 0.62;
+      } else if (def.id === 'glow_mushroom') {
+        mesh = meshes.fp_glow_mushroom;
+        builder = protoBuilders.glow_mushroom;
+        scale = 0.62;
+      } else if (def.id === 'golden_flower') {
+        mesh = meshes.fp_flower;
+        builder = protoBuilders.golden_flower;
+        scale = 0.68;
+      } else if (CROPS[def.id]) {
+        tint = hexToRgb(CROPS[def.id].color);
+      } else if (def.id === 'wild_berry') {
+        tint = [0.58, 0.24, 0.78];
+      } else if (def.id === 'hay') {
+        mesh = meshes.fp_hay;
+        builder = fpBuilders.hay;
+      } else if (def.id === 'wool') {
+        mesh = meshes.fp_wool;
+        builder = fpBuilders.wool;
+      } else if (def.id === 'truffle') {
+        mesh = meshes.fp_truffle;
+        builder = protoBuilders.truffle;
+        scale = 1.3;
+      } else if (def.category === 'fertilizer') {
+        mesh = meshes.fp_sack;
+        builder = fpBuilders.sack;
+        tint = def.fertilizer === 'speed' ? [0.80, 0.92, 1.10] : [1.10, 1.0, 0.72];
+      } else if (def.id === 'bouquet') {
+        mesh = meshes.fp_bouquet;
+        builder = fpBuilders.bouquet;
+      } else if (def.placeType === 'building') {
+        mesh = meshes.fp_kit;
+        builder = fpBuilders.kit;
+      }
+
+      // Modelo do Kenney Food Kit tem prioridade (já vem com as cores certas)
+      const foodMesh = meshes[`food_${def.id}`];
+      if (foodMesh) {
+        return { mesh: foodMesh, builder, foodId: def.id, scale: 1, tint: [1, 1, 1] };
+      }
+      return { mesh, builder, foodId: null, scale, tint };
+    }
+
+    function builderBounds(b) {
+      if (b._bounds) return b._bounds;
+      const v = b.verts;
+      let minX = Infinity, minY = Infinity, minZ = Infinity;
+      let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+      for (let i = 0; i < v.length; i += 13) {
+        const x = v[i], y = v[i + 1], z = v[i + 2];
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (y < minY) minY = y; if (y > maxY) maxY = y;
+        if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+      }
+      b._bounds = minX <= maxX ? [minX, minY, minZ, maxX, maxY, maxZ] : [0, 0, 0, 0.1, 0.1, 0.1];
+      return b._bounds;
+    }
+
+    const CART_CARGO_BAYS = [
+      [-0.155,  0.24], [0.155,  0.24],
+      [-0.155, -0.04], [0.155, -0.04],
+      [-0.155, -0.31], [0.155, -0.31]
+    ];
+    const CART_BED_FLOOR_Y = 0.132;
+
+    function appendCargoPiece(mb, itemId, bx, by, bz, targetFit, rotY) {
+      const def = ITEMS[itemId];
+      if (!def) return 0.16;
+      const foodParts = FOOD_ITEM_MODELS[itemId];
+      if (foodParts && FOOD_MODELS && FOOD_MODELS.models) {
+        let baseFit = 0;
+        let maxTop = 0;
+        for (const p of foodParts) {
+          baseFit = Math.max(baseFit, p.fit || 0);
+          maxTop = Math.max(maxTop, (p.y || 0) + (p.fit || 0.2) * 0.72);
+        }
+        const scaleMul = Math.max(0.55, Math.min(1.05, targetFit / Math.max(baseFit || 0.25, 0.22)));
+        appendFoodItem(mb, itemId, scaleMul, bx, by, bz, rotY);
+        return Math.max(0.11, Math.min(0.24, maxTop * scaleMul));
+      }
+      const spec = resolveNonToolItemSpec(def);
+      if (!spec || !spec.builder || !spec.builder.verts.length) return 0.16;
+      const b = builderBounds(spec.builder);
+      const maxD = Math.max(b[3] - b[0], b[4] - b[1], b[5] - b[2]) || 0.2;
+      const sc = Math.min(spec.scale, targetFit / maxD);
+      const cx = (b[0] + b[3]) * 0.5, cz = (b[2] + b[5]) * 0.5;
+      const c = Math.cos(rotY), s = Math.sin(rotY);
+      const ox = bx - (cx * c - cz * s) * sc;
+      const oz = bz - (cx * s + cz * c) * sc;
+      mb.appendBuilder(spec.builder, ox, by - b[1] * sc, oz, sc, rotY, { tint: spec.tint });
+      return Math.max(0.11, Math.min(0.24, (b[4] - b[1]) * sc));
+    }
+
+    function cargoVisualKey(cart) {
+      const cargo = cart && Array.isArray(cart.cargo) ? cart.cargo : null;
+      if (!cargo) return '';
+      let key = '';
+      for (let i = 0; i < cargo.length; i++) {
+        const s = cargo[i];
+        if (!s || !s.qty) continue;
+        const bucket = s.qty >= 5 ? 3 : s.qty >= 2 ? 2 : 1;
+        key += `${i}:${s.id}:${bucket}:${s.quality > 0 ? 1 : 0}|`;
+      }
+      return key;
+    }
+
+    function syncCartCargoMesh(cart) {
+      const key = cargoVisualKey(cart);
+      if (key === cartCargoKey) return;
+      cartCargoKey = key;
+      if (cartCargoMesh) {
+        if (cartCargoMesh.buf && gl.deleteBuffer) gl.deleteBuffer(cartCargoMesh.buf);
+        if (vaoExt && cartCargoMesh.vao && vaoExt.deleteVertexArrayOES) vaoExt.deleteVertexArrayOES(cartCargoMesh.vao);
+        if (vaoExt && cartCargoMesh.shadowVao && vaoExt.deleteVertexArrayOES) vaoExt.deleteVertexArrayOES(cartCargoMesh.shadowVao);
+        cartCargoMesh = null;
+      }
+      if (!key) return;
+      const mb = new MeshBuilder(MAT.ROUGH_WOOD);
+      for (let i = 0; i < CART_CARGO_BAYS.length && i < cart.cargo.length; i++) {
+        const slot = cart.cargo[i];
+        if (!slot || !slot.qty) continue;
+        const [bx, bz] = CART_CARGO_BAYS[i];
+        const baseYaw = (i * 1.15) + 0.25;
+        if (slot.qty === 1) {
+          appendCargoPiece(mb, slot.id, bx, CART_BED_FLOOR_Y, bz, 0.24, baseYaw);
+        } else if (slot.qty < 5) {
+          appendCargoPiece(mb, slot.id, bx - 0.055, CART_BED_FLOOR_Y, bz - 0.045, 0.175, baseYaw);
+          appendCargoPiece(mb, slot.id, bx + 0.055, CART_BED_FLOOR_Y, bz + 0.045, 0.175, baseYaw + 0.9);
+        } else {
+          const h1 = appendCargoPiece(mb, slot.id, bx - 0.055, CART_BED_FLOOR_Y, bz - 0.045, 0.175, baseYaw);
+          const h2 = appendCargoPiece(mb, slot.id, bx + 0.055, CART_BED_FLOOR_Y, bz + 0.045, 0.175, baseYaw + 0.9);
+          const topY = Math.min(0.32, CART_BED_FLOOR_Y + Math.min(h1, h2) * 0.72);
+          appendCargoPiece(mb, slot.id, bx, topY, bz, 0.17, baseYaw + 1.8);
+        }
+      }
+      if (mb.verts.length) cartCargoMesh = mb.build(gl);
+    }
+
     function drawFirstPersonViewModel(activeDef, runtime, camCfg, aspect) {
       gl.clear(gl.DEPTH_BUFFER_BIT);
       gl.uniform1f(loc.uNearFade, 0.0); // item na mão nunca some
@@ -5659,106 +5904,25 @@
         return;
       }
 
-      if (activeDef.category === 'seed') {
-        const cropCol = (activeDef.cropId && CROPS[activeDef.cropId])
-          ? hexToRgb(CROPS[activeDef.cropId].color)
-          : [0.92, 0.82, 0.36];
+      const spec = resolveNonToolItemSpec(activeDef);
+      if (spec.isSeed) {
         bindAttribAndDraw(
-          meshes.fp_seed_bag,
+          spec.mesh,
           [baseX - 0.02, baseY + 0.01, baseZ - 0.02],
-          [0.95, 0.95, 0.95],
+          [spec.scale, spec.scale, spec.scale],
           -0.42 + swingRotY,
-          cropCol,
+          spec.tint,
           { rotX: 0.18 + swingRotX * 0.5 }
         );
         return;
       }
 
-      // Blocos, recursos, comidas e colheitas segurados na mão!
-      let itemMesh = meshes.fp_fruit;
-      let itemScale = [0.95, 0.95, 0.95];
-      let itemTint = [1, 1, 1];
-      let itemRotY = -0.55 + swingRotY;
-
-      if (activeDef.id === 'wood') {
-        itemMesh = meshes.fp_wood_log;
-      } else if (activeDef.id === 'stone') {
-        itemMesh = meshes.fp_stone_block;
-      } else if (activeDef.id === 'copper_ore') {
-        itemMesh = meshes.fp_crystal;
-        itemTint = [0.90, 0.52, 0.24];
-      } else if (activeDef.id === 'quartz') {
-        itemMesh = meshes.fp_crystal;
-        itemTint = [0.88, 0.95, 1.0];
-      } else if (activeDef.id === 'fiber') {
-        itemMesh = meshes.fp_weed;
-        itemScale = [0.55, 0.55, 0.55];
-      } else if (activeDef.id === 'sprinkler') {
-        itemMesh = meshes.fp_sprinkler;
-        itemScale = [0.52, 0.52, 0.52];
-      } else if (activeDef.id === 'scarecrow') {
-        itemMesh = meshes.fp_scarecrow;
-        itemScale = [0.32, 0.32, 0.32];
-      } else if (activeDef.placeType === 'wood_fence' || activeDef.id === 'wood_fence') {
-        itemMesh = meshes.fp_fence;
-        itemScale = [0.36, 0.36, 0.36];
-      } else if (activeDef.id === 'pumpkin') {
-        itemMesh = meshes.ripe_pumpkin;
-        itemScale = [0.46, 0.46, 0.46];
-      } else if (activeDef.id === 'corn') {
-        itemMesh = meshes.ripe_corn;
-        itemScale = [0.42, 0.42, 0.42];
-      } else if (activeDef.id === 'frost_bloom') {
-        itemMesh = meshes.ripe_frost;
-        itemScale = [0.65, 0.65, 0.65];
-      } else if (activeDef.id === 'coffee') {
-        itemMesh = meshes.fp_mug;
-      } else if (activeDef.id === 'berry_pie') {
-        itemMesh = meshes.fp_pie;
-      } else if (activeDef.category === 'fish') {
-        itemMesh = meshes.fp_fish;
-        if (activeDef.id === 'golden_carp') itemTint = [1.0, 0.84, 0.25];
-        else if (activeDef.id === 'old_boot') itemTint = [0.45, 0.30, 0.18];
-      } else if (activeDef.id === 'mushroom') {
-        itemMesh = meshes.fp_mushroom;
-        itemScale = [0.62, 0.62, 0.62];
-      } else if (activeDef.id === 'golden_flower') {
-        itemMesh = meshes.fp_flower;
-        itemScale = [0.68, 0.68, 0.68];
-      } else if (CROPS[activeDef.id]) {
-        itemTint = hexToRgb(CROPS[activeDef.id].color);
-      } else if (activeDef.id === 'wild_berry') {
-        itemTint = [0.58, 0.24, 0.78];
-      } else if (activeDef.id === 'hay') {
-        itemMesh = meshes.fp_hay;
-      } else if (activeDef.id === 'wool') {
-        itemMesh = meshes.fp_wool;
-      } else if (activeDef.id === 'truffle') {
-        itemMesh = meshes.fp_truffle;
-        itemScale = [1.3, 1.3, 1.3];
-      } else if (activeDef.category === 'fertilizer') {
-        itemMesh = meshes.fp_sack;
-        itemTint = activeDef.fertilizer === 'speed' ? [0.80, 0.92, 1.10] : [1.10, 1.0, 0.72];
-      } else if (activeDef.id === 'bouquet') {
-        itemMesh = meshes.fp_bouquet;
-      } else if (activeDef.placeType === 'building') {
-        itemMesh = meshes.fp_kit;
-      }
-
-      // Modelo do Kenney Food Kit tem prioridade (já vem com as cores certas)
-      const foodMesh = meshes[`food_${activeDef.id}`];
-      if (foodMesh) {
-        itemMesh = foodMesh;
-        itemScale = [1, 1, 1];
-        itemTint = [1, 1, 1];
-      }
-
       bindAttribAndDraw(
-        itemMesh,
+        spec.mesh,
         [baseX - 0.03, baseY + 0.01, baseZ - 0.03],
-        itemScale,
-        itemRotY,
-        itemTint,
+        [spec.scale, spec.scale, spec.scale],
+        -0.55 + swingRotY,
+        spec.tint,
         { rotX: 0.15 + swingRotX * 0.5 }
       );
     }
@@ -5915,10 +6079,14 @@
           const hop = ani.moving ? Math.abs(Math.sin((ani.walkPhase || 0) * 4.5)) * (ani.species === 'chicken' || ani.species === 'duck' ? 0.055 : 0.024) * gs : 0;
           bindShadowAndDraw(amesh, shadowFBO.sLoc, [ax, agy + hop, az], [gs, gs, gs], ani.rotY || 0);
         }
+        syncCartCargoMesh(state.cart);
         const cartShadowPose = cartPose(state, runtime);
         if (cartShadowPose && isBoxVisible(state.cart.x - 1.2, -0.3, state.cart.y - 1.2, state.cart.x + 2.2, 1.2, state.cart.y + 2.2, lightPlanes)) {
           const cp = cartShadowPose;
           bindShadowAndDraw(meshes.cart_body, shadowFBO.sLoc, cp.body, WHITE, cp.rotY, 0, cp.pitch, cp.roll);
+          if (cartCargoMesh && cartCargoMesh.count > 0) {
+            bindShadowAndDraw(cartCargoMesh, shadowFBO.sLoc, cp.body, WHITE, cp.rotY, 0, cp.pitch, cp.roll);
+          }
           bindShadowAndDraw(meshes.cart_wheel_l, shadowFBO.sLoc, cp.wheelL, WHITE, cp.rotY, 0, cp.spinL);
           bindShadowAndDraw(meshes.cart_wheel_r, shadowFBO.sLoc, cp.wheelR, WHITE, cp.rotY, 0, cp.spinR);
         }
@@ -6298,10 +6466,14 @@
         aniIdx++;
       }
 
-      // 5a'. Carroça de mão (carcaça inclina com o terreno/varais; rodas giram pelo quanto andaram)
+      // 5a'. Carroça de mão (carcaça + carga inclinam com o terreno/varais; rodas giram pelo quanto andaram)
+      syncCartCargoMesh(state.cart);
       const cpose = cartPose(state, runtime);
       if (cpose && isBoxVisible(state.cart.x - 1.2, -0.3, state.cart.y - 1.2, state.cart.x + 2.2, 1.2, state.cart.y + 2.2, viewPlanes, eye, CULL_DIST)) {
         bindAttribAndDraw(meshes.cart_body, cpose.body, WHITE, cpose.rotY, WHITE, { rotX: cpose.pitch, rotZ: cpose.roll });
+        if (cartCargoMesh && cartCargoMesh.count > 0) {
+          bindAttribAndDraw(cartCargoMesh, cpose.body, WHITE, cpose.rotY, WHITE, { rotX: cpose.pitch, rotZ: cpose.roll });
+        }
         bindAttribAndDraw(meshes.cart_wheel_l, cpose.wheelL, WHITE, cpose.rotY, WHITE, { rotX: cpose.spinL });
         bindAttribAndDraw(meshes.cart_wheel_r, cpose.wheelR, WHITE, cpose.rotY, WHITE, { rotX: cpose.spinR });
       }
@@ -6487,11 +6659,15 @@
     }
 
     function cartPickParts(pose) {
-      return [
+      const parts = [
         [meshes.cart_body, pose.body[0], pose.body[1], pose.body[2], 1, pose.rotY, pose.pitch],
         [meshes.cart_wheel_l, pose.wheelL[0], pose.wheelL[1], pose.wheelL[2], 1, pose.rotY, pose.spinL],
         [meshes.cart_wheel_r, pose.wheelR[0], pose.wheelR[1], pose.wheelR[2], 1, pose.rotY, pose.spinR]
       ];
+      if (cartCargoMesh && cartCargoMesh.count > 0) {
+        parts.push([cartCargoMesh, pose.body[0], pose.body[1], pose.body[2], 1, pose.rotY, pose.pitch]);
+      }
+      return parts;
     }
 
     // NPCs são desenhados parados (sem passada) e sem mochila/chapéu

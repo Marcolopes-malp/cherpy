@@ -878,6 +878,33 @@ assert.ok(bootDrawCalls > drawsBefore, 'Frames within the FPS limit must render'
   r3.renderScene(cs, rt, { mode: 'orbit', yaw: cart.rot, pitch: -0.5, dist: 9 });
   assert.ok(drawCalls > before, 'Held cart scene should draw');
   assert.ok(Number.isFinite(r3.groundHeightAt(cs, cart.x + 0.5, cart.y + 0.5)), 'Ground height for cart dust');
+
+  // Caçamba carregada: itens variados em 3D (Food Kit + recursos + caverna) aumentam os draw calls e continuam selecionáveis
+  CRT.addCargoItem(cs, 'pumpkin', 5, 1);
+  CRT.addCargoItem(cs, 'milk', 2, 0);
+  CRT.addCargoItem(cs, 'wood', 4, 0);
+  CRT.addCargoItem(cs, 'amethyst', 1, 0);
+  CRT.addCargoItem(cs, 'glow_mushroom', 3, 0);
+  const beforeLoaded = drawCalls;
+  rt.cartHeld = false;
+  rt.cartLift = 0;
+  r3.renderScene(cs, rt, base);
+  assert.ok(drawCalls > beforeLoaded + 1, 'Loaded cart bed should render cargo mesh cleanly');
+  const cargoAim = aimCart([cart.x + 0.5, 0.48, cart.y + 0.5]);
+  assert.ok(cargoAim && cargoAim.kind === 'cart', 'Aiming at loaded cargo inside the cart still selects the cart');
+  const shipped = CRT.shipCargo(cs);
+  assert.ok(shipped.ok && shipped.itemCount === 15 && cs.shippingBin.length === 5, 'Cart cargo ships into Shipping Bin in smoke runtime');
+
+  // Ajuda e modo 2D renderizando a carroça no mapa sem erros
+  dispatch(winListeners, 'keydown', { code: 'KeyH', preventDefault: () => {} });
+  assert.ok(elements['modal-title'].textContent.includes('Guia Rápido'), 'Help modal opens with updated cart instructions');
+  assert.ok(elements['modal-content'].innerHTML.includes('Caçamba'), 'Help card mentions cart cargo');
+  dispatch(winListeners, 'keydown', { code: 'KeyH', preventDefault: () => {} });
+  dispatch(winListeners, 'keydown', { code: 'KeyV', preventDefault: () => {} });
+  dispatch(winListeners, 'keydown', { code: 'KeyV', preventDefault: () => {} });
+  simNow += 16;
+  sandbox._rafCb(simNow);
+  dispatch(winListeners, 'keydown', { code: 'KeyV', preventDefault: () => {} });
 }
 
 console.log(`Browser + 1st-Person Pointer Lock + PBR V2Fun 3D/360 + GLB test OK: ${Object.keys(ITEMS).length} itens, ${A3D.ASSET_SPECS.length} ativos GLB e ${drawCalls} draw calls!`);
