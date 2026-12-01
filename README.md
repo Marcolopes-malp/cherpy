@@ -99,6 +99,8 @@ A casa tem interior de verdade (você acorda ao lado da cama). Interaja com **E*
 
 - 🛏️ **Cama**: dormir encerra o dia e **salva o jogo**
 - ✍️ **Escrivaninha**: **salvar o jogo** a qualquer hora e ver o resumo da fazenda
+
+> 💾 O save fica no navegador (`localStorage`), então cada PC/navegador tem o seu. Para levar o jogo para outro PC: **Esc → Exportar save (.json)** baixa o último save gravado e, no outro PC, **Esc → Importar save** carrega o arquivo (pede confirmação, porque substitui o jogo atual).
 - 📦 **Baú**: guardar itens (36 espaços)
 - 🍳 **Fogão / bancada**: cozinhar pratos (sopa, peixe assado, ensopado, pão de milho, tortas)
 - 🔥 **Lareira**: acender/apagar — aquecer-se recupera energia uma vez por dia

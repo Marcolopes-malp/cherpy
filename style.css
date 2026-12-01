@@ -231,6 +231,12 @@ html, body {
   gap: 8px;
 }
 
+.save-transfer-row {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+
 #hud-tip {
   margin-top: 3px;
   font-size: 11px;

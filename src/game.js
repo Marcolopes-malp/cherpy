@@ -1211,8 +1211,132 @@
       quickGrid.appendChild(b);
     }
     wrap.appendChild(quickGrid);
+    wrap.appendChild(buildSaveTransferCard());
 
     elModalContent.appendChild(wrap);
+  }
+
+  // -------------------- LEVAR O SAVE PARA OUTRO PC (exportar/importar .json) --------------------
+  // O save mora no localStorage do navegador. Exportar baixa o último save gravado (escrivaninha/cama),
+  // importar valida e migra o arquivo como um load normal e só então substitui o jogo atual.
+  function saveLabel(st) {
+    const season = (DATA.SEASONS || [])[st.seasonIndex] || 'Estação';
+    return `Ano ${st.year || 1}, ${season} dia ${st.dayOfSeason || 1}`;
+  }
+
+  // Só lê o cabeçalho do save gravado (sem migrar o mundo inteiro)
+  function peekStoredSave() {
+    try {
+      const raw = localStorage.getItem(STATE.SAVE_KEY);
+      const parsed = raw ? JSON.parse(raw) : null;
+      return parsed && Array.isArray(parsed.inventory) ? { raw, saved: parsed } : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function exportSaveFile() {
+    const { raw, saved } = peekStoredSave() || {};
+    if (!saved) {
+      showToast('Ainda não há save: use a escrivaninha ou durma na cama primeiro.');
+      return;
+    }
+    const slug = `ano${saved.year || 1}-${(DATA.SEASONS || [])[saved.seasonIndex] || 'estacao'}-dia${saved.dayOfSeason || 1}`
+      .toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
+    const url = URL.createObjectURL(new Blob([raw], { type: 'application/json' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `vale-dourado-${slug}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast(`Save exportado (${saveLabel(saved)}).`);
+  }
+
+  function importSaveFile(file) {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const loaded = STATE.deserializeState(String(reader.result || ''));
+      if (!loaded) {
+        showToast('Esse arquivo não é um save válido do Vale Dourado.');
+        return;
+      }
+      releaseCart(true);
+      state = withCart(loaded);
+      saveGame(true);
+      closeModal();
+      renderHud();
+      renderHotbar();
+      AUDIO.playCoin();
+      showToast(`Save importado: ${saveLabel(state)}. Bem-vindo de volta!`);
+    };
+    reader.onerror = () => showToast('Não foi possível ler o arquivo.');
+    reader.readAsText(file);
+  }
+
+  function buildSaveTransferCard() {
+    const card = document.createElement('div');
+    card.className = 'sensitivity-card';
+    const header = document.createElement('div');
+    header.className = 'sensitivity-header';
+    header.textContent = '💾 Levar o save para outro PC';
+    card.appendChild(header);
+
+    const row = document.createElement('div');
+    row.className = 'save-transfer-row';
+
+    const exportBtn = document.createElement('button');
+    exportBtn.type = 'button';
+    exportBtn.className = 'game-btn secondary';
+    exportBtn.textContent = '⬇️ Exportar save (.json)';
+    exportBtn.addEventListener('click', () => {
+      AUDIO.playClick();
+      exportSaveFile();
+    });
+
+    const fileInput = document.createElement('input');
+    fileInput.type = 'file';
+    fileInput.accept = '.json,application/json';
+    fileInput.style.display = 'none';
+    fileInput.addEventListener('change', () => {
+      const file = fileInput.files && fileInput.files[0];
+      if (file) importSaveFile(file);
+      fileInput.value = '';
+    });
+
+    // Importar substitui o jogo atual: o primeiro clique pede confirmação, o segundo abre o arquivo
+    const importBtn = document.createElement('button');
+    importBtn.type = 'button';
+    importBtn.className = 'game-btn secondary';
+    importBtn.textContent = '⬆️ Importar save';
+    importBtn.addEventListener('click', () => {
+      AUDIO.playClick();
+      if (importBtn.dataset.confirm !== '1') {
+        importBtn.dataset.confirm = '1';
+        importBtn.classList.replace('secondary', 'danger');
+        importBtn.textContent = '⚠️ Substituir o jogo atual? Clique de novo';
+        return;
+      }
+      importBtn.dataset.confirm = '';
+      importBtn.classList.replace('danger', 'secondary');
+      importBtn.textContent = '⬆️ Importar save';
+      fileInput.click();
+    });
+
+    row.appendChild(exportBtn);
+    row.appendChild(importBtn);
+    card.appendChild(row);
+    card.appendChild(fileInput);
+
+    const note = document.createElement('div');
+    note.style.fontSize = '11px';
+    note.style.opacity = '0.8';
+    const stored = peekStoredSave();
+    const savedLabel = stored ? saveLabel(stored.saved) : 'nenhum ainda';
+    note.textContent = `O save fica neste navegador. Exportar baixa o último save gravado (${savedLabel}); no outro PC, use Importar.`;
+    card.appendChild(note);
+    return card;
   }
 
   function openBagModal() {
