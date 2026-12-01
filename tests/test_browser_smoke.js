@@ -924,11 +924,22 @@ assert.ok(bootDrawCalls > drawsBefore, 'Frames within the FPS limit must render'
   custom.gold = 1234;
   custom.dayTotal = 9;
   custom.dayOfSeason = 9;
-  const ok = GS.importSaveText(S.serializeState(custom));
+  const fullRaw = S.serializeState(custom);
+  const ok = GS.importSaveText(fullRaw);
   assert.strictEqual(ok.ok, true, 'Valid serialized save must import cleanly');
+  assert.strictEqual(ok.persisted, true, 'Imported save must report persisted=true');
   assert.strictEqual(elements['hud-gold'].textContent, '1234g', 'HUD updates immediately after importing save');
-  const persisted = S.deserializeState(sandbox.localStorage.getItem(S.SAVE_KEY));
+  const storedRaw = sandbox.localStorage.getItem(S.SAVE_KEY);
+  assert.ok(storedRaw.length < fullRaw.length * 0.6, `Compact save stored in localStorage should be smaller than full save (${storedRaw.length} vs ${fullRaw.length} bytes)`);
+  const persisted = S.deserializeState(storedRaw);
   assert.ok(persisted && persisted.gold === 1234 && persisted.dayTotal === 9, 'Imported save is persisted to localStorage');
+
+  // Formatos alternativos comuns (BOM UTF-8, JSON duplamente serializado do DevTools e objeto embrulhado)
+  const bomWrapped = `\uFEFF${JSON.stringify({ [S.SAVE_KEY]: S.serializeState(Object.assign({}, custom, { gold: 4321 })) })}`;
+  const okWrapped = GS.importSaveText(bomWrapped);
+  assert.strictEqual(okWrapped.ok, true, 'Wrapped localStorage backup with BOM must import cleanly');
+  assert.strictEqual(elements['hud-gold'].textContent, '4321g', 'HUD updates after importing wrapped save');
+  assert.strictEqual(GS.saveGame(true).ok, true, 'saveGame returns { ok: true }');
 }
 
 console.log(`Browser + 1st-Person Pointer Lock + PBR V2Fun 3D/360 + GLB test OK: ${Object.keys(ITEMS).length} itens, ${A3D.ASSET_SPECS.length} ativos GLB e ${drawCalls} draw calls!`);

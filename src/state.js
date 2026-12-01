@@ -1955,7 +1955,12 @@
     place(WORLD.CAVE_MUSHROOM_SPOTS, () => ({ type: 'forage', itemId: 'glow_mushroom' }));
   }
 
-  function serializeState(state) {
+  function serializeState(state, opts) {
+    if (opts && opts.compact && state && state.worldVersion === WORLD_VERSION) {
+      const copy = Object.assign({}, state);
+      delete copy.tiles;
+      return JSON.stringify(copy);
+    }
     return JSON.stringify(state);
   }
 
@@ -2158,11 +2163,35 @@
     }
   }
 
+  function unwrapSaveObject(raw) {
+    if (!raw) return null;
+    let parsed = typeof raw === 'string'
+      ? JSON.parse(raw.replace(/^\uFEFF/, '').trim())
+      : raw;
+    // Suporta JSON duplamente serializado (ex.: copiado do DevTools localStorage)
+    if (typeof parsed === 'string') {
+      parsed = JSON.parse(parsed.replace(/^\uFEFF/, '').trim());
+    }
+    if (!parsed || typeof parsed !== 'object') return null;
+    // Suporta backups embrulhados ({ vale_dourado_save_v1: ..., save: ..., state: ..., data: ... })
+    if (!Array.isArray(parsed.inventory)) {
+      const wrapped = parsed[SAVE_KEY] || parsed.save || parsed.state || parsed.data;
+      if (wrapped) return unwrapSaveObject(wrapped);
+    }
+    return parsed;
+  }
+
   function deserializeState(raw) {
     if (!raw) return null;
     try {
-      const parsed = JSON.parse(raw);
+      const parsed = unwrapSaveObject(raw);
       if (!parsed || !Array.isArray(parsed.inventory)) return null;
+      if (typeof parsed.version === 'string' && /^\d+$/.test(parsed.version)) {
+        parsed.version = Number(parsed.version);
+      }
+      if (parsed.version === undefined) {
+        parsed.version = SAVE_VERSION;
+      }
       if (parsed.version === 1) {
         const legacySize = Array.isArray(parsed.tiles) &&
           parsed.tiles.length === LEGACY_MAP_HEIGHT &&
@@ -2171,6 +2200,35 @@
         else parsed.version = SAVE_VERSION;
       }
       if (parsed.version !== SAVE_VERSION) return null;
+      // Garante campos essenciais caso o JSON importado seja parcial ou editado à mão
+      if (typeof parsed.dayTotal !== 'number') parsed.dayTotal = 1;
+      if (typeof parsed.dayOfSeason !== 'number') parsed.dayOfSeason = 1;
+      if (typeof parsed.seasonIndex !== 'number') parsed.seasonIndex = 0;
+      if (typeof parsed.year !== 'number') parsed.year = 1;
+      if (typeof parsed.timeMinutes !== 'number') parsed.timeMinutes = 360;
+      if (typeof parsed.gold !== 'number') parsed.gold = 150;
+      if (typeof parsed.totalGoldEarned !== 'number') parsed.totalGoldEarned = Math.max(0, parsed.gold);
+      if (typeof parsed.selectedSlot !== 'number') parsed.selectedSlot = 0;
+      if (!parsed.weather) parsed.weather = 'sunny';
+      if (!parsed.objects || typeof parsed.objects !== 'object') parsed.objects = {};
+      if (!parsed.tilled || typeof parsed.tilled !== 'object') parsed.tilled = {};
+      if (!Array.isArray(parsed.shippingBin)) parsed.shippingBin = [];
+      if (!Array.isArray(parsed.upgradesPurchased)) parsed.upgradesPurchased = [];
+      if (!parsed.toolsLevel || typeof parsed.toolsLevel !== 'object') {
+        parsed.toolsLevel = { hoe: 1, watering_can: 1, axe: 1, pickaxe: 1 };
+      }
+      if (!parsed.stats || typeof parsed.stats !== 'object') {
+        parsed.stats = { cropsHarvested: 0, fishCaught: 0, treesChopped: 0, rocksMined: 0, daysPlayed: parsed.dayTotal };
+      }
+      if (!parsed.relationships || typeof parsed.relationships !== 'object') parsed.relationships = {};
+      if (!parsed.player || typeof parsed.player !== 'object') {
+        parsed.player = { x: PLAYER_SPAWN.x, y: PLAYER_SPAWN.y, dir: 'down', shirtColor: SHIRT_COLORS[0] };
+      }
+      if (!Number.isFinite(parsed.player.x) || !Number.isFinite(parsed.player.y)) {
+        parsed.player.x = PLAYER_SPAWN.x;
+        parsed.player.y = PLAYER_SPAWN.y;
+      }
+      while (parsed.inventory.length < INVENTORY_SIZE) parsed.inventory.push(null);
       // O mapa base nunca muda durante o jogo: sempre regenerado do layout atual
       const freshTiles = createBaseMap();
       const oldWorldVersion = parsed.worldVersion || 1;
