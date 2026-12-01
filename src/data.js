@@ -1075,36 +1075,36 @@
       name: 'Estábulo',
       kind: 'barn',
       model: 'SmallBarn',
-      scale: 0.62,
+      scale: 0.68,
       size: [4, 4],
       capacity: 4,
       houses: 'barn',
       kitId: 'kit_barn',
       roam: 3.6,
-      wallTop: 1.9,
-      ridge: 3.1,
-      halfDepth: 1.9,
+      wallTop: 1.7,
+      ridge: 3.2,
+      halfDepth: 1.8,
       interactY: 2.0,
       cost: { gold: 700, items: [{ id: 'wood', qty: 90 }, { id: 'stone', qty: 30 }] },
-      desc: 'Celeiro pequeno para vacas, ovelhas e porcos. Cabem 4 animais.'
+      desc: 'Celeiro aconchegante para vacas, ovelhas e porcos. Cabem 4 animais nas baias.'
     },
     big_barn: {
       id: 'big_barn',
       name: 'Celeiro Grande',
       kind: 'barn',
       model: 'BigBarn',
-      scale: 0.70,
+      scale: 1.04,
       size: [6, 6],
       capacity: 10,
       houses: 'barn',
       kitId: 'kit_big_barn',
       roam: 4.4,
-      wallTop: 2.6,
-      ridge: 5.4,
-      halfDepth: 2.8,
+      wallTop: 2.45,
+      ridge: 4.75,
+      halfDepth: 2.7,
       interactY: 2.3,
       cost: { gold: 1600, items: [{ id: 'wood', qty: 160 }, { id: 'stone', qty: 60 }, { id: 'copper_ore', qty: 6 }] },
-      desc: 'Celeirão para o rebanho todo. Cabem 10 animais grandes.'
+      desc: 'Celeirão amplo para o rebanho todo. Cabem 10 animais grandes nas baias.'
     }
   };
 

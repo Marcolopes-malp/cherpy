@@ -216,18 +216,18 @@
     {
       id: 'small_barn',
       model: 'SmallBarn',
-      name: 'Estábulo da Vila',
+      name: 'Celeiro da Vila',
       kind: 'barn',
       x: 66.0,
-      z: 38.0,
-      scale: 0.68,
+      z: 38.5,
+      scale: 1.0,
       rotY: 0,
-      footprint: { x0: 64, y0: 36, x1: 67, y1: 39 },
-      wallTop: 2.1,
-      ridge: 3.4,
-      halfDepth: 2.0,
-      interactY: 2.0,
-      desc: 'Pequeno celeiro de apoio ao armazém e viajantes do vale.'
+      footprint: { x0: 63, y0: 36, x1: 68, y1: 40 },
+      wallTop: 2.35,
+      ridge: 4.55,
+      halfDepth: 2.6,
+      interactY: 2.2,
+      desc: 'Grande celeiro de madeira da vila com baias amplas, feno e portas abertas.'
     }
   ];
 
@@ -438,35 +438,65 @@
 
   const BUILDING_INTERIORS = {
     SmallBarn: (() => {
-      const room = { x0: -2.55, x1: 2.55, z0: -2.48, z1: 2.48 };
-      const doors = [{ x: 0, z: 2.65, halfW: 0.92, maxY: 2.30, carveZ0: 2.05, carveZ1: 3.10 }];
+      const room = { x0: -2.72, x1: 2.72, z0: -2.24, z1: 2.24 };
+      const doors = [{ x: 0, z: 2.32, halfW: 1.24, maxY: 2.18, carveZ0: 1.95, carveZ1: 2.75 }];
       return {
         theme: 'barn',
+        customBarn: true,
         room,
         rooms: [room],
         doors,
         carves: [],
-        wallH: 2.55,
-        cutY: 2.75,
-        floorY: 0.05,
-        light: { x: 0, y: 2.15, z: 0 },
-        walls: makeRectWalls(room, doors, 0.28)
+        wallH: 2.25,
+        cutY: 2.30,
+        floorY: 0.09,
+        light: { x: 0, y: 2.05, z: 0 },
+        lights: [
+          { x: 0, y: 2.05, z: 0.9 },
+          { x: 0, y: 2.05, z: -0.9 }
+        ],
+        stalls: [
+          { x: -2.02, z: -1.35, rotY: Math.PI * 0.5 },
+          { x: 2.02, z: -1.35, rotY: -Math.PI * 0.5 },
+          { x: -2.02, z: -0.15, rotY: Math.PI * 0.5 },
+          { x: 2.02, z: -0.15, rotY: -Math.PI * 0.5 },
+          { x: -2.02, z: 1.05, rotY: Math.PI * 0.5 },
+          { x: 2.02, z: 1.05, rotY: -Math.PI * 0.5 }
+        ],
+        walls: makeRectWalls(room, doors, 0.22)
       };
     })(),
     BigBarn: (() => {
-      const room = { x0: -3.26, x1: 3.26, z0: -3.70, z1: 3.70 };
-      const doors = [{ x: 0, z: 3.85, halfW: 1.12, maxY: 2.55, carveZ0: 3.25, carveZ1: 4.30 }];
+      const room = { x0: -2.72, x1: 2.72, z0: -2.24, z1: 2.24 };
+      const doors = [{ x: 0, z: 2.32, halfW: 1.24, maxY: 2.18, carveZ0: 1.95, carveZ1: 2.75 }];
       return {
         theme: 'big_barn',
+        customBarn: true,
         room,
         rooms: [room],
         doors,
         carves: [],
-        wallH: 3.05,
-        cutY: 3.20,
-        floorY: 0.05,
-        light: { x: 0, y: 2.55, z: 0 },
-        walls: makeRectWalls(room, doors, 0.30)
+        wallH: 2.25,
+        cutY: 2.30,
+        floorY: 0.09,
+        light: { x: 0, y: 2.05, z: 0 },
+        lights: [
+          { x: 0, y: 2.05, z: 0.9 },
+          { x: 0, y: 2.05, z: -0.9 }
+        ],
+        stalls: [
+          { x: -2.02, z: -1.45, rotY: Math.PI * 0.5 },
+          { x: 2.02, z: -1.45, rotY: -Math.PI * 0.5 },
+          { x: -2.02, z: -0.55, rotY: Math.PI * 0.5 },
+          { x: 2.02, z: -0.55, rotY: -Math.PI * 0.5 },
+          { x: -2.02, z: 0.35, rotY: Math.PI * 0.5 },
+          { x: 2.02, z: 0.35, rotY: -Math.PI * 0.5 },
+          { x: -2.02, z: 1.20, rotY: Math.PI * 0.5 },
+          { x: 2.02, z: 1.20, rotY: -Math.PI * 0.5 },
+          { x: -0.95, z: -1.55, rotY: 0 },
+          { x: 0.95, z: -1.55, rotY: 0 }
+        ],
+        walls: makeRectWalls(room, doors, 0.22)
       };
     })(),
     OpenBarn: (() => {

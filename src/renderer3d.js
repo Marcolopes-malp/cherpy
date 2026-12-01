@@ -1411,6 +1411,500 @@
     return true;
   }
 
+  // Caixa local com rotação própria (yawLocal em XZ, rollLocal em XY) dentro do sistema da construção
+  function pushLocalOrientedBox(mb, ox, oy, oz, scale, rotY, cx, cy, cz, sx, sy, sz, yawLocal, rollLocal, col, mat) {
+    if (sx <= 0 || sy <= 0 || sz <= 0) return;
+    if (mat) mb.setMat(mat);
+    const cb = Math.cos(rotY), sb = Math.sin(rotY);
+    const cyL = Math.cos(yawLocal || 0), syL = Math.sin(yawLocal || 0);
+    const crL = Math.cos(rollLocal || 0), srL = Math.sin(rollLocal || 0);
+    const hx = sx * 0.5, hy = sy * 0.5, hz = sz * 0.5;
+    const xf = (dx, dy, dz) => {
+      // 1. Roll em XY (inclinação de telhado / travessa em X)
+      const rx = dx * crL - dy * srL;
+      const ry = dx * srL + dy * crL;
+      const rz = dz;
+      // 2. Yaw em XZ (portas abertas / venezianas)
+      const lx = cx + rx * cyL - rz * syL;
+      const ly = cy + ry;
+      const lz = cz + rx * syL + rz * cyL;
+      // 3. Espaço da construção no mundo
+      return [
+        (lx * cb - lz * sb) * scale + ox,
+        oy + ly * scale,
+        (lx * sb + lz * cb) * scale + oz
+      ];
+    };
+    const p000 = xf(-hx, -hy, -hz), p100 = xf(hx, -hy, -hz), p101 = xf(hx, -hy, hz), p001 = xf(-hx, -hy, hz);
+    const p010 = xf(-hx, hy, -hz),  p110 = xf(hx, hy, -hz),  p111 = xf(hx, hy, hz),  p011 = xf(-hx, hy, hz);
+    const uv = [0.01, 0.01, 0.03, 0.03];
+    const quad = (a, b, c, d) => {
+      const e1x = b[0] - a[0], e1y = b[1] - a[1], e1z = b[2] - a[2];
+      const e2x = c[0] - a[0], e2y = c[1] - a[1], e2z = c[2] - a[2];
+      let nx = e1y * e2z - e1z * e2y;
+      let ny = e1z * e2x - e1x * e2z;
+      let nz = e1x * e2y - e1y * e2x;
+      const nl = Math.hypot(nx, ny, nz) || 1;
+      mb.addQuad(a, b, c, d, [nx / nl, ny / nl, nz / nl], uv, col);
+    };
+    quad(p011, p111, p110, p010); // topo
+    quad(p000, p100, p101, p001); // base
+    quad(p001, p101, p111, p011); // frente
+    quad(p100, p000, p010, p110); // fundo
+    quad(p101, p100, p110, p111); // direita
+    quad(p000, p001, p011, p010); // esquerda
+  }
+
+  // Celeiro artesanal 3D (fiel às 5 imagens de Pacotes/image-7.png e multiview_0..3):
+  // Telhado gambrel em telhas escuras escalonadas, portas duplas escancaradas com travessas em X,
+  // janelas reais abertas com venezianas brancas, corredor largo de tábuas de carvalho, baias baixas e feno.
+  function buildCustomBarn3D(mbBase, mbRoof, ox, oy, oz, scale, rotY, season) {
+    const isWinter = season === 'Inverno';
+    const box = (mb, x0, y0, z0, x1, y1, z1, col, mat = MAT.ROUGH_WOOD) =>
+      pushLocalBuildingBox(mb, ox, oy, oz, scale, rotY, x0, y0, z0, x1, y1, z1, col, mat);
+    const obox = (mb, cx, cy, cz, sx, sy, sz, yawL, rollL, col, mat = MAT.ROUGH_WOOD) =>
+      pushLocalOrientedBox(mb, ox, oy, oz, scale, rotY, cx, cy, cz, sx, sy, sz, yawL, rollL, col, mat);
+
+    const cb = Math.cos(rotY), sb = Math.sin(rotY);
+    const pt = (lx, ly, lz) => [(lx * cb - lz * sb) * scale + ox, oy + ly * scale, (lx * sb + lz * cb) * scale + oz];
+    const pushTriRaw = (mb, a, b, c, col, mat = MAT.ROUGH_WOOD) => {
+      mb.setMat(mat);
+      const e1x = b[0] - a[0], e1y = b[1] - a[1], e1z = b[2] - a[2];
+      const e2x = c[0] - a[0], e2y = c[1] - a[1], e2z = c[2] - a[2];
+      let nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
+      const nl = Math.hypot(nx, ny, nz) || 1;
+      const uv = [0.01, 0.01];
+      mb.pushTri(a, b, c, [nx / nl, ny / nl, nz / nl], uv, uv, uv, col);
+    };
+
+    // Paleta fiel às imagens de referência
+    const redMain   = [0.66, 0.21, 0.14];
+    const redRib    = [0.55, 0.16, 0.10];
+    const cream     = [0.87, 0.78, 0.63];
+    const creamShad = [0.78, 0.69, 0.54];
+    const shutterW  = [0.92, 0.89, 0.83];
+    const plinthCol = [0.43, 0.29, 0.18];
+    const oakA      = [0.64, 0.44, 0.24];
+    const oakB      = [0.58, 0.39, 0.21];
+    const oakSeam   = [0.36, 0.22, 0.12];
+    const innerWood = [0.42, 0.26, 0.14];
+    const beamWood  = [0.33, 0.20, 0.11];
+    const stallWood = [0.53, 0.35, 0.19];
+    const stallDark = [0.41, 0.26, 0.14];
+    const hayBright = [0.91, 0.76, 0.27];
+    const hayWarm   = [0.80, 0.64, 0.21];
+    const twineCol  = [0.42, 0.30, 0.15];
+    const ironCol   = [0.18, 0.18, 0.20];
+    const glassDark = [0.16, 0.19, 0.22];
+    const lanternGl = [1.0, 0.88, 0.48];
+    const roofA     = isWinter ? [0.80, 0.84, 0.88] : [0.24, 0.16, 0.12];
+    const roofB     = isWinter ? [0.72, 0.77, 0.82] : [0.19, 0.12, 0.09];
+
+    const W = 2.82;   // meia-largura da parede externa
+    const D = 2.32;   // meia-profundidade da parede externa
+    const T = 0.16;   // espessura das paredes
+    const WH = 2.24;  // altura da parede até o beiral
+    const FY = 0.09;  // altura do piso de tábuas
+    const DW = 1.24;  // meia-largura do vão da porta dupla frontal
+
+    // ==================== 1. FUNDAÇÃO & PISO DE TÁBUAS DE CARVALHO ====================
+    box(mbBase, -W - 0.05, 0.0, -D - 0.05, W + 0.05, 0.13, -D + 0.10, plinthCol);
+    box(mbBase, -W - 0.05, 0.0, D - 0.10, -DW, 0.13, D + 0.05, plinthCol);
+    box(mbBase, DW, 0.0, D - 0.10, W + 0.05, 0.13, D + 0.05, plinthCol);
+    box(mbBase, -W - 0.05, 0.0, -D - 0.05, -W + 0.10, 0.13, D + 0.05, plinthCol);
+    box(mbBase, W - 0.10, 0.0, -D - 0.05, W + 0.05, 0.13, D + 0.05, plinthCol);
+
+    // Piso interno de tábuas longitudinais alternadas (corredor inteiro + baias)
+    const plankN = 14;
+    const pSpan = (W - T) * 2;
+    const pw = pSpan / plankN;
+    for (let i = 0; i < plankN; i++) {
+      const px0 = -(W - T) + i * pw;
+      const px1 = px0 + pw - 0.025;
+      box(mbBase, px0, 0.0, -(D - T + 0.04), px1, FY, D + 0.02, i % 2 === 0 ? oakA : oakB);
+      box(mbBase, px1, 0.0, -(D - T), px0 + pw, FY - 0.008, D + 0.01, oakSeam);
+    }
+
+    // ==================== 2. PAREDES EXTERNAS VERMELHAS + FORRO INTERNO + JANELAS ABERTAS ====================
+    // Helper de janela real vazada numa parede paralela a X (frente/fundo) ou paralela a Z (laterais)
+    function addWindowWallX(zOut, zIn, xStart, xEnd, winCx, winHalfW, winY0, winY1, shuttersSide) {
+      const zMin = Math.min(zOut, zIn), zMax = Math.max(zOut, zIn);
+      const zMid = (zMin + zMax) * 0.5;
+      const extFace = zOut > zIn ? [zMid, zMax] : [zMin, zMid];
+      const intFace = zOut > zIn ? [zMin, zMid] : [zMid, zMax];
+      const addWallBlock = (xa, xb, ya, yb) => {
+        if (xb - xa < 0.01 || yb - ya < 0.01) return;
+        box(mbBase, xa, ya, extFace[0], xb, yb, extFace[1], redMain);
+        box(mbBase, xa, ya, intFace[0], xb, yb, intFace[1], innerWood);
+      };
+      // Abaixo e acima da janela + pilares laterais
+      addWallBlock(xStart, xEnd, 0.12, winY0);
+      addWallBlock(xStart, xEnd, winY1, WH);
+      addWallBlock(xStart, winCx - winHalfW, winY0, winY1);
+      addWallBlock(winCx + winHalfW, xEnd, winY0, winY1);
+      // Frisos verticais de tábua vermelha do lado externo
+      const zRib0 = zOut > zIn ? zMax : zMin - 0.018;
+      const zRib1 = zOut > zIn ? zMax + 0.018 : zMin;
+      for (let rx = xStart + 0.24; rx < xEnd - 0.12; rx += 0.28) {
+        if (rx > winCx - winHalfW - 0.04 && rx < winCx + winHalfW + 0.04) {
+          box(mbBase, rx - 0.015, 0.13, zRib0, rx + 0.015, winY0, zRib1, redRib);
+          box(mbBase, rx - 0.015, winY1, zRib0, rx + 0.015, WH, zRib1, redRib);
+        } else {
+          box(mbBase, rx - 0.015, 0.13, zRib0, rx + 0.015, WH, zRib1, redRib);
+        }
+      }
+      // Moldura creme da janela (externa + interna + parapeito saliente)
+      const ft = 0.085;
+      const zF0 = zMin - 0.04, zF1 = zMax + 0.04;
+      box(mbBase, winCx - winHalfW - ft, winY0 - ft, zF0 - 0.02, winCx + winHalfW + ft, winY0, zF1 + 0.02, cream);
+      box(mbBase, winCx - winHalfW - ft, winY1, zF0, winCx + winHalfW + ft, winY1 + ft, zF1, cream);
+      box(mbBase, winCx - winHalfW - ft, winY0, zF0, winCx - winHalfW, winY1, zF1, cream);
+      box(mbBase, winCx + winHalfW, winY0, zF0, winCx + winHalfW + ft, winY1, zF1, cream);
+      // Cruz de madeira (4 vidraças abertas)
+      box(mbBase, winCx - 0.025, winY0, zMid - 0.02, winCx + 0.025, winY1, zMid + 0.02, creamShad);
+      box(mbBase, winCx - winHalfW, (winY0 + winY1) * 0.5 - 0.025, zMid - 0.02, winCx + winHalfW, (winY0 + winY1) * 0.5 + 0.025, zMid + 0.02, creamShad);
+      // Venezianas brancas abertas para fora (quando pedido)
+      if (shuttersSide) {
+        const shW = winHalfW * 0.92;
+        const shH = winY1 - winY0;
+        const shCy = (winY0 + winY1) * 0.5;
+        const dir = zOut > zIn ? 1 : -1;
+        const zHinge = zOut + dir * 0.05;
+        for (const sgn of shuttersSide) {
+          const hx = winCx + sgn * (winHalfW + 0.02);
+          const ang = sgn * dir * -1.18; // aberta para fora
+          const sxC = hx + Math.cos(ang) * (sgn * shW * 0.5);
+          const szC = zHinge + Math.sin(ang) * (sgn * shW * 0.5) * -1;
+          // Moldura da veneziana vazada (4 barras + cruz central)
+          obox(mbBase, sxC, shCy + shH * 0.44, szC, shW, 0.06, 0.04, ang, 0, shutterW);
+          obox(mbBase, sxC, shCy - shH * 0.44, szC, shW, 0.06, 0.04, ang, 0, shutterW);
+          obox(mbBase, sxC, shCy, szC, shW, 0.045, 0.035, ang, 0, shutterW);
+          obox(mbBase, sxC, shCy, szC, 0.045, shH, 0.035, ang, 0, shutterW);
+          const eLx = hx + Math.cos(ang) * (sgn * 0.03);
+          const eLz = zHinge - Math.sin(ang) * (sgn * 0.03);
+          const eRx = hx + Math.cos(ang) * (sgn * (shW - 0.03));
+          const eRz = zHinge - Math.sin(ang) * (sgn * (shW - 0.03));
+          obox(mbBase, eLx, shCy, eLz, 0.06, shH, 0.04, ang, 0, shutterW);
+          obox(mbBase, eRx, shCy, eRz, 0.06, shH, 0.04, ang, 0, shutterW);
+        }
+      }
+    }
+
+    function addWindowWallZ(xOut, xIn, zStart, zEnd, windows) {
+      const xMin = Math.min(xOut, xIn), xMax = Math.max(xOut, xIn);
+      const xMid = (xMin + xMax) * 0.5;
+      const extFace = xOut > xIn ? [xMid, xMax] : [xMin, xMid];
+      const intFace = xOut > xIn ? [xMin, xMid] : [xMid, xMax];
+      const addSeg = (za, zb, ya, yb) => {
+        if (zb - za < 0.01 || yb - ya < 0.01) return;
+        box(mbBase, extFace[0], ya, za, extFace[1], yb, zb, redMain);
+        box(mbBase, intFace[0], ya, za, intFace[1], yb, zb, innerWood);
+      };
+      const sorted = windows.slice().sort((a, b) => a.zc - b.zc);
+      let cur = zStart;
+      for (const w of sorted) {
+        addSeg(cur, w.zc - w.hw, 0.12, WH);
+        addSeg(w.zc - w.hw, w.zc + w.hw, 0.12, w.y0);
+        addSeg(w.zc - w.hw, w.zc + w.hw, w.y1, WH);
+        cur = w.zc + w.hw;
+
+        // Moldura creme + cruz da janela aberta
+        const ft = 0.085;
+        const xF0 = xMin - 0.04, xF1 = xMax + 0.04;
+        box(mbBase, xF0 - 0.02, w.y0 - ft, w.zc - w.hw - ft, xF1 + 0.02, w.y0, w.zc + w.hw + ft, cream);
+        box(mbBase, xF0, w.y1, w.zc - w.hw - ft, xF1, w.y1 + ft, w.zc + w.hw + ft, cream);
+        box(mbBase, xF0, w.y0, w.zc - w.hw - ft, xF1, w.y1, w.zc - w.hw, cream);
+        box(mbBase, xF0, w.y0, w.zc + w.hw, xF1, w.y1, w.zc + w.hw + ft, cream);
+        box(mbBase, xMid - 0.02, w.y0, w.zc - 0.025, xMid + 0.02, w.y1, w.zc + 0.025, creamShad);
+        box(mbBase, xMid - 0.02, (w.y0 + w.y1) * 0.5 - 0.025, w.zc - w.hw, xMid + 0.02, (w.y0 + w.y1) * 0.5 + 0.025, w.zc + w.hw, creamShad);
+
+        if (w.shutters) {
+          const shW = w.hw * 0.92;
+          const shH = w.y1 - w.y0;
+          const shCy = (w.y0 + w.y1) * 0.5;
+          const dir = xOut > xIn ? 1 : -1;
+          const xHinge = xOut + dir * 0.05;
+          for (const sgn of [-1, 1]) {
+            const hz = w.zc + sgn * (w.hw + 0.02);
+            const ang = (dir > 0 ? Math.PI * 0.5 : -Math.PI * 0.5) + sgn * dir * 1.15;
+            const cxS = xHinge + Math.sin(ang) * (sgn * -shW * 0.5) * dir;
+            const czS = hz + Math.cos(ang) * (sgn * shW * 0.5) * dir;
+            // Venezianas abertas paralelas/levemente anguladas para fora na parede lateral
+            const sxOut = xHinge + dir * (shW * 0.38);
+            const szOut = hz + sgn * (shW * 0.42);
+            const sAng = sgn * dir * 0.72;
+            obox(mbBase, sxOut, shCy + shH * 0.44, szOut, 0.04, 0.06, shW, sAng, 0, shutterW);
+            obox(mbBase, sxOut, shCy - shH * 0.44, szOut, 0.04, 0.06, shW, sAng, 0, shutterW);
+            obox(mbBase, sxOut, shCy, szOut, 0.035, 0.045, shW, sAng, 0, shutterW);
+            obox(mbBase, sxOut, shCy, szOut, 0.035, shH, 0.045, sAng, 0, shutterW);
+            obox(mbBase, xHinge + dir * 0.03, shCy, hz, 0.04, shH, 0.06, sAng, 0, shutterW);
+            obox(mbBase, xHinge + dir * (shW * 0.74), shCy, hz + sgn * (shW * 0.84), 0.04, shH, 0.06, sAng, 0, shutterW);
+            void cxS; void czS;
+          }
+        }
+      }
+      addSeg(cur, zEnd, 0.12, WH);
+      // Frisos verticais na parede lateral
+      const xRib0 = xOut > xIn ? xMax : xMin - 0.018;
+      const xRib1 = xOut > xIn ? xMax + 0.018 : xMin;
+      for (let rz = zStart + 0.25; rz < zEnd - 0.15; rz += 0.30) {
+        const hitW = sorted.find((w) => rz > w.zc - w.hw - 0.05 && rz < w.zc + w.hw + 0.05);
+        if (hitW) {
+          box(mbBase, xRib0, 0.13, rz - 0.015, xRib1, hitW.y0, rz + 0.015, redRib);
+          box(mbBase, xRib0, hitW.y1, rz - 0.015, xRib1, WH, rz + 0.015, redRib);
+        } else {
+          box(mbBase, xRib0, 0.13, rz - 0.015, xRib1, WH, rz + 0.015, redRib);
+        }
+      }
+    }
+
+    // Parede frontal esquerda & direita (com janelas abertas e veneziana branca!)
+    addWindowWallX(D, D - T, -W, -DW, -2.06, 0.36, 0.78, 1.54, [-1]);
+    addWindowWallX(D, D - T, DW, W, 2.06, 0.36, 0.78, 1.54, [1]);
+
+    // Parede dos fundos (-Z) com janela central de 4 vidraças iluminada
+    addWindowWallX(-D, -D + T, -W, W, 0.0, 0.44, 0.88, 1.66, null);
+
+    // Paredes laterais (-X e +X), cada uma com 2 janelas abertas reais (a da frente com venezianas brancas!)
+    addWindowWallZ(-W, -W + T, -D + T, D - T, [
+      { zc: -0.96, hw: 0.42, y0: 0.80, y1: 1.58, shutters: false },
+      { zc: 0.96, hw: 0.44, y0: 0.80, y1: 1.58, shutters: true }
+    ]);
+    addWindowWallZ(W, W - T, -D + T, D - T, [
+      { zc: -0.96, hw: 0.42, y0: 0.80, y1: 1.58, shutters: false },
+      { zc: 0.96, hw: 0.44, y0: 0.80, y1: 1.58, shutters: true }
+    ]);
+
+    // Pilares creme nos 4 cantos externos + verga creme grossa em cima da porta dupla
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        box(mbBase, sx * W - 0.11, 0.12, sz * D - 0.11, sx * W + 0.11, WH + 0.02, sz * D + 0.11, cream);
+      }
+    }
+    // Batente e grande verga creme sobre o vão da porta dupla
+    box(mbBase, -DW - 0.18, WH - 0.10, D - T - 0.04, DW + 0.18, WH + 0.12, D + 0.10, cream);
+    box(mbBase, -DW - 0.08, FY, D - T - 0.02, -DW + 0.04, WH - 0.08, D + 0.04, creamShad);
+    box(mbBase, DW - 0.04, FY, D - T - 0.02, DW + 0.08, WH - 0.08, D + 0.04, creamShad);
+
+    // ==================== 3. PORTAS DUPLAS FRONTAL ESCANCARADAS EM X ====================
+    const doorW = 1.18;
+    const doorH = 2.08;
+    const doorT = 0.09;
+    const doorMidY = FY + doorH * 0.5;
+    for (const sgn of [-1, 1]) {
+      // Pivô na lateral da porta, aberta ~72° para fora (fiel à image-7.png!)
+      const hx = sgn * DW;
+      const hz = D + 0.04;
+      const openAng = sgn * 1.24; // esquerda gira -71°, direita gira +71° abrindo para +Z
+      // Ponto ao longo da largura local u ∈ [0..doorW] saindo do pivô para fora
+      const dPt = (u, nOff = 0) => {
+        const vx = -sgn * Math.cos(openAng);
+        const vz = Math.sin(Math.abs(openAng));
+        const nx = sgn * vz;
+        const nz = -sgn * vx;
+        return [hx + vx * u + nx * nOff, hz + vz * u + nz * nOff];
+      };
+      const yawD = sgn > 0 ? Math.PI - openAng : -openAng;
+      const [dcx, dcz] = dPt(doorW * 0.5, 0);
+      // Painel vermelho central da folha da porta
+      obox(mbBase, dcx, doorMidY, dcz, doorW - 0.14, doorH - 0.14, doorT * 0.65, yawD, 0, redMain);
+      // Moldura creme (topo, base, meio, esquerda, direita)
+      obox(mbBase, dcx, FY + doorH - 0.06, dcz, doorW, 0.12, doorT, yawD, 0, cream);
+      obox(mbBase, dcx, FY + 0.06, dcz, doorW, 0.12, doorT, yawD, 0, cream);
+      obox(mbBase, dcx, doorMidY, dcz, doorW, 0.11, doorT + 0.01, yawD, 0, cream);
+      const [h1x, h1z] = dPt(0.06, 0);
+      const [h2x, h2z] = dPt(doorW - 0.06, 0);
+      obox(mbBase, h1x, doorMidY, h1z, 0.12, doorH, doorT, yawD, 0, cream);
+      obox(mbBase, h2x, doorMidY, h2z, 0.12, doorH, doorT, yawD, 0, cream);
+      // Travessas diagonais creme (chevron/K igual à image-7.png!)
+      const diagLen = Math.hypot(doorW - 0.22, doorH * 0.45);
+      const diagAng = Math.atan2(doorH * 0.44, doorW - 0.22);
+      obox(mbBase, dcx, FY + doorH * 0.74, dcz, diagLen, 0.095, doorT + 0.008, yawD, -sgn * diagAng, cream);
+      obox(mbBase, dcx, FY + doorH * 0.26, dcz, diagLen, 0.095, doorT + 0.008, yawD, sgn * diagAng, cream);
+      // 3 dobradiças pretas de ferro forjado no lado do pivô + alça curva preta na ponta
+      for (const hy of [FY + 0.28, doorMidY, FY + doorH - 0.28]) {
+        const [bx, bz] = dPt(0.11, 0);
+        obox(mbBase, bx, hy, bz, 0.22, 0.07, doorT + 0.03, yawD, 0, ironCol, MAT.CAST_IRON);
+      }
+      const [kx, kz] = dPt(doorW - 0.10, 0);
+      obox(mbBase, kx, doorMidY, kz, 0.06, 0.26, doorT + 0.09, yawD, 0, ironCol, MAT.CAST_IRON);
+    }
+
+    // ==================== 4. INTERIOR: POSTES, MÃOS-FRANCESAS, BAIAS BAIXAS, COCHOS E FENO ====================
+    // Postes estruturais internos + mãos-francesas inclinadas nas duas paredes laterais
+    for (const sx of [-1, 1]) {
+      const px = sx * (W - T - 0.09);
+      for (const pz of [-1.80, -0.60, 0.60, 1.80]) {
+        box(mbBase, px - 0.08, FY, pz - 0.08, px + 0.08, WH, pz + 0.08, beamWood);
+        // Mão-francesa diagonal subindo para a viga do beiral
+        obox(mbBase, px - sx * 0.20, WH - 0.28, pz, 0.52, 0.08, 0.08, 0, sx * 0.78, beamWood);
+      }
+      // Viga longitudinal do beiral por dentro
+      box(mbBase, px - 0.09, WH - 0.14, -D + T, px + 0.09, WH, D - T, beamWood);
+    }
+
+    // Baias baixas de madeira ripada correndo nos dois lados (corredor central 2.64 blocos livre!)
+    const stallX = 1.32;
+    const stallH = 0.84;
+    for (const sx of [-1, 1]) {
+      const fx = sx * stallX;
+      // Cama de palha dourada macia dentro das baias
+      box(mbBase, sx > 0 ? fx + 0.06 : -(W - T - 0.05), FY, -D + T + 0.10, sx > 0 ? W - T - 0.05 : fx - 0.06, FY + 0.045, 1.48, hayWarm);
+      // Cerca frontal das baias (voltada para o corredor central) — altura baixa para ver todos os animais!
+      box(mbBase, fx - 0.045, FY + stallH - 0.09, -D + T + 0.08, fx + 0.045, FY + stallH, 1.50, stallWood);
+      box(mbBase, fx - 0.04, FY + 0.44, -D + T + 0.08, fx + 0.04, FY + 0.52, 1.50, stallWood);
+      box(mbBase, fx - 0.04, FY + 0.14, -D + T + 0.08, fx + 0.04, FY + 0.22, 1.50, stallDark);
+      // Ripas verticais baixas entre os postes das baias
+      for (let rz = -D + T + 0.26; rz <= 1.38; rz += 0.26) {
+        box(mbBase, fx - 0.03, FY + 0.04, rz - 0.04, fx + 0.03, FY + stallH - 0.06, rz + 0.04, stallDark);
+      }
+      // Postes principais + divisórias entre as 3 baias de cada lado
+      for (const pz of [-1.95, -0.78, 0.36, 1.48]) {
+        box(mbBase, fx - 0.075, FY, pz - 0.075, fx + 0.075, FY + stallH + 0.08, pz + 0.075, beamWood);
+        if (pz > -1.8) {
+          const xA = sx > 0 ? fx : -(W - T);
+          const xB = sx > 0 ? W - T : fx;
+          box(mbBase, xA, FY + 0.20, pz - 0.04, xB, FY + 0.30, pz + 0.04, stallDark);
+          box(mbBase, xA, FY + 0.56, pz - 0.04, xB, FY + 0.66, pz + 0.04, stallWood);
+        }
+      }
+      // Cocho de madeira cheio de feno dourado logo na entrada de cada lado (igual à image-7.png!)
+      const tx0 = sx > 0 ? 1.50 : -2.48;
+      const tx1 = sx > 0 ? 2.48 : -1.50;
+      box(mbBase, tx0, FY, 1.58, tx1, FY + 0.44, 2.06, stallDark);
+      box(mbBase, tx0 - 0.04, FY + 0.36, 1.54, tx1 + 0.04, FY + 0.46, 2.10, stallWood);
+      box(mbBase, tx0 + 0.06, FY + 0.38, 1.62, tx1 - 0.06, FY + 0.62, 2.02, hayBright);
+      box(mbBase, tx0 + 0.14, FY + 0.56, 1.68, tx1 - 0.14, FY + 0.70, 1.96, hayWarm);
+    }
+
+    // Fardos dourados de feno empilhados nos cantos do fundo (com cordões escuros)
+    const addHayBale = (bx, by, bz, bw, bh, bd) => {
+      box(mbBase, bx - bw * 0.5, by, bz - bd * 0.5, bx + bw * 0.5, by + bh, bz + bd * 0.5, hayBright);
+      box(mbBase, bx - bw * 0.24, by - 0.005, bz - bd * 0.51, bx - bw * 0.19, by + bh + 0.005, bz + bd * 0.51, twineCol);
+      box(mbBase, bx + bw * 0.19, by - 0.005, bz - bd * 0.51, bx + bw * 0.24, by + bh + 0.005, bz + bd * 0.51, twineCol);
+    };
+    addHayBale(-0.88, FY, -1.78, 0.74, 0.44, 0.52);
+    addHayBale(-0.18, FY, -1.82, 0.62, 0.42, 0.48);
+    addHayBale(-0.62, FY + 0.43, -1.80, 0.68, 0.42, 0.48);
+    addHayBale(0.86, FY, -1.80, 0.70, 0.42, 0.50);
+
+    // 2 Lanternas de ferro penduradas no corredor central
+    for (const lz of [-0.90, 0.90]) {
+      box(mbBase, -0.025, 2.12, lz - 0.025, 0.025, WH + 0.05, lz + 0.025, ironCol, MAT.CAST_IRON);
+      box(mbBase, -0.11, 2.08, lz - 0.11, 0.11, 2.14, lz + 0.11, ironCol, MAT.CAST_IRON);
+      box(mbBase, -0.085, 1.90, lz - 0.085, 0.085, 2.08, lz + 0.085, lanternGl, MAT.BRIGHT_SIGN);
+      box(mbBase, -0.10, 1.86, lz - 0.10, 0.10, 1.90, lz + 0.10, ironCol, MAT.CAST_IRON);
+    }
+
+    // ==================== 5. TELHADO GAMBREL ESCALONADO + EMPENAS + SÓTÃO (mbRoof — cutaway na 3ª pessoa!) ====================
+    const targetRoof = mbRoof || mbBase;
+    const kneeX = 1.62, kneeY = 3.56;
+    const eaveX = 2.34, eaveY = 2.48;
+    const outX  = 3.16, outY  = 2.04;
+    const peakY = 4.34;
+    const roofZ0 = -D - 0.24, roofZ1 = D + 0.24;
+    const roofLen = roofZ1 - roofZ0;
+
+    // Empenas gambrel frontal (+Z) e traseira (-Z) — face externa vermelha + interna madeira escura
+    const buildGable = (zFace, isFront) => {
+      const zOut = isFront ? zFace : zFace - T;
+      const zIn  = isFront ? zFace - T : zFace;
+      const pushGableFace = (zPos, col, flip) => {
+        const vL0 = pt(-W, WH, zPos), vR0 = pt(W, WH, zPos);
+        const vL1 = pt(-eaveX, eaveY, zPos), vR1 = pt(eaveX, eaveY, zPos);
+        const vL2 = pt(-kneeX, kneeY, zPos), vR2 = pt(kneeX, kneeY, zPos);
+        const vPk = pt(0, peakY, zPos);
+        const tri = (a, b, c) => (flip ? pushTriRaw(targetRoof, a, c, b, col) : pushTriRaw(targetRoof, a, b, c, col));
+        // Faixa inferior do beiral até eaveY
+        tri(vL0, vR0, vR1); tri(vL0, vR1, vL1);
+        // Trapézio médio de eaveY até kneeY
+        tri(vL1, vR1, vR2); tri(vL1, vR2, vL2);
+        // Triângulo superior de kneeY até o pico
+        tri(vL2, vR2, vPk);
+      };
+      pushGableFace(zOut, redMain, !isFront);
+      pushGableFace(zIn, innerWood, isFront);
+    };
+    buildGable(D, true);
+    buildGable(-D + T, false);
+
+    // Detalhes da empena frontal: portinhola do sótão em X + janela superior com frontão triangular!
+    const zFg = D + 0.03;
+    // Painel X-brace do sótão logo acima da verga
+    box(targetRoof, -0.72, 2.36, zFg - 0.03, 0.72, 3.04, zFg + 0.02, redRib);
+    box(targetRoof, -0.74, 2.34, zFg, 0.74, 2.44, zFg + 0.08, cream);
+    box(targetRoof, -0.74, 2.96, zFg, 0.74, 3.06, zFg + 0.08, cream);
+    box(targetRoof, -0.74, 2.34, zFg, -0.64, 3.06, zFg + 0.08, cream);
+    box(targetRoof, 0.64, 2.34, zFg, 0.74, 3.06, zFg + 0.08, cream);
+    obox(targetRoof, 0, 2.70, zFg + 0.04, 1.48, 0.095, 0.075, 0, 0.42, cream);
+    obox(targetRoof, 0, 2.70, zFg + 0.04, 1.48, 0.095, 0.075, 0, -0.42, cream);
+
+    // Janela superior do sótão (4 vidraças + frontão triangular creme)
+    box(targetRoof, -0.46, 3.16, zFg - 0.02, 0.46, 3.90, zFg + 0.04, glassDark, MAT.GLASS_WINDOW);
+    box(targetRoof, -0.52, 3.12, zFg, 0.52, 3.22, zFg + 0.09, cream);
+    box(targetRoof, -0.52, 3.84, zFg, 0.52, 3.94, zFg + 0.09, cream);
+    box(targetRoof, -0.52, 3.12, zFg, -0.42, 3.94, zFg + 0.09, cream);
+    box(targetRoof, 0.42, 3.12, zFg, 0.52, 3.94, zFg + 0.09, cream);
+    box(targetRoof, -0.03, 3.16, zFg + 0.02, 0.03, 3.90, zFg + 0.07, creamShad);
+    box(targetRoof, -0.46, 3.50, zFg + 0.02, 0.46, 3.56, zFg + 0.07, creamShad);
+    // Frontão triangular da janela superior + suporte de roldana no pico
+    pushTriRaw(targetRoof, pt(-0.52, 3.92, zFg + 0.08), pt(0.52, 3.92, zFg + 0.08), pt(0, 4.10, zFg + 0.08), cream);
+    box(targetRoof, -0.08, 4.10, zFg - 0.02, 0.08, 4.26, zFg + 0.16, creamShad);
+
+    // Janela do sótão traseiro
+    const zBg = -D - 0.03;
+    box(targetRoof, -0.36, 3.16, zBg - 0.03, 0.36, 3.82, zBg + 0.02, glassDark, MAT.GLASS_WINDOW);
+    box(targetRoof, -0.42, 3.12, zBg - 0.07, 0.42, 3.20, zBg + 0.01, cream);
+    box(targetRoof, -0.42, 3.76, zBg - 0.07, 0.42, 3.84, zBg + 0.01, cream);
+    box(targetRoof, -0.42, 3.12, zBg - 0.07, -0.34, 3.84, zBg + 0.01, cream);
+    box(targetRoof, 0.34, 3.12, zBg - 0.07, 0.42, 3.84, zBg + 0.01, cream);
+
+    // Rampas do telhado Gambrel (3 segmentos de cada lado) com fileiras escalonadas de telhas escuras + moldura creme!
+    const slopes = [
+      { xA: outX, yA: outY, xB: eaveX, yB: eaveY, rows: 2 },   // beiral lateral flare
+      { xA: eaveX, yA: eaveY, xB: kneeX, yB: kneeY, rows: 5 }, // rampa íngreme inferior
+      { xA: kneeX, yA: kneeY, xB: 0.0, yB: peakY, rows: 4 }    // rampa suave superior
+    ];
+    for (const sgn of [-1, 1]) {
+      for (const sl of slopes) {
+        const ax = sgn * sl.xA, ay = sl.yA;
+        const bx = sgn * sl.xB, by = sl.yB;
+        const dx = bx - ax, dy = by - ay;
+        const segLen = Math.hypot(dx, dy);
+        const ang = Math.atan2(dy, dx);
+        const mx = (ax + bx) * 0.5, my = (ay + by) * 0.5;
+        // Forro interno do telhado (madeira quente vista por dentro em 1ª pessoa!)
+        obox(targetRoof, mx, my - 0.05, 0, segLen + 0.06, 0.09, roofLen - 0.14, 0, ang, innerWood);
+        // Fileiras de telhas escuras escalonadas por cima
+        for (let r = 0; r < sl.rows; r++) {
+          const t0 = r / sl.rows;
+          const t1 = (r + 1) / sl.rows;
+          const tm = (t0 + t1) * 0.5;
+          const rx = ax + dx * tm;
+          const ry = ay + dy * tm + 0.045;
+          const stepLen = segLen / sl.rows + 0.05;
+          const col = r % 2 === 0 ? roofA : roofB;
+          obox(targetRoof, rx, ry, 0, stepLen, 0.075, roofLen + 0.02, 0, ang - sgn * 0.04, col, MAT.ROOF_THATCH);
+        }
+        // Moldura creme acompanhando exatamente o contorno gambrel na frente e atrás!
+        obox(targetRoof, mx, my - 0.02, roofZ1 - 0.03, segLen + 0.12, 0.15, 0.12, 0, ang, cream);
+        obox(targetRoof, mx, my - 0.02, roofZ0 + 0.03, segLen + 0.12, 0.15, 0.12, 0, ang, cream);
+      }
+      // Caibros de madeira internos expostos sob o teto (visíveis olhando para cima em 1ª pessoa!)
+      for (const rz of [-1.80, -0.60, 0.60, 1.80]) {
+        const dx1 = sgn * (kneeX - eaveX), dy1 = kneeY - eaveY;
+        obox(targetRoof, sgn * (eaveX + kneeX) * 0.5, (eaveY + kneeY) * 0.5 - 0.14, rz, Math.hypot(dx1, dy1), 0.11, 0.11, 0, Math.atan2(dy1, dx1), beamWood);
+        const dx2 = -sgn * kneeX, dy2 = peakY - kneeY;
+        obox(targetRoof, sgn * kneeX * 0.5, (kneeY + peakY) * 0.5 - 0.14, rz, Math.hypot(dx2, dy2), 0.11, 0.11, 0, Math.atan2(dy2, dx2), beamWood);
+      }
+    }
+    // Cumeeira escura no topo do telhado + viga central interna
+    box(targetRoof, -0.11, peakY - 0.04, roofZ0 - 0.02, 0.11, peakY + 0.11, roofZ1 + 0.02, roofB, MAT.ROOF_THATCH);
+    box(targetRoof, -0.09, peakY - 0.24, -D + T, 0.09, peakY - 0.08, D - T, beamWood);
+
+    return true;
+  }
+
   // Interior 3D aconchegante de cada construção rural (piso, forro de paredes, batente da porta, lanterna e mobiliário temático)
   function appendBuildingInterior(mb, modelName, ox, oy, oz, scale, rotY) {
     const spec = WORLD.BUILDING_INTERIORS && WORLD.BUILDING_INTERIORS[modelName];
@@ -1882,6 +2376,11 @@
 
     if (STUDIO_FARM_MAP[assetId] && FARM_MODELS && FARM_MODELS.models[STUDIO_FARM_MAP[assetId]]) {
       const mName = STUDIO_FARM_MAP[assetId];
+      const spec = WORLD.BUILDING_INTERIORS && WORLD.BUILDING_INTERIORS[mName];
+      if (spec && spec.customBarn) {
+        buildCustomBarn3D(mb, mb, 0, 0, 0, 0.36, 0, 'Primavera');
+        return mb;
+      }
       const mDef = FARM_MODELS.models[mName];
       const sz = mDef.size || [4, 4, 4];
       const fitScale = Math.min(2.15 / Math.max(1, sz[0], sz[2]), 2.0 / Math.max(1, sz[1]));
@@ -5078,7 +5577,12 @@
       let entry = placedMeshCache.get(key);
       if (entry === undefined) {
         const spec = WORLD.BUILDING_INTERIORS && WORLD.BUILDING_INTERIORS[model];
-        if (spec) {
+        if (spec && spec.customBarn) {
+          const mbBase = new MeshBuilder();
+          const mbRoof = new MeshBuilder();
+          buildCustomBarn3D(mbBase, mbRoof, 0, 0, 0, 1, 0, season);
+          entry = { base: mbBase.build(gl), roof: mbRoof.verts.length ? mbRoof.build(gl) : null };
+        } else if (spec) {
           const mbBase = new MeshBuilder();
           const ok = appendFarmModelPart(mbBase, model, 'body', 0, 0, 0, 1, 0, season, { partMode: 'base', interiorSpec: spec });
           appendBuildingInterior(mbBase, model, 0, 0, 0, 1, 0);
@@ -5426,7 +5930,20 @@
           const spec = WORLD.getBuildingInterior && WORLD.getBuildingInterior(b);
           const ci = chunkIndexOf(b.x, b.z);
           let ok;
-          if (spec) {
+          if (spec && spec.customBarn) {
+            const roofMb = new MeshBuilder(MAT.ROUGH_WOOD);
+            ok = buildCustomBarn3D(mbs[ci], roofMb, b.x, baseY, b.z, b.scale, b.rotY || 0, season);
+            if (roofMb.verts.length) {
+              buildingRoofMeshes.push({ building: b, mesh: roofMb.build(gl) });
+            }
+            const lList = spec.lights && spec.lights.length ? spec.lights : (spec.light ? [spec.light] : []);
+            for (const lt of lList) {
+              if (WORLD.buildingLocalToWorld) {
+                const [lx, lz] = WORLD.buildingLocalToWorld(b, lt.x, lt.z);
+                buildingInteriorLights.push([lx, baseY + lt.y * b.scale, lz]);
+              }
+            }
+          } else if (spec) {
             ok = appendFarmModelPart(mbs[ci], b.model, 'body', b.x, baseY, b.z, b.scale, b.rotY || 0, season, { partMode: 'base', interiorSpec: spec });
             appendBuildingInterior(mbs[ci], b.model, b.x, baseY, b.z, b.scale, b.rotY || 0);
             const roofMb = new MeshBuilder(MAT.ROUGH_WOOD);
@@ -6916,10 +7433,13 @@
       let baseLights = placedLamps.length ? worldLights.concat(placedLamps) : worldLights;
       if (insideBld && insideBld.placed && WORLD.getBuildingInterior && WORLD.buildingLocalToWorld) {
         const bSpec = WORLD.getBuildingInterior(insideBld);
-        if (bSpec && bSpec.light) {
-          const [blx, blz] = WORLD.buildingLocalToWorld(insideBld, bSpec.light.x, bSpec.light.z);
-          baseLights = baseLights.concat([[blx, placedBuildingBaseY(insideBld, state.tiles) + bSpec.light.y * insideBld.scale, blz]]);
+        const lList = bSpec ? (bSpec.lights && bSpec.lights.length ? bSpec.lights : (bSpec.light ? [bSpec.light] : [])) : [];
+        const bLights = [];
+        for (const lt of lList) {
+          const [blx, blz] = WORLD.buildingLocalToWorld(insideBld, lt.x, lt.z);
+          bLights.push([blx, placedBuildingBaseY(insideBld, state.tiles) + lt.y * insideBld.scale, blz]);
         }
+        if (bLights.length) baseLights = baseLights.concat(bLights);
       }
       // Na caverna, quem ilumina são os cristais e cogumelos (só lá dentro: a luz não atravessa a pedra)
       if (playerInCave) {
@@ -7208,9 +7728,13 @@
         });
       }
 
-      // 5a. Animais da Fazenda (FarmAnimals_v1) — inclui animais descansando dentro do abrigo quando o jogador entra!
+      // 5a. Animais da Fazenda (FarmAnimals_v1) — animais abrigados aparecem dentro das baias (visíveis pelas portas/janelas abertas!)
       let aniIdx = 0;
-      let indoorSlot = 0;
+      const indoorCounts = new Map();
+      const placedByUid = new Map();
+      if (WORLD.getPlacedBuildings) {
+        for (const pb of WORLD.getPlacedBuildings()) placedByUid.set(pb.uid, pb);
+      }
       for (const ani of Object.values(state.animalStates || {})) {
         const amesh = meshes[`animal_${ani.species}`];
         if (!amesh) {
@@ -7218,21 +7742,33 @@
           continue;
         }
         if (ani.inside) {
-          if (insideBld && insideBld.uid && ani.buildingId === insideBld.uid && WORLD.getBuildingInterior && WORLD.buildingLocalToWorld) {
-            const bSpec = WORLD.getBuildingInterior(insideBld);
-            if (bSpec && bSpec.room) {
-              const r = bSpec.room;
-              const cols = insideBld.ranchType === 'big_barn' ? 3 : 2;
-              const col = indoorSlot % cols;
-              const row = Math.floor(indoorSlot / cols);
-              const lx = r.x0 + 0.35 + ((r.x1 - r.x0 - 0.70) * (cols === 1 ? 0.5 : col / (cols - 1)));
-              const lz = r.z0 + 0.45 + Math.min(r.z1 - r.z0 - 0.90, row * 0.72);
-              const [wx, wz] = WORLD.buildingLocalToWorld(insideBld, lx, lz);
-              const gy = placedBuildingBaseY(insideBld, state.tiles) + (bSpec.floorY || 0.05) * insideBld.scale;
-              const gs = animalGrowth(ani) * (insideBld.ranchType === 'coop' ? 0.85 : 0.92);
+          const homeBld = ani.buildingId ? placedByUid.get(ani.buildingId) : null;
+          if (homeBld && WORLD.getBuildingInterior && WORLD.buildingLocalToWorld) {
+            const bSpec = WORLD.getBuildingInterior(homeBld);
+            const seeInside = bSpec && (bSpec.customBarn || (insideBld && insideBld.uid === homeBld.uid));
+            if (seeInside && Math.hypot(homeBld.x - eye[0], homeBld.z - eye[2]) <= Math.min(CULL_DIST, 42)) {
+              const slotIdx = indoorCounts.get(homeBld.uid) || 0;
+              indoorCounts.set(homeBld.uid, slotIdx + 1);
+              let lx = 0, lz = 0, rotOff = 0;
+              if (bSpec.stalls && bSpec.stalls.length) {
+                const st = bSpec.stalls[slotIdx % bSpec.stalls.length];
+                lx = st.x;
+                lz = st.z;
+                rotOff = st.rotY || 0;
+              } else if (bSpec.room) {
+                const r = bSpec.room;
+                const cols = 2;
+                const col = slotIdx % cols;
+                const row = Math.floor(slotIdx / cols);
+                lx = r.x0 + 0.35 + ((r.x1 - r.x0 - 0.70) * col);
+                lz = r.z0 + 0.45 + Math.min(r.z1 - r.z0 - 0.90, row * 0.72);
+                rotOff = col % 2 ? -0.4 : 0.4;
+              }
+              const [wx, wz] = WORLD.buildingLocalToWorld(homeBld, lx, lz);
+              const gy = placedBuildingBaseY(homeBld, state.tiles) + (bSpec.floorY || 0.05) * homeBld.scale;
+              const gs = animalGrowth(ani) * (homeBld.ranchType === 'coop' ? 0.85 : 0.96);
               const breathe = Math.sin(runtime.animTick * 0.05 + aniIdx * 1.3) * 0.02;
-              bindAttribAndDraw(amesh, [wx, gy, wz], [gs, gs * (1 + breathe), gs], (insideBld.rotY || 0) + (col % 2 ? -0.4 : 0.4), WHITE);
-              indoorSlot++;
+              bindAttribAndDraw(amesh, [wx, gy, wz], [gs, gs * (1 + breathe), gs], (homeBld.rotY || 0) + rotOff, WHITE);
             }
           }
           aniIdx++;
