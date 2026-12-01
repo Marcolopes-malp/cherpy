@@ -543,7 +543,11 @@
       shapes = fenceShapes(state, tx, ty);
       if (WORLD.fenceHasShrub(tx, ty)) shapes.push({ x: tx, y: ty, r: 0.34 });
     } else if (SOLID_TILES.has(tile) || (isStructureTile && isStructureTile(tx, ty))) {
-      // Tile sólido: o modelo manda; sem nada na altura do corpo (miolo de celeiro fechado) bloqueia inteiro
+      const b = WORLD.getBuildingAtTile && WORLD.getBuildingAtTile(tx, ty);
+      if (b && WORLD.getBuildingInterior && WORLD.getBuildingInterior(b)) {
+        return fromModel || WORLD.getBuildingWallShapesAtTile(b, tx, ty);
+      }
+      // Tile sólido: o modelo manda; sem nada na altura do corpo (estrutura maciça) bloqueia inteiro
       return fromModel || fallbackSolidShapes(tile, tx, ty);
     } else {
       shapes = objectShapes(state, state.objects[tileKey(tx, ty)], tx, ty);

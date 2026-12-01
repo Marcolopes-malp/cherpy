@@ -410,6 +410,256 @@
     return isStaticStructureTile(tx, ty) || isFarmClearing(tx, ty);
   }
 
+  // -------------------- INTERIORES NAVEGÁVEIS DAS CONSTRUÇÕES RURAIS --------------------
+  // Mesmo padrão da Casa e da Vendinha: porta aberta no mundo 3D, paredes fechadas com colisão real,
+  // piso + interior temático e telhado em corte na 3ª pessoa quando o jogador entra.
+  function makeRectWalls(room, doors, t) {
+    const walls = [
+      { x0: room.x0 - t, x1: room.x0, z0: room.z0 - t, z1: room.z1 + t }, // oeste
+      { x0: room.x1, x1: room.x1 + t, z0: room.z0 - t, z1: room.z1 + t }  // leste
+    ];
+    const addHorizontalWall = (z0, z1, sideSign) => {
+      const sideDoors = doors
+        .filter((d) => (sideSign > 0 ? d.z > (room.z0 + room.z1) * 0.5 : d.z <= (room.z0 + room.z1) * 0.5))
+        .sort((a, b) => a.x - b.x);
+      let cursor = room.x0 - t;
+      const end = room.x1 + t;
+      for (const d of sideDoors) {
+        const dl = Math.max(cursor, d.x - d.halfW);
+        if (dl - cursor > 0.04) walls.push({ x0: cursor, x1: dl, z0, z1 });
+        cursor = Math.max(cursor, d.x + d.halfW);
+      }
+      if (end - cursor > 0.04) walls.push({ x0: cursor, x1: end, z0, z1 });
+    };
+    addHorizontalWall(room.z0 - t, room.z0, -1); // norte (fundo)
+    addHorizontalWall(room.z1, room.z1 + t, 1);  // sul (frente)
+    return walls;
+  }
+
+  const BUILDING_INTERIORS = {
+    SmallBarn: (() => {
+      const room = { x0: -2.55, x1: 2.55, z0: -2.48, z1: 2.48 };
+      const doors = [{ x: 0, z: 2.65, halfW: 0.92, maxY: 2.30, carveZ0: 2.05, carveZ1: 3.10 }];
+      return {
+        theme: 'barn',
+        room,
+        rooms: [room],
+        doors,
+        carves: [],
+        wallH: 2.55,
+        cutY: 2.75,
+        floorY: 0.05,
+        light: { x: 0, y: 2.15, z: 0 },
+        walls: makeRectWalls(room, doors, 0.28)
+      };
+    })(),
+    BigBarn: (() => {
+      const room = { x0: -3.26, x1: 3.26, z0: -3.70, z1: 3.70 };
+      const doors = [{ x: 0, z: 3.85, halfW: 1.12, maxY: 2.55, carveZ0: 3.25, carveZ1: 4.30 }];
+      return {
+        theme: 'big_barn',
+        room,
+        rooms: [room],
+        doors,
+        carves: [],
+        wallH: 3.05,
+        cutY: 3.20,
+        floorY: 0.05,
+        light: { x: 0, y: 2.55, z: 0 },
+        walls: makeRectWalls(room, doors, 0.30)
+      };
+    })(),
+    OpenBarn: (() => {
+      const room = { x0: -2.45, x1: 2.45, z0: -2.52, z1: 2.52 };
+      const doors = [
+        { x: 0, z: 2.65, halfW: 1.45, maxY: 2.25, carveZ0: 2.10, carveZ1: 3.10 },
+        { x: 0, z: -2.65, halfW: 1.45, maxY: 2.25, carveZ0: -3.10, carveZ1: -2.10 }
+      ];
+      return {
+        theme: 'open_barn',
+        room,
+        rooms: [room],
+        doors,
+        carves: [],
+        wallH: 2.35,
+        cutY: 2.45,
+        floorY: 0.04,
+        light: { x: 0, y: 2.05, z: 0 },
+        walls: makeRectWalls(room, doors, 0.26)
+      };
+    })(),
+    ChickenCoop: (() => {
+      const room = { x0: -0.78, x1: 0.78, z0: -0.84, z1: 0.62 };
+      const doors = [{ x: 0, z: 0.66, halfW: 0.45, maxY: 1.28, carveZ0: 0.30, carveZ1: 1.15 }];
+      return {
+        theme: 'coop',
+        room,
+        rooms: [room],
+        doors,
+        carves: [],
+        wallH: 1.32,
+        cutY: 1.32,
+        floorY: 0.05,
+        light: { x: 0, y: 1.08, z: -0.10 },
+        walls: makeRectWalls(room, doors, 0.16)
+      };
+    })(),
+    TowerWindmill: (() => {
+      const room = { x0: -1.62, x1: 1.62, z0: -1.68, z1: 1.68 };
+      const doors = [{ x: 0, z: 1.88, halfW: 0.78, maxY: 2.15, carveZ0: 1.35, carveZ1: 2.40 }];
+      return {
+        theme: 'windmill',
+        room,
+        rooms: [room],
+        doors,
+        carves: [],
+        wallH: 2.15,
+        cutY: 2.25,
+        floorY: 0.05,
+        light: { x: 0, y: 1.90, z: 0 },
+        walls: makeRectWalls(room, doors, 0.28)
+      };
+    })(),
+    Silo_House: (() => {
+      const paiol = { x0: -2.38, x1: -0.68, z0: -0.84, z1: 0.64 };
+      const silo = { x0: -0.78, x1: 2.02, z0: -1.36, z1: 1.24 };
+      const doors = [{ x: -1.56, z: 0.70, halfW: 0.74, maxY: 2.25, carveZ0: 0.28, carveZ1: 1.15 }];
+      const t = 0.22;
+      const walls = [
+        // Paiol (oeste, fundo, ombreiras frontais)
+        { x0: paiol.x0 - t, x1: paiol.x0, z0: paiol.z0 - t, z1: paiol.z1 + t },
+        { x0: paiol.x0 - t, x1: paiol.x1, z0: paiol.z0 - t, z1: paiol.z0 },
+        { x0: paiol.x0 - t, x1: -2.30, z0: paiol.z1, z1: paiol.z1 + t },
+        { x0: -0.82, x1: paiol.x1, z0: paiol.z1, z1: paiol.z1 + t },
+        // Silo (fundo, leste, frente e ombreiras internas ligando ao paiol)
+        { x0: silo.x0 - t, x1: silo.x1 + t, z0: silo.z0 - t, z1: silo.z0 },
+        { x0: silo.x1, x1: silo.x1 + t, z0: silo.z0 - t, z1: silo.z1 + t },
+        { x0: silo.x0 - t, x1: silo.x1 + t, z0: silo.z1, z1: silo.z1 + t },
+        { x0: silo.x0 - t, x1: silo.x0, z0: silo.z0 - t, z1: paiol.z0 },
+        { x0: silo.x0 - t, x1: silo.x0, z0: paiol.z1, z1: silo.z1 + t }
+      ];
+      return {
+        theme: 'silo_house',
+        room: { x0: paiol.x0, x1: silo.x1, z0: silo.z0, z1: silo.z1 },
+        rooms: [paiol, silo],
+        doors,
+        // Abre a passagem interna entre o paiol e a câmara do silo
+        carves: [{ x0: -1.15, x1: -0.45, y0: -0.1, y1: 2.25, z0: -0.84, z1: 0.64 }],
+        wallH: 2.35,
+        cutY: 2.60,
+        floorY: 0.05,
+        light: { x: 0.35, y: 2.05, z: -0.05 },
+        walls
+      };
+    })(),
+    Silo: (() => {
+      const room = { x0: -1.36, x1: 1.36, z0: -1.38, z1: 1.38 };
+      const doors = [{ x: -0.05, z: 1.56, halfW: 0.78, maxY: 2.30, carveZ0: 1.05, carveZ1: 1.95 }];
+      return {
+        theme: 'silo',
+        room,
+        rooms: [room],
+        doors,
+        carves: [],
+        wallH: 2.35,
+        cutY: 2.55,
+        floorY: 0.05,
+        light: { x: 0, y: 2.05, z: 0 },
+        walls: makeRectWalls(room, doors, 0.24)
+      };
+    })()
+  };
+
+  function getBuildingInterior(building) {
+    if (!building || !building.model) return null;
+    return BUILDING_INTERIORS[building.model] || null;
+  }
+
+  function buildingLocalToWorld(building, lx, lz) {
+    const c = Math.cos(building.rotY || 0);
+    const s = Math.sin(building.rotY || 0);
+    const sc = building.scale || 1;
+    const rx = lx * sc;
+    const rz = lz * sc;
+    return [rx * c - rz * s + building.x, rx * s + rz * c + building.z];
+  }
+
+  function worldToBuildingLocal(building, wx, wz) {
+    const dx = wx - building.x;
+    const dz = wz - building.z;
+    const c = Math.cos(building.rotY || 0);
+    const s = Math.sin(building.rotY || 0);
+    const sc = building.scale || 1;
+    return [(dx * c + dz * s) / sc, (-dx * s + dz * c) / sc];
+  }
+
+  // Retângulos das paredes da construção em coordenadas do jogador (para colisão 2D / fallback)
+  function getBuildingWallBoxes(building) {
+    const spec = getBuildingInterior(building);
+    if (!spec) return [];
+    const out = [];
+    for (const w of spec.walls) {
+      const pts = [
+        buildingLocalToWorld(building, w.x0, w.z0),
+        buildingLocalToWorld(building, w.x1, w.z0),
+        buildingLocalToWorld(building, w.x1, w.z1),
+        buildingLocalToWorld(building, w.x0, w.z1)
+      ];
+      let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+      for (const p of pts) {
+        const px = p[0] - 0.5;
+        const py = p[1] - 0.5;
+        if (px < x0) x0 = px;
+        if (px > x1) x1 = px;
+        if (py < y0) y0 = py;
+        if (py > y1) y1 = py;
+      }
+      out.push({ x0, y0, x1, y1 });
+    }
+    return out;
+  }
+
+  function getBuildingWallShapesAtTile(building, tx, ty) {
+    const boxes = getBuildingWallBoxes(building);
+    const t0x = tx - 0.5, t1x = tx + 0.5, t0y = ty - 0.5, t1y = ty + 0.5;
+    const shapes = [];
+    for (const b of boxes) {
+      const x0 = Math.max(t0x, b.x0);
+      const x1 = Math.min(t1x, b.x1);
+      const y0 = Math.max(t0y, b.y0);
+      const y1 = Math.min(t1y, b.y1);
+      if (x1 - x0 > 0.01 && y1 - y0 > 0.01) {
+        shapes.push({ x0, y0, x1, y1 });
+      }
+    }
+    return shapes;
+  }
+
+  function isPointInsideBuilding(building, px, py, pad = 0.05) {
+    const spec = getBuildingInterior(building);
+    if (!spec) return false;
+    const [lx, lz] = worldToBuildingLocal(building, px + 0.5, py + 0.5);
+    for (const r of spec.rooms) {
+      if (lx >= r.x0 - pad && lx <= r.x1 + pad && lz >= r.z0 - pad && lz <= r.z1 + pad) return true;
+    }
+    for (const d of spec.doors) {
+      if (Math.abs(lx - d.x) <= d.halfW + pad && Math.abs(lz - d.z) <= 0.42 + pad) return true;
+    }
+    return false;
+  }
+
+  function getInsideBuilding(px, py) {
+    const all = getFarmBuildings();
+    for (const b of all) {
+      if (isPointInsideBuilding(b, px, py)) return b;
+    }
+    return null;
+  }
+
+  function isInsideAnyInterior(px, py) {
+    return isInsideHouse(px, py) || isInsideShop(px, py) || !!getInsideBuilding(px, py);
+  }
+
   function isStructureWellTile(tx, ty) {
     const b = getBuildingAtTile(tx, ty);
     return !!(b && b.kind === 'well');
@@ -999,6 +1249,10 @@
   function getLocationName(x, y) {
     const fx = Math.floor(x);
     const fy = Math.floor(y);
+    const insideBld = getInsideBuilding(x, y);
+    if (insideBld) return insideBld.name;
+    if (isInsideHouse(x, y)) return 'Casa da Fazenda';
+    if (isInsideShop(x, y)) return 'Vendinha do Pedro';
     if (isInsideCave(fx, fy)) return 'Caverna Cristalina da Cachoeira';
     if (isNearWaterfall(fx, fy)) return 'Cachoeira do Vale';
     if (isNearRiver(fx, fy, 1)) return isInLegacyValley(fx, fy) ? 'Rio Cristalino & Ponte' : 'Rio Cristalino';
@@ -1570,6 +1824,15 @@
     isInsideHouse,
     isInsideShop,
     isInsideCave,
+    isInsideAnyInterior,
+    BUILDING_INTERIORS,
+    getBuildingInterior,
+    buildingLocalToWorld,
+    worldToBuildingLocal,
+    getBuildingWallBoxes,
+    getBuildingWallShapesAtTile,
+    isPointInsideBuilding,
+    getInsideBuilding,
     isInCavePool,
     caveTileAt,
     caveMassifTop,

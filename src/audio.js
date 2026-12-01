@@ -28,6 +28,12 @@
     constructor() {
       this.ctx = null;
       this.muted = false;
+      this.masterVolume = 1.0;
+      this.sfxVolume = 1.0;
+      this.ambienceVolume = 0.85;
+      this.masterGain = null;
+      this.sfxGain = null;
+      this.ambienceGain = null;
       this.buffers = {};
       this.loading = {};
       this.preloadStarted = false;
@@ -45,7 +51,11 @@
         const AudioCtx = window.AudioContext || window.webkitAudioContext;
         if (AudioCtx) {
           this.ctx = new AudioCtx();
+          this.initBuses();
         }
+      }
+      if (this.ctx && !this.masterGain) {
+        this.initBuses();
       }
       if (this.ctx && this.ctx.state === 'suspended') {
         this.ctx.resume().catch(() => {});
@@ -56,6 +66,48 @@
         this.startCozyAmbience();
       }
       return this.ctx;
+    }
+
+    initBuses() {
+      if (!this.ctx) return;
+      this.masterGain = this.ctx.createGain();
+      this.sfxGain = this.ctx.createGain();
+      this.ambienceGain = this.ctx.createGain();
+      this.sfxGain.connect(this.masterGain);
+      this.ambienceGain.connect(this.masterGain);
+      this.masterGain.connect(this.ctx.destination);
+      this.applyVolumes();
+    }
+
+    applyVolumes() {
+      const clamp01 = (v) => Math.max(0, Math.min(1, Number.isFinite(v) ? v : 1));
+      this.masterVolume = clamp01(this.masterVolume);
+      this.sfxVolume = clamp01(this.sfxVolume);
+      this.ambienceVolume = clamp01(this.ambienceVolume);
+      if (this.masterGain) this.masterGain.gain.value = this.muted ? 0 : this.masterVolume;
+      if (this.sfxGain) this.sfxGain.gain.value = this.sfxVolume;
+      if (this.ambienceGain) this.ambienceGain.gain.value = this.ambienceVolume;
+    }
+
+    setVolumes({ master, sfx, ambience } = {}) {
+      if (typeof master === 'number') this.masterVolume = master;
+      if (typeof sfx === 'number') this.sfxVolume = sfx;
+      if (typeof ambience === 'number') this.ambienceVolume = ambience;
+      this.applyVolumes();
+    }
+
+    getVolumes() {
+      return {
+        master: this.masterVolume,
+        sfx: this.sfxVolume,
+        ambience: this.ambienceVolume
+      };
+    }
+
+    getOutputNode(channel = 'sfx') {
+      if (channel === 'ambience' && this.ambienceGain) return this.ambienceGain;
+      if (this.sfxGain) return this.sfxGain;
+      return this.ctx ? this.ctx.destination : null;
     }
 
     preloadAll() {
@@ -126,7 +178,7 @@
       gain.gain.exponentialRampToValueAtTime(0.0008, now + playDur);
 
       src.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(this.getOutputNode(opts.channel || 'sfx'));
       src.start(now, offset, playDur + 0.02);
       return true;
     }
@@ -154,7 +206,7 @@
       return buf;
     }
 
-    noiseBurst(duration = 0.12, filterType = 'bandpass', freq = 800, Q = 1.5, gainVal = 0.12, endFreq = null, delay = 0) {
+    noiseBurst(duration = 0.12, filterType = 'bandpass', freq = 800, Q = 1.5, gainVal = 0.12, endFreq = null, delay = 0, channel = 'sfx') {
       const ctx = this.ensureContext();
       if (!ctx) return;
       const now = ctx.currentTime + delay;
@@ -176,7 +228,7 @@
 
       src.connect(filter);
       filter.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(this.getOutputNode(channel));
       const maxOffset = Math.max(0, src.buffer.duration - duration - 0.05);
       src.start(now, Math.random() * maxOffset, duration + 0.02);
     }
@@ -192,7 +244,7 @@
           this.playBirdChirp();
         } else if (r < 0.70) {
           // Brisa suave nas folhas
-          this.noiseBurst(1.4, 'bandpass', 520, 2.2, 0.018, 380);
+          this.noiseBurst(1.4, 'bandpass', 520, 2.2, 0.018, 380, 0, 'ambience');
         }
       }, 6500);
     }
@@ -206,19 +258,29 @@
         const d = i * (0.11 + Math.random() * 0.04);
         const f1 = base * (1 + (Math.random() * 0.18 - 0.06));
         const f2 = f1 * (1.18 + Math.random() * 0.14);
-        this.tone(f1, 0.075, 'sine', 0.018, f2, d);
+        this.tone(f1, 0.075, 'sine', 0.018, f2, d, 'ambience');
       }
     }
 
     toggleMute() {
       this.muted = !this.muted;
+      this.applyVolumes();
       try {
         localStorage.setItem(MUTE_KEY, this.muted ? '1' : '0');
       } catch (_) {}
       return this.muted;
     }
 
-    tone(freq, duration, type = 'triangle', gainVal = 0.08, endFreq = null, delay = 0) {
+    setMuted(flag) {
+      this.muted = !!flag;
+      this.applyVolumes();
+      try {
+        localStorage.setItem(MUTE_KEY, this.muted ? '1' : '0');
+      } catch (_) {}
+      return this.muted;
+    }
+
+    tone(freq, duration, type = 'triangle', gainVal = 0.08, endFreq = null, delay = 0, channel = 'sfx') {
       const ctx = this.ensureContext();
       if (!ctx) return;
       const now = ctx.currentTime + delay;
@@ -233,7 +295,7 @@
       gain.gain.linearRampToValueAtTime(gainVal, now + Math.min(0.01, duration * 0.2));
       gain.gain.exponentialRampToValueAtTime(0.0008, now + duration);
       osc.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(this.getOutputNode(channel));
       osc.start(now);
       osc.stop(now + duration + 0.015);
     }

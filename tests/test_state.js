@@ -1022,8 +1022,14 @@ function runTests() {
     }
   }
   assert.strictEqual(STATE.isTileBlockedForMovement(rs, coopGeo.door.x, coopGeo.door.y), false, 'Door stays walkable');
+  // Agora o jogador entra pela porta aberta do Galinheiro e encosta na parede dos fundos sem atravessar
   const walkIn = STATE.moveCircle(rs, coopGeo.door.x, coopGeo.door.y + 0.4, 0, -3, STATE.PLAYER_RADIUS);
-  assert.ok(walkIn.y > coopGeo.footprint.y1 + 0.5, 'Player cannot walk into the coop');
+  assert.ok(walkIn.y < coopGeo.footprint.y1, `Player walks through open coop doorway (ended at y=${walkIn.y.toFixed(2)})`);
+  assert.ok(walkIn.y > coopGeo.footprint.y0 - 0.1, `Coop back wall stops the player (ended at y=${walkIn.y.toFixed(2)})`);
+  assert.strictEqual(WORLD.getInsideBuilding(walkIn.x, walkIn.y)?.uid, coopUid, 'getInsideBuilding identifies the player inside the coop');
+  // Paredes fechadas (lateral e fundo) continuam bloqueando por fora
+  const sideTry = STATE.moveCircle(rs, coopGeo.footprint.x0 - 1.2, (coopGeo.footprint.y0 + coopGeo.footprint.y1) / 2, 2.5, 0, STATE.PLAYER_RADIUS);
+  assert.ok(sideTry.x < coopGeo.footprint.x0 + 0.2, `Coop side wall blocks entry from outside (ended at x=${sideTry.x.toFixed(2)})`);
   // Não dá para construir em cima de outra construção
   rs.player.x = coopSpot.x; rs.player.y = coopSpot.y + 3;
   assert.strictEqual(RANCH.computePlacement(rs, 'coop', coopSpot.x, coopSpot.y - 1).ok, false, 'Cannot overlap buildings');

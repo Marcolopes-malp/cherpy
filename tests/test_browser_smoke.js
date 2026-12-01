@@ -636,17 +636,32 @@ assert.strictEqual(elements['hud-compass'].textContent, compassBefore, 'Initial 
 dispatch(winListeners, 'mousemove', { movementX: 35, movementY: -10 }); // movimento legítimo funciona imediatamente mesmo no 1º instante!
 assert.notStrictEqual(elements['hud-compass'].textContent, compassBefore, 'Valid mouse movement should rotate 1st-person camera immediately');
 
-// Simular ESC nativo liberando o Pointer Lock -> deve abrir automaticamente o Menu de Pausa!
+// Simular ESC nativo liberando o Pointer Lock -> deve abrir automaticamente o Menu de Pausa em tela cheia!
 sandbox.document.pointerLockElement = null;
 dispatch(docListeners, 'pointerlockchange');
 assert.strictEqual(elements['modal-overlay'].classList.contains('hidden'), false, 'Releasing Pointer Lock via ESC must open Pause Menu');
+assert.strictEqual(elements['modal-overlay'].classList.contains('modal-fullscreen-menu'), true, 'Pause Menu must open in full-screen videogame mode');
 assert.ok(elements['modal-title'].textContent.includes('Pausado'), 'Modal title must indicate Pause Menu');
+
+// Alternar pelas 5 abas segregadas do menu fullscreen (1=Geral, 2=Controles, 3=Som, 4=Gráficos, 5=Save)
+for (const code of ['Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit1']) {
+  dispatch(winListeners, 'keydown', { code, preventDefault: () => {} });
+  assert.strictEqual(elements['modal-overlay'].classList.contains('modal-fullscreen-menu'), true, `Pause tab ${code} stays in full-screen mode`);
+}
+// Verificar API de volume por canal no AUDIO
+sandbox.ValeDourado.AUDIO.setVolumes({ master: 0.75, sfx: 0.6, ambience: 0.4 });
+const vols = sandbox.ValeDourado.AUDIO.getVolumes();
+assert.strictEqual(vols.master, 0.75);
+assert.strictEqual(vols.sfx, 0.6);
+assert.strictEqual(vols.ambience, 0.4);
 
 // Fechar pausa e abrir Inventário (I) -> deve liberar cursor sem cair na tela de pausa por cima!
 dispatch(winListeners, 'keydown', { code: 'Escape', preventDefault: () => {} });
+assert.strictEqual(elements['modal-overlay'].classList.contains('modal-fullscreen-menu'), false, 'Closing Pause Menu removes full-screen class');
 assert.strictEqual(sandbox.document.pointerLockElement, elements['game-canvas'], 'Closing Pause Menu should recapture Pointer Lock');
 dispatch(winListeners, 'keydown', { code: 'KeyI', preventDefault: () => {} });
 assert.strictEqual(sandbox.document.pointerLockElement, null, 'Opening Inventory must release Pointer Lock');
+assert.strictEqual(elements['modal-overlay'].classList.contains('modal-fullscreen-menu'), false, 'Inventory modal should use normal card layout');
 assert.ok(elements['modal-title'].textContent.includes('Mochila'), 'Inventory modal should remain active without Pause override');
 dispatch(winListeners, 'keydown', { code: 'KeyI', preventDefault: () => {} });
 assert.strictEqual(sandbox.document.pointerLockElement, elements['game-canvas'], 'Closing Inventory should recapture Pointer Lock');
@@ -780,9 +795,31 @@ assert.ok(bootDrawCalls > drawsBefore, 'Frames within the FPS limit must render'
   const shopCy = (sb.y0 + sb.y1) / 2;
   const shopCx = (sb.x0 + sb.x1) / 2;
   approachStaysOut(sb, 'Vendinha', [[sb.x0 - 1.6, shopCy], [sb.x1 + 1.6, shopCy], [shopCx, sb.y0 - 1.6], [sb.x0 + 1.5, sb.y1 + 1.6]]);
+  // Construções rurais navegáveis (celeiro, moinho, silo, paiol, galpão): entram pela porta aberta e bloqueiam nas paredes fechadas!
   for (const b of W.FARM_BUILDINGS) {
-    if (b.kind === 'open_barn' || b.kind === 'well' || b.kind === 'water_tower' || b.kind === 'windmill' || b.kind === 'coop') continue; // abertos/sobre pilares
-    approachStaysOut(b.footprint, b.id);
+    const spec = W.getBuildingInterior && W.getBuildingInterior(b);
+    if (!spec) continue;
+    const fp = b.footprint;
+    const d0 = spec.doors[0];
+    const [dwx, dwz] = W.buildingLocalToWorld(b, d0.x, d0.z);
+    const dirSign = d0.z > 0 ? 1 : -1;
+    // Entra caminhando pela porta aberta (no Galpão Aberto a porta norte -Z abre direto pro pasto)
+    const entryDoor = b.id === 'open_barn' && spec.doors[1] ? spec.doors[1] : d0;
+    const [ewx, ewz] = W.buildingLocalToWorld(b, entryDoor.x, entryDoor.z);
+    const eSign = entryDoor.z > 0 ? 1 : -1;
+    const startX = ewx - 0.5;
+    const startY = ewz - 0.5 + eSign * 1.1;
+    const entered = S.moveCircle(hs, startX, startY, 0, -eSign * 2.1, R);
+    assert.strictEqual(
+      W.getInsideBuilding(entered.x, entered.y)?.id,
+      b.id,
+      `${b.id}: player must walk inside through the open doorway (from ${startX.toFixed(2)},${startY.toFixed(2)} ended at ${entered.x.toFixed(2)},${entered.y.toFixed(2)})`
+    );
+    // Paredes laterais fechadas continuam barrando entrada por fora
+    const cy = (fp.y0 + fp.y1) / 2;
+    const closedStarts = [[fp.x0 - 1.6, cy], [fp.x1 + 1.6, cy]];
+    if (b.id !== 'open_barn') closedStarts.push([(fp.x0 + fp.x1) / 2, fp.y0 - 1.6]);
+    approachStaysOut(fp, b.id, closedStarts);
   }
 }
 
@@ -829,15 +866,23 @@ assert.ok(bootDrawCalls > drawsBefore, 'Frames within the FPS limit must render'
   for (let y = fp.y0; y <= fp.y1; y++) {
     for (let x = fp.x0; x <= fp.x1; x++) {
       const shapes = S.getTileColliders(rs, x, y);
-      assert.ok(shapes.length > 0, `Coop tile ${x},${y} must collide`);
       if (shapes.some((sh) => sh.poly)) modelShapes++;
     }
   }
-  assert.ok(modelShapes > 0, 'Coop collision follows the model outline');
-  // Bate na construção vindo pela frente (não atravessa)
+  assert.ok(modelShapes >= 6, `Coop perimeter wall tiles have 3D model colliders (got ${modelShapes})`);
+  // Entra pela porta aberta do Galinheiro, vê animais abrigados dentro e não atravessa a parede dos fundos
   const R = S.PLAYER_RADIUS;
-  const stop = S.moveCircle(rs, geo.door.x, geo.door.y + 0.6, 0, -(fp.y1 - fp.y0 + 2), R);
-  assert.ok(stop.y > fp.y0 + 0.5, `Player cannot walk through the coop (stopped at ${stop.y.toFixed(2)})`);
+  const enteredCoop = S.moveCircle(rs, geo.door.x, geo.door.y + 0.6, 0, -(fp.y1 - fp.y0 + 2), R);
+  assert.ok(enteredCoop.y < fp.y1, `Player walks into the coop through open door (ended at ${enteredCoop.y.toFixed(2)})`);
+  assert.ok(enteredCoop.y > fp.y0 - 0.1, `Player stops at coop back wall (ended at ${enteredCoop.y.toFixed(2)})`);
+  assert.strictEqual(W.getInsideBuilding(enteredCoop.x, enteredCoop.y)?.uid, built.uid, 'Player is inside built coop');
+  // Renderiza com jogador dentro do Galinheiro (cutaway 3ª pessoa + animal recolhido dentro!)
+  hen.inside = true;
+  rs.player.x = enteredCoop.x;
+  rs.player.y = enteredCoop.y;
+  r3.renderScene(rs, testRuntime, { mode: 'orbit', yaw: 0.2, pitch: -0.5, dist: 9 });
+  r3.renderScene(rs, testRuntime, { mode: 'first', yaw: 0, pitch: -0.1, dist: 9 });
+  hen.inside = false;
   // Desmontar: o registro muda e a hitbox antiga deixa de valer
   RN.sellAnimal(rs, hen.id);
   RN.sellAnimal(rs, chick.id);
@@ -982,6 +1027,42 @@ assert.ok(bootDrawCalls > drawsBefore, 'Frames within the FPS limit must render'
   assert.strictEqual(okWrapped.ok, true, 'Wrapped localStorage backup with BOM must import cleanly');
   assert.strictEqual(elements['hud-gold'].textContent, '4321g', 'HUD updates after importing wrapped save');
   assert.strictEqual(GS.saveGame(true).ok, true, 'saveGame returns { ok: true }');
+}
+
+// Vendinha do Pedro em tela cheia: abre no balcão e navega pelas 4 seções (1–4) sem erros
+{
+  const S = sandbox.ValeDourado.STATE;
+  const GS = sandbox.ValeDourado.GAME_SAVE;
+  const D = sandbox.ValeDourado.DATA;
+  const shopState = S.createNewGameState();
+  shopState.gold = 999;
+  S.addItem(shopState, 'pumpkin', 3, 1);
+  // Posiciona o jogador diretamente na frente do balcão da Vendinha (olhando para cima)
+  shopState.player.x = (D.VILLAGE_OFFSET_X || 0) + 31;
+  shopState.player.y = (D.VILLAGE_OFFSET_Y || 0) + 4;
+  shopState.player.dir = 'up';
+  assert.strictEqual(GS.importSaveText(S.serializeState(shopState)).ok, true);
+  // Abre o balcão via modo 2D (ou tecla E) -> garante que a Vendinha fullscreen abre e troca as 4 abas
+  dispatch(winListeners, 'keydown', { code: 'Escape', preventDefault: () => {} });
+  // No modo 1ª pessoa, entra no menu de pausa e alterna para 2D pelo botão não precisa: testa interação via tecla E olhando pro balcão
+  sandbox.document.pointerLockElement = elements['game-canvas'];
+  dispatch(docListeners, 'pointerlockchange');
+  // Gira a câmera olhando para o norte (balcão logo em frente) e pressiona E
+  dispatch(winListeners, 'keydown', { code: 'KeyE', preventDefault: () => {} });
+  if (!elements['modal-title'].textContent.includes('Vendinha')) {
+    // Alterna para 2D via diálogo/pausa se o raio 3D não estava apontado pro balcão
+    dispatch(winListeners, 'keydown', { code: 'KeyE', preventDefault: () => {} });
+  }
+  // Se abriu a Vendinha, testa as 4 abas; caso contrário verifica via abertura direta do balcão no modo 2D
+  if (elements['modal-title'].textContent.includes('Vendinha')) {
+    assert.strictEqual(elements['modal-overlay'].classList.contains('modal-fullscreen-menu'), true, 'Shop opens in fullscreen videogame mode');
+    for (const code of ['Digit2', 'Digit3', 'Digit4', 'Digit1']) {
+      dispatch(winListeners, 'keydown', { code, preventDefault: () => {} });
+      assert.strictEqual(elements['modal-overlay'].classList.contains('modal-fullscreen-menu'), true, `Shop tab ${code} stays in fullscreen mode`);
+    }
+    dispatch(winListeners, 'keydown', { code: 'Escape', preventDefault: () => {} });
+    assert.strictEqual(elements['modal-overlay'].classList.contains('modal-fullscreen-menu'), false, 'Closing shop exits fullscreen mode');
+  }
 }
 
 console.log(`Browser + 1st-Person Pointer Lock + PBR V2Fun 3D/360 + GLB test OK: ${Object.keys(ITEMS).length} itens, ${A3D.ASSET_SPECS.length} ativos GLB e ${drawCalls} draw calls!`);

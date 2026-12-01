@@ -1282,7 +1282,7 @@
     return MAT.PLASTER_WALL;
   }
 
-  function appendFarmModelPart(mb, modelName, partName, ox = 0, oy = 0, oz = 0, scale = 1, rotY = 0, season = 'Primavera') {
+  function appendFarmModelPart(mb, modelName, partName, ox = 0, oy = 0, oz = 0, scale = 1, rotY = 0, season = 'Primavera', opts = null) {
     if (!FARM_MODELS || !FARM_MODELS.models) return false;
     const model = FARM_MODELS.models[modelName];
     const part = model && model.parts && model.parts[partName];
@@ -1295,6 +1295,8 @@
     const wUv = [0.01, 0.01];
     const isWinter = season === 'Inverno';
     const isMetalRoof = modelName === 'Silo' || modelName === 'Silo_House' || modelName === 'WaterTower';
+    const interiorSpec = opts && opts.interiorSpec ? opts.interiorSpec : null;
+    const partMode = (opts && opts.partMode) || 'all';
 
     for (const [matName, indices] of Object.entries(part.mats)) {
       const baseCol = palette[matName] || [0.85, 0.85, 0.85];
@@ -1302,15 +1304,54 @@
       const isRoof = matName === 'RoofBlack' || (matName === 'Grey' && isMetalRoof);
 
       for (let k = 0; k < indices.length; k += 3) {
+        const i0 = indices[k] * 3;
+        const i1 = indices[k + 1] * 3;
+        const i2 = indices[k + 2] * 3;
+
+        if (interiorSpec) {
+          const rx0 = verts[i0], ry0 = verts[i0 + 1], rz0 = verts[i0 + 2];
+          const rx1 = verts[i1], ry1 = verts[i1 + 1], rz1 = verts[i1 + 2];
+          const rx2 = verts[i2], ry2 = verts[i2 + 1], rz2 = verts[i2 + 2];
+          const cy = (ry0 + ry1 + ry2) / 3;
+          if (partMode === 'base' && cy > interiorSpec.cutY) continue;
+          if (partMode === 'roof' && cy <= interiorSpec.cutY) continue;
+          if (partMode !== 'roof') {
+            const cx = (rx0 + rx1 + rx2) / 3;
+            const cz = (rz0 + rz1 + rz2) / 3;
+            const minX = Math.min(rx0, rx1, rx2);
+            const maxX = Math.max(rx0, rx1, rx2);
+            const minY = Math.min(ry0, ry1, ry2);
+            const maxY = Math.max(ry0, ry1, ry2);
+            let carved = false;
+            for (const d of interiorSpec.doors) {
+              if (cz >= d.carveZ0 && cz <= d.carveZ1 && minY < d.maxY && maxY > 0.04) {
+                if ((Math.abs(cx - d.x) < d.halfW + 0.06 && cy < d.maxY) || (minX < d.x + d.halfW && maxX > d.x - d.halfW && cy < d.maxY)) {
+                  carved = true;
+                  break;
+                }
+              }
+            }
+            if (!carved && interiorSpec.carves && interiorSpec.carves.length) {
+              for (const cv of interiorSpec.carves) {
+                if (cx >= cv.x0 && cx <= cv.x1 && cy >= cv.y0 && cy <= cv.y1 && cz >= cv.z0 && cz <= cv.z1) {
+                  carved = true;
+                  break;
+                }
+              }
+            }
+            if (carved) continue;
+          }
+        }
+
         const tx = (vi) => {
           const lx = verts[vi] * scale;
           const ly = verts[vi + 1] * scale;
           const lz = verts[vi + 2] * scale;
           return [lx * c - lz * s + ox, ly + oy, lx * s + lz * c + oz];
         };
-        const p0 = tx(indices[k] * 3);
-        const p1 = tx(indices[k + 1] * 3);
-        const p2 = tx(indices[k + 2] * 3);
+        const p0 = tx(i0);
+        const p1 = tx(i1);
+        const p2 = tx(i2);
 
         const e1x = p1[0] - p0[0], e1y = p1[1] - p0[1], e1z = p1[2] - p0[2];
         const e2x = p2[0] - p0[0], e2y = p2[1] - p0[1], e2z = p2[2] - p0[2];
@@ -1329,6 +1370,205 @@
           ];
         }
         mb.pushTri(p0, p1, p2, [nx, ny, nz], wUv, wUv, wUv, col);
+      }
+    }
+    return true;
+  }
+
+  // Caixa local orientada pelo modelo da construção (em unidades não-escaladas da construção)
+  function pushLocalBuildingBox(mb, ox, oy, oz, scale, rotY, x0, y0, z0, x1, y1, z1, col, mat) {
+    if (x1 <= x0 || y1 <= y0 || z1 <= z0) return;
+    if (mat) mb.setMat(mat);
+    const c = Math.cos(rotY);
+    const s = Math.sin(rotY);
+    const pt = (lx, ly, lz) => [
+      (lx * c - lz * s) * scale + ox,
+      oy + ly * scale,
+      (lx * s + lz * c) * scale + oz
+    ];
+    const nrm = (nx, ny, nz) => [nx * c - nz * s, ny, nx * s + nz * c];
+    const uv = [0.01, 0.01, 0.03, 0.03];
+    const p000 = pt(x0, y0, z0), p100 = pt(x1, y0, z0), p101 = pt(x1, y0, z1), p001 = pt(x0, y0, z1);
+    const p010 = pt(x0, y1, z0), p110 = pt(x1, y1, z0), p111 = pt(x1, y1, z1), p011 = pt(x0, y1, z1);
+    mb.addQuad(p011, p111, p110, p010, nrm(0, 1, 0), uv, col);  // topo (+Y)
+    mb.addQuad(p000, p100, p101, p001, nrm(0, -1, 0), uv, col); // base (-Y)
+    mb.addQuad(p001, p101, p111, p011, nrm(0, 0, 1), uv, col);  // frente (+Z)
+    mb.addQuad(p100, p000, p010, p110, nrm(0, 0, -1), uv, col); // fundo (-Z)
+    mb.addQuad(p101, p100, p110, p111, nrm(1, 0, 0), uv, col);  // direita (+X)
+    mb.addQuad(p000, p001, p011, p010, nrm(-1, 0, 0), uv, col); // esquerda (-X)
+  }
+
+  // Malha limpa das paredes fechadas (porta aberta) usada para colisão 3D das construções navegáveis
+  function appendBuildingColliderWalls(mb, b, baseY) {
+    const spec = WORLD.getBuildingInterior && WORLD.getBuildingInterior(b);
+    if (!spec) return false;
+    const rotY = b.rotY || 0;
+    const sc = b.scale || 1;
+    const col = [0.6, 0.5, 0.4];
+    for (const w of spec.walls) {
+      pushLocalBuildingBox(mb, b.x, baseY, b.z, sc, rotY, w.x0, 0.02, w.z0, w.x1, spec.wallH, w.z1, col, MAT.ROUGH_WOOD);
+    }
+    return true;
+  }
+
+  // Interior 3D aconchegante de cada construção rural (piso, forro de paredes, batente da porta, lanterna e mobiliário temático)
+  function appendBuildingInterior(mb, modelName, ox, oy, oz, scale, rotY) {
+    const spec = WORLD.BUILDING_INTERIORS && WORLD.BUILDING_INTERIORS[modelName];
+    if (!spec) return false;
+    const box = (x0, y0, z0, x1, y1, z1, col, mat = MAT.ROUGH_WOOD) =>
+      pushLocalBuildingBox(mb, ox, oy, oz, scale, rotY, x0, y0, z0, x1, y1, z1, col, mat);
+
+    const theme = spec.theme;
+    const isStone = theme === 'windmill' || theme === 'silo';
+    const wallCol = theme === 'coop'
+      ? [0.78, 0.62, 0.40]
+      : theme === 'windmill'
+        ? [0.76, 0.72, 0.64]
+        : theme === 'silo' || theme === 'silo_house'
+          ? [0.66, 0.48, 0.34]
+          : [0.68, 0.50, 0.34];
+    const outerFillCol = (theme === 'barn' || theme === 'big_barn' || theme === 'open_barn' || theme === 'silo')
+      ? [0.60, 0.29, 0.25]
+      : theme === 'windmill'
+        ? [0.70, 0.66, 0.58]
+        : theme === 'silo_house'
+          ? [0.84, 0.80, 0.72]
+          : [0.66, 0.33, 0.28];
+    const floorCol = isStone ? [0.54, 0.52, 0.48] : [0.56, 0.39, 0.24];
+    const trimCol = [0.40, 0.25, 0.14];
+    const hayCol = [0.88, 0.74, 0.30];
+    const hayDark = [0.76, 0.60, 0.22];
+    const sackCol = [0.80, 0.71, 0.52];
+    const woodDark = [0.46, 0.29, 0.16];
+    const woodMid = [0.62, 0.43, 0.25];
+    const lanternGlow = [1.0, 0.88, 0.48];
+    const ironCol = [0.24, 0.25, 0.28];
+
+    // 1. Piso sólido cobrindo cada cômodo + soleira da porta
+    for (const r of spec.rooms) {
+      box(r.x0 - 0.08, 0.0, r.z0 - 0.08, r.x1 + 0.08, spec.floorY, r.z1 + 0.08, floorCol, isStone ? MAT.STONE_MASONRY : MAT.ROUGH_WOOD);
+      // Tábuas sutis de madeira no chão
+      if (!isStone) {
+        const planks = Math.max(3, Math.round((r.z1 - r.z0) * 1.4));
+        const dz = (r.z1 - r.z0) / planks;
+        for (let i = 1; i < planks; i++) {
+          const pz = r.z0 + i * dz;
+          box(r.x0, spec.floorY, pz - 0.02, r.x1, spec.floorY + 0.012, pz + 0.02, woodDark);
+        }
+      }
+    }
+
+    // 2. Paredes perimetrais sólidas (visíveis por dentro e preenchendo eventuais frestas da porta recortada)
+    for (const w of spec.walls) {
+      // Lado interno acolhedor (ligeiramente recuado do lado externo Quaternius)
+      const isFront = spec.doors.some((d) => Math.abs((w.z0 + w.z1) * 0.5 - d.z) < 0.35);
+      box(w.x0, 0.02, w.z0, w.x1, spec.wallH, w.z1, isFront ? outerFillCol : wallCol, isStone ? MAT.STONE_MASONRY : MAT.ROUGH_WOOD);
+      // Rodapé de madeira escuro por dentro
+      box(w.x0 + 0.02, spec.floorY, w.z0 + 0.02, w.x1 - 0.02, spec.floorY + 0.24, w.z1 - 0.02, trimCol);
+    }
+
+    // 3. Batente completo de madeira em volta de cada porta aberta
+    for (const d of spec.doors) {
+      const jt = 0.14;
+      const zA = d.z - 0.22;
+      const zB = d.z + 0.22;
+      box(d.x - d.halfW - jt, 0.02, zA, d.x - d.halfW + 0.03, d.maxY + 0.14, zB, trimCol);
+      box(d.x + d.halfW - 0.03, 0.02, zA, d.x + d.halfW + jt, d.maxY + 0.14, zB, trimCol);
+      box(d.x - d.halfW - jt, d.maxY - 0.04, zA - 0.04, d.x + d.halfW + jt, d.maxY + 0.18, zB + 0.04, trimCol);
+      box(d.x - d.halfW, 0.0, zA, d.x + d.halfW, spec.floorY + 0.015, zB, woodMid);
+    }
+
+    // 4. Lanterna pendurada no teto (ilumina o interior aconchegante)
+    if (spec.light) {
+      const lx = spec.light.x, ly = spec.light.y, lz = spec.light.z;
+      box(lx - 0.03, ly + 0.16, lz - 0.03, lx + 0.03, spec.wallH + 0.08, lz + 0.03, ironCol, MAT.CAST_IRON);
+      box(lx - 0.13, ly + 0.12, lz - 0.13, lx + 0.13, ly + 0.18, lz + 0.13, ironCol, MAT.CAST_IRON);
+      box(lx - 0.10, ly - 0.06, lz - 0.10, lx + 0.10, ly + 0.12, lz + 0.10, lanternGlow, MAT.BRIGHT_SIGN);
+      box(lx - 0.12, ly - 0.10, lz - 0.12, lx + 0.12, ly - 0.06, lz + 0.12, ironCol, MAT.CAST_IRON);
+    }
+
+    // 5. Mobiliário e detalhes temáticos de cada tipo de construção
+    const fy = spec.floorY;
+    if (theme === 'barn' || theme === 'big_barn') {
+      const r = spec.room;
+      // Divisórias de baias nas laterais + cama de palha
+      const stallD = theme === 'big_barn' ? 1.15 : 0.82;
+      box(r.x0 + 0.08, fy, r.z0 + 0.25, r.x0 + stallD, fy + 0.06, r.z1 - 0.55, hayCol);
+      box(r.x1 - stallD, fy, r.z0 + 0.25, r.x1 - 0.08, fy + 0.06, r.z1 - 0.55, hayCol);
+      for (const zDiv of [r.z0 + (r.z1 - r.z0) * 0.35, r.z0 + (r.z1 - r.z0) * 0.68]) {
+        box(r.x0 + 0.05, fy, zDiv - 0.06, r.x0 + stallD, fy + 0.92, zDiv + 0.06, woodMid);
+        box(r.x1 - stallD, fy, zDiv - 0.06, r.x1 - 0.05, fy + 0.92, zDiv + 0.06, woodMid);
+      }
+      // Cocho de feno no fundo
+      box(r.x0 + 0.95, fy, r.z0 + 0.12, r.x1 - 0.95, fy + 0.48, r.z0 + 0.58, woodDark);
+      box(r.x0 + 1.04, fy + 0.34, r.z0 + 0.18, r.x1 - 1.04, fy + 0.62, r.z0 + 0.52, hayCol);
+      // Fardos de feno empilhados nos cantos do fundo
+      box(r.x0 + 0.14, fy, r.z0 + 0.14, r.x0 + 0.88, fy + 0.52, r.z0 + 0.78, hayCol);
+      box(r.x0 + 0.20, fy + 0.52, r.z0 + 0.18, r.x0 + 0.82, fy + 0.96, r.z0 + 0.72, hayDark);
+      box(r.x1 - 0.88, fy, r.z0 + 0.14, r.x1 - 0.14, fy + 0.52, r.z0 + 0.78, hayCol);
+      // Escada de madeira para o sótão
+      const ladX = r.x1 - 0.52;
+      box(ladX - 0.28, fy, r.z1 - 0.36, ladX - 0.20, spec.wallH - 0.08, r.z1 - 0.28, trimCol);
+      box(ladX + 0.20, fy, r.z1 - 0.36, ladX + 0.28, spec.wallH - 0.08, r.z1 - 0.28, trimCol);
+      for (let ry = fy + 0.36; ry < spec.wallH - 0.2; ry += 0.38) {
+        box(ladX - 0.22, ry, r.z1 - 0.35, ladX + 0.22, ry + 0.07, r.z1 - 0.29, woodMid);
+      }
+      // Balde de leite + banquinho perto da entrada
+      box(r.x0 + 0.25, fy, r.z1 - 0.55, r.x0 + 0.55, fy + 0.36, r.z1 - 0.25, [0.76, 0.79, 0.84], MAT.METAL_TOOL);
+    } else if (theme === 'open_barn') {
+      const r = spec.room;
+      // Pilha de fardos de feno na lateral oeste
+      box(r.x0 + 0.14, fy, -1.25, r.x0 + 0.96, fy + 0.54, -0.35, hayCol);
+      box(r.x0 + 0.14, fy, -0.25, r.x0 + 0.96, fy + 0.54, 0.65, hayDark);
+      box(r.x0 + 0.20, fy + 0.54, -0.90, r.x0 + 0.90, fy + 1.02, 0.15, hayCol);
+      // Bancada de ferramentas na lateral leste
+      box(r.x1 - 0.85, fy, -0.95, r.x1 - 0.14, fy + 0.78, 0.85, woodMid);
+      box(r.x1 - 0.72, fy + 0.78, -0.55, r.x1 - 0.28, fy + 1.05, -0.05, sackCol);
+      box(r.x1 - 0.68, fy + 0.78, 0.15, r.x1 - 0.26, fy + 1.02, 0.58, woodDark);
+    } else if (theme === 'coop') {
+      const r = spec.room;
+      // Camada de palha fofinha no centro
+      box(r.x0 + 0.12, fy, r.z0 + 0.16, r.x1 - 0.12, fy + 0.04, r.z1 - 0.12, hayCol);
+      // 3 caixas de ninho no fundo com ovinhos brancos
+      for (let i = 0; i < 3; i++) {
+        const nx0 = r.x0 + 0.10 + i * 0.47;
+        const nx1 = nx0 + 0.42;
+        box(nx0, fy, r.z0 + 0.06, nx1, fy + 0.28, r.z0 + 0.36, woodMid);
+        box(nx0 + 0.05, fy + 0.22, r.z0 + 0.10, nx1 - 0.05, fy + 0.31, r.z0 + 0.32, hayDark);
+        box((nx0 + nx1) * 0.5 - 0.05, fy + 0.30, r.z0 + 0.17, (nx0 + nx1) * 0.5 + 0.05, fy + 0.39, r.z0 + 0.26, [0.98, 0.96, 0.90], MAT.CLAY_POT);
+      }
+      // Poleiros na parede oeste e comedouro na parede leste
+      box(r.x0 + 0.06, fy + 0.36, -0.35, r.x0 + 0.24, fy + 0.42, 0.32, trimCol);
+      box(r.x0 + 0.06, fy + 0.64, -0.35, r.x0 + 0.24, fy + 0.70, 0.32, trimCol);
+      box(r.x1 - 0.26, fy, -0.25, r.x1 - 0.08, fy + 0.18, 0.28, woodDark);
+      box(r.x1 - 0.23, fy + 0.15, -0.20, r.x1 - 0.11, fy + 0.22, 0.23, hayCol);
+    } else if (theme === 'windmill') {
+      const r = spec.room;
+      // Eixo central do moinho + pedra de moagem giratória (visual) + funil de grãos
+      box(-0.22, fy, -0.22, 0.22, spec.wallH, 0.22, trimCol);
+      box(-0.68, fy, -0.68, 0.68, fy + 0.34, 0.68, [0.66, 0.64, 0.60], MAT.STONE_MASONRY);
+      box(-0.52, fy + 0.34, -0.52, 0.52, fy + 0.56, 0.52, [0.76, 0.74, 0.70], MAT.STONE_MASONRY);
+      box(-0.34, fy + 0.56, -0.34, 0.34, fy + 0.88, 0.34, woodMid);
+      box(-0.28, fy + 0.85, -0.28, 0.28, fy + 0.94, 0.28, hayCol);
+      // Sacos de farinha e barris de trigo nos cantos
+      box(r.x0 + 0.14, fy, r.z0 + 0.14, r.x0 + 0.62, fy + 0.55, r.z0 + 0.62, sackCol);
+      box(r.x0 + 0.20, fy + 0.55, r.z0 + 0.18, r.x0 + 0.58, fy + 0.96, r.z0 + 0.56, [0.88, 0.82, 0.66]);
+      box(r.x1 - 0.62, fy, r.z0 + 0.14, r.x1 - 0.14, fy + 0.68, r.z0 + 0.62, woodDark);
+      box(r.x1 - 0.56, fy + 0.65, r.z0 + 0.20, r.x1 - 0.20, fy + 0.74, r.z0 + 0.56, [0.95, 0.92, 0.84]);
+    } else if (theme === 'silo_house' || theme === 'silo') {
+      const r = theme === 'silo_house' ? spec.rooms[1] : spec.room;
+      // Grande monte dourado de feno/grãos no fundo do silo + sacos de grãos
+      box(r.x0 + 0.25, fy, r.z0 + 0.12, r.x1 - 0.16, fy + 0.62, r.z0 + 0.88, hayCol);
+      box(r.x0 + 0.52, fy + 0.62, r.z0 + 0.18, r.x1 - 0.26, fy + 1.12, r.z0 + 0.72, hayDark);
+      box(r.x0 + 0.85, fy + 1.12, r.z0 + 0.24, r.x1 - 0.42, fy + 1.48, r.z0 + 0.58, hayCol);
+      // Barris e sacos na lateral
+      box(r.x1 - 0.60, fy, r.z1 - 0.60, r.x1 - 0.14, fy + 0.62, r.z1 - 0.16, woodDark);
+      box(r.x0 + 0.16, fy, r.z1 - 0.56, r.x0 + 0.58, fy + 0.46, r.z1 - 0.16, sackCol);
+      if (theme === 'silo_house') {
+        // Bancada com ferramentas e sacos no paiol branco
+        const p = spec.rooms[0];
+        box(p.x0 + 0.12, fy, p.z0 + 0.10, p.x0 + 0.92, fy + 0.52, p.z0 + 0.48, woodMid);
+        box(p.x0 + 0.22, fy + 0.52, p.z0 + 0.14, p.x0 + 0.62, fy + 0.82, p.z0 + 0.44, sackCol);
       }
     }
     return true;
@@ -3217,6 +3457,7 @@
     let houseUpperMesh = null;  // metade de cima das paredes + forro da casa
     let houseRoofMesh = null;   // telhado da casa (some na vista em corte)
     let shopRoofMesh = null;    // telhado da Vendinha (some na vista em corte quando dentro)
+    let buildingRoofMeshes = []; // telhados das construções rurais navegáveis (some em 3ª pessoa quando dentro)
     let caveRoofMesh = null;    // teto da Caverna Cristalina (some na vista em corte, mas faz sombra)
     let caveMassifMesh = null;  // rochedo em volta da caverna (fica baixinho na vista em corte)
     let worldSpinners = [];     // pás giratórias de moinhos e cataventos
@@ -4496,6 +4737,14 @@
       if (t === TILES.HOUSE_FLOOR || DATA.FURNITURE_TILES.has(t)) return HOUSE_FLOOR_Y + 0.012;
       if (t === TILES.DOOR) return HOUSE_FLOOR_Y * 0.7;
       const s = getTileWeightsAndHeight(wx, wz, tiles);
+      const insideB = WORLD.getInsideBuilding && WORLD.getInsideBuilding(wx - 0.5, wz - 0.5);
+      if (insideB) {
+        const bSpec = WORLD.getBuildingInterior && WORLD.getBuildingInterior(insideB);
+        if (bSpec) {
+          const baseY = Math.max(-0.02, getTileWeightsAndHeight(insideB.x, insideB.z, tiles).h) - 0.03;
+          return Math.max(s.h, baseY + (bSpec.floorY || 0.05) * (insideB.scale || 1) + 0.01);
+        }
+      }
       if (t === TILES.WATER) {
         // Os pés acompanham o leito desenhado: no raso ficam na areia, no fundo afundam até nadar
         const dep = Math.max(0, Math.min(1, (WATER_LEVEL - s.h) / 0.23));
@@ -4798,7 +5047,9 @@
         const farm = new MeshBuilder();
         for (const b of WORLD.FARM_BUILDINGS || []) {
           const baseY = Math.max(-0.02, getTileWeightsAndHeight(b.x, b.z, tiles).h) - 0.03;
-          appendFarmModelPart(farm, b.model, 'body', b.x, baseY, b.z, b.scale, b.rotY || 0, season);
+          if (!appendBuildingColliderWalls(farm, b, baseY)) {
+            appendFarmModelPart(farm, b.model, 'body', b.x, baseY, b.z, b.scale, b.rotY || 0, season);
+          }
         }
         for (const f of WORLD.FARM_FENCES || []) {
           const baseY = Math.max(-0.02, getTileWeightsAndHeight(f.x, f.z, tiles).h) - 0.02;
@@ -4824,21 +5075,31 @@
 
     function placedBuildingMesh(model, season) {
       const key = `${model}|${season}`;
-      let mesh = placedMeshCache.get(key);
-      if (mesh === undefined) {
-        const mb = new MeshBuilder();
-        mesh = appendFarmModelPart(mb, model, 'body', 0, 0, 0, 1, 0, season) ? mb.build(gl) : null;
-        placedMeshCache.set(key, mesh);
+      let entry = placedMeshCache.get(key);
+      if (entry === undefined) {
+        const spec = WORLD.BUILDING_INTERIORS && WORLD.BUILDING_INTERIORS[model];
+        if (spec) {
+          const mbBase = new MeshBuilder();
+          const ok = appendFarmModelPart(mbBase, model, 'body', 0, 0, 0, 1, 0, season, { partMode: 'base', interiorSpec: spec });
+          appendBuildingInterior(mbBase, model, 0, 0, 0, 1, 0);
+          const mbRoof = new MeshBuilder();
+          appendFarmModelPart(mbRoof, model, 'body', 0, 0, 0, 1, 0, season, { partMode: 'roof', interiorSpec: spec });
+          entry = ok ? { base: mbBase.build(gl), roof: mbRoof.verts.length ? mbRoof.build(gl) : null } : null;
+        } else {
+          const mb = new MeshBuilder();
+          const built = appendFarmModelPart(mb, model, 'body', 0, 0, 0, 1, 0, season) ? mb.build(gl) : null;
+          entry = built ? { base: built, roof: null } : null;
+        }
+        placedMeshCache.set(key, entry);
       }
-      return mesh;
+      return entry;
     }
 
     function placedBuildingBaseY(b, tiles) {
       return Math.max(-0.02, getTileWeightsAndHeight(b.x, b.z, tiles).h) - 0.03;
     }
 
-    // Hitbox dinâmica das construções do jogador: o mesmo corte na altura do corpo do resto do mapa,
-    // refeito só quando o registro muda (construir/desmontar)
+    // Hitbox dinâmica das construções do jogador: paredes fechadas com porta aberta (mesmo padrão da Casa/Vendinha)
     function ensurePlacedColliders(state, season) {
       if (!STATE.registerPlacedColliders || !WORLD.getPlacedVersion) return;
       const ver = WORLD.getPlacedVersion();
@@ -4847,7 +5108,10 @@
       const pieces = new Map();
       const mb = new MeshBuilder();
       for (const b of WORLD.getPlacedBuildings()) {
-        appendFarmModelPart(mb, b.model, 'body', b.x, placedBuildingBaseY(b, state.tiles), b.z, b.scale, b.rotY || 0, season);
+        const by = placedBuildingBaseY(b, state.tiles);
+        if (!appendBuildingColliderWalls(mb, b, by)) {
+          appendFarmModelPart(mb, b.model, 'body', b.x, by, b.z, b.scale, b.rotY || 0, season);
+        }
       }
       const bandFn = (tx, tz) => {
         if (tx < 0 || tz < 0 || tx >= MAP_WIDTH || tz >= MAP_HEIGHT) return null;
@@ -4884,17 +5148,24 @@
       return placedBlockers;
     }
 
-    function drawPlacedBuildings(state, season, planes, eye, shadowLoc, maxDist) {
+    function drawPlacedBuildings(state, season, planes, eye, shadowLoc, maxDist, cutawayBuildingId = null) {
       if (!WORLD.getPlacedBuildings) return;
       for (const b of WORLD.getPlacedBuildings()) {
         const fp = b.footprint;
         if (!isBoxVisible(fp.x0, -0.1, fp.y0, fp.x1 + 1, (b.ridge || 4) + 1.5, fp.y1 + 1, planes, eye, maxDist)) continue;
-        const mesh = placedBuildingMesh(b.model, season);
-        if (!mesh) continue;
+        const entry = placedBuildingMesh(b.model, season);
+        if (!entry || !entry.base) continue;
         const pos = [b.x, placedBuildingBaseY(b, state.tiles), b.z];
         const sc = [b.scale, b.scale, b.scale];
-        if (shadowLoc) bindShadowAndDraw(mesh, shadowLoc, pos, sc, b.rotY || 0);
-        else bindAttribAndDraw(mesh, pos, sc, b.rotY || 0);
+        if (shadowLoc) {
+          bindShadowAndDraw(entry.base, shadowLoc, pos, sc, b.rotY || 0);
+          if (entry.roof) bindShadowAndDraw(entry.roof, shadowLoc, pos, sc, b.rotY || 0);
+        } else {
+          bindAttribAndDraw(entry.base, pos, sc, b.rotY || 0);
+          if (entry.roof && cutawayBuildingId !== b.id) {
+            bindAttribAndDraw(entry.roof, pos, sc, b.rotY || 0);
+          }
+        }
       }
     }
 
@@ -4907,6 +5178,8 @@
       disposeMesh(houseUpperMesh);
       disposeMesh(houseRoofMesh);
       disposeMesh(shopRoofMesh);
+      for (const r of buildingRoofMeshes) disposeMesh(r.mesh);
+      buildingRoofMeshes = [];
       disposeMesh(caveRoofMesh);
       disposeMesh(caveMassifMesh);
       houseUpperMesh = null;
@@ -5146,10 +5419,28 @@
       worldSpinners = [];
       for (const b of Object.values(bladeMeshCache)) disposeMesh(b);
       bladeMeshCache = {};
+      const buildingInteriorLights = [];
       if (FARM_MODELS && FARM_MODELS.models) {
         for (const b of WORLD.FARM_BUILDINGS || []) {
           const baseY = Math.max(-0.02, getTileWeightsAndHeight(b.x, b.z, tiles).h) - 0.03;
-          const ok = appendFarmModelPart(mbs[chunkIndexOf(b.x, b.z)], b.model, 'body', b.x, baseY, b.z, b.scale, b.rotY || 0, season);
+          const spec = WORLD.getBuildingInterior && WORLD.getBuildingInterior(b);
+          const ci = chunkIndexOf(b.x, b.z);
+          let ok;
+          if (spec) {
+            ok = appendFarmModelPart(mbs[ci], b.model, 'body', b.x, baseY, b.z, b.scale, b.rotY || 0, season, { partMode: 'base', interiorSpec: spec });
+            appendBuildingInterior(mbs[ci], b.model, b.x, baseY, b.z, b.scale, b.rotY || 0);
+            const roofMb = new MeshBuilder(MAT.ROUGH_WOOD);
+            appendFarmModelPart(roofMb, b.model, 'body', b.x, baseY, b.z, b.scale, b.rotY || 0, season, { partMode: 'roof', interiorSpec: spec });
+            if (roofMb.verts.length) {
+              buildingRoofMeshes.push({ building: b, mesh: roofMb.build(gl) });
+            }
+            if (spec.light && WORLD.buildingLocalToWorld) {
+              const [lx, lz] = WORLD.buildingLocalToWorld(b, spec.light.x, spec.light.z);
+              buildingInteriorLights.push([lx, baseY + spec.light.y * b.scale, lz]);
+            }
+          } else {
+            ok = appendFarmModelPart(mbs[ci], b.model, 'body', b.x, baseY, b.z, b.scale, b.rotY || 0, season);
+          }
           const mDef = FARM_MODELS.models[b.model];
           if (ok && mDef && mDef.parts && mDef.parts.blades && mDef.bladePivot) {
             if (!bladeMeshCache[b.model]) {
@@ -5178,12 +5469,13 @@
 
       rebuildTileColliders(tiles, season, colliderSources);
 
-      // Pontos de luz quente: alpendre da casa, lustre de dentro, lanterna e interior da Vendinha (a lareira entra só acesa)
+      // Pontos de luz quente: alpendre da casa, lustre de dentro, lanterna/interior da Vendinha e lanternas dos interiores rurais
       worldLights = [
         [VX + 8.32, 1.5, VY + 8.12],
         [VX + 6.0, 1.75, VY + 4.0],
         [VX + 33.15, 1.72, VY + 7.55],
-        [VX + 30.85, 1.95, VY + 5.18]
+        [VX + 30.85, 1.95, VY + 5.18],
+        ...buildingInteriorLights
       ];
 
       // 3. Grama Densa, Arbustos, Flores, Ponte Arqueada, Água e Detalhes Artesanais por Bloco
@@ -5933,10 +6225,11 @@
       const oz = Math.cos(yaw) * Math.cos(pitch) * dist;
       let eye = [px + ox, Math.max(0.75, oy), pz + oz];
       const target = [px, groundY + 0.68 + mountLift * 0.65 + jumpY, pz];
-      // Câmera não atravessa a casa nem a Vendinha (se o jogador estiver fora delas)
-      const inInterior =
-        WORLD.isInsideHouse(state.player.x, state.player.y) ||
-        (WORLD.isInsideShop && WORLD.isInsideShop(state.player.x, state.player.y));
+      // Câmera não atravessa a casa, a Vendinha nem construções rurais (se o jogador estiver fora delas)
+      const inInterior = WORLD.isInsideAnyInterior
+        ? WORLD.isInsideAnyInterior(state.player.x, state.player.y)
+        : (WORLD.isInsideHouse(state.player.x, state.player.y) ||
+          (WORLD.isInsideShop && WORLD.isInsideShop(state.player.x, state.player.y)));
       if (!inInterior) {
         eye = clampCameraOutsideBuildings(target, eye);
         // ...nem entra num morro: sobe o suficiente para enxergar o jogador por cima do relevo
@@ -6504,6 +6797,9 @@
         bindShadowAndDraw(houseUpperMesh, shadowFBO.sLoc, [0, 0, 0]);
         bindShadowAndDraw(houseRoofMesh, shadowFBO.sLoc, [0, 0, 0]);
         if (shopRoofMesh && isMeshVisible(shopRoofMesh, lightPlanes)) bindShadowAndDraw(shopRoofMesh, shadowFBO.sLoc, [0, 0, 0]);
+        for (const r of buildingRoofMeshes) {
+          if (r.mesh && isMeshVisible(r.mesh, lightPlanes)) bindShadowAndDraw(r.mesh, shadowFBO.sLoc, [0, 0, 0]);
+        }
         if (caveRoofMesh && isMeshVisible(caveRoofMesh, lightPlanes)) bindShadowAndDraw(caveRoofMesh, shadowFBO.sLoc, [0, 0, 0]);
         if (caveMassifMesh && isMeshVisible(caveMassifMesh, lightPlanes)) bindShadowAndDraw(caveMassifMesh, shadowFBO.sLoc, [0, 0, 0]);
         for (const sp of worldSpinners) {
@@ -6606,16 +6902,25 @@
       gl.uniform1f(loc.uFogNear, FOG_NEAR);
       gl.uniform1f(loc.uFogFar, FOG_FAR);
       gl.uniform1f(loc.uTime, uTimeVal);
-      // Dentro de casa ou da Vendinha as luzes (lareira, lustre, lanterna) ficam acesas mesmo de dia
+      // Dentro de casa, da Vendinha ou de qualquer construção rural as lanternas internas ficam acesas mesmo de dia
+      const insideBld = WORLD.getInsideBuilding ? WORLD.getInsideBuilding(state.player.x, state.player.y) : null;
       const insideHouse =
         WORLD.isInsideHouse(state.player.x, state.player.y) ||
-        (WORLD.isInsideShop && WORLD.isInsideShop(state.player.x, state.player.y));
+        (WORLD.isInsideShop && WORLD.isInsideShop(state.player.x, state.player.y)) ||
+        !!insideBld;
       gl.uniform1f(loc.uPointStrength, playerInCave ? 0.55 : insideHouse ? Math.max(atm.pointStrength, 0.8) : atm.pointStrength);
       gl.uniform3fv(loc.uPointColor, playerInCave ? [0.58, 0.42, 1.0] : [1.0, 0.73, 0.36]);
 
       // Os 6 lampiões mais próximos do foco da câmera iluminam a noite do mundo aberto
       const fireOn = !state.house || state.house.fireOn !== false;
       let baseLights = placedLamps.length ? worldLights.concat(placedLamps) : worldLights;
+      if (insideBld && insideBld.placed && WORLD.getBuildingInterior && WORLD.buildingLocalToWorld) {
+        const bSpec = WORLD.getBuildingInterior(insideBld);
+        if (bSpec && bSpec.light) {
+          const [blx, blz] = WORLD.buildingLocalToWorld(insideBld, bSpec.light.x, bSpec.light.z);
+          baseLights = baseLights.concat([[blx, placedBuildingBaseY(insideBld, state.tiles) + bSpec.light.y * insideBld.scale, blz]]);
+        }
+      }
       // Na caverna, quem ilumina são os cristais e cogumelos (só lá dentro: a luz não atravessa a pedra)
       if (playerInCave) {
         baseLights = [];
@@ -6717,7 +7022,12 @@
         });
       }
       for (const vc of visibleChunks) if (vc.stat) bindAttribAndDraw(vc.stat, [0, 0, 0]);
-      drawPlacedBuildings(state, season, viewPlanes, eye, null, CULL_DIST);
+      const cutawayBldId = insideBld && camCfg.mode !== 'first' ? insideBld.id : null;
+      drawPlacedBuildings(state, season, viewPlanes, eye, null, CULL_DIST, cutawayBldId);
+      for (const r of buildingRoofMeshes) {
+        if (r.building && cutawayBldId === r.building.id) continue;
+        if (r.mesh && isMeshVisible(r.mesh, viewPlanes, eye, CULL_DIST)) bindAttribAndDraw(r.mesh, [0, 0, 0]);
+      }
       for (const sp of worldSpinners) {
         if (Math.hypot(sp.pos[0] - eye[0], sp.pos[2] - eye[2]) <= CULL_DIST) {
           bindAttribAndDraw(sp.mesh, sp.pos, sp.scale, sp.rotY, [1, 1, 1], { rotZ: uTimeVal * sp.speed });
@@ -6898,12 +7208,38 @@
         });
       }
 
-      // 5a. Animais da Fazenda (FarmAnimals_v1)
+      // 5a. Animais da Fazenda (FarmAnimals_v1) — inclui animais descansando dentro do abrigo quando o jogador entra!
       let aniIdx = 0;
+      let indoorSlot = 0;
       for (const ani of Object.values(state.animalStates || {})) {
         const amesh = meshes[`animal_${ani.species}`];
-        const al = amesh && !ani.inside ? liftAt(ani.x, ani.y) : 0;
-        if (!amesh || ani.inside || !isBoxVisible(ani.x, al - 0.3, ani.y, ani.x + 1, al + 1.4, ani.y + 1, viewPlanes, eye, CULL_DIST)) {
+        if (!amesh) {
+          aniIdx++;
+          continue;
+        }
+        if (ani.inside) {
+          if (insideBld && insideBld.uid && ani.buildingId === insideBld.uid && WORLD.getBuildingInterior && WORLD.buildingLocalToWorld) {
+            const bSpec = WORLD.getBuildingInterior(insideBld);
+            if (bSpec && bSpec.room) {
+              const r = bSpec.room;
+              const cols = insideBld.ranchType === 'big_barn' ? 3 : 2;
+              const col = indoorSlot % cols;
+              const row = Math.floor(indoorSlot / cols);
+              const lx = r.x0 + 0.35 + ((r.x1 - r.x0 - 0.70) * (cols === 1 ? 0.5 : col / (cols - 1)));
+              const lz = r.z0 + 0.45 + Math.min(r.z1 - r.z0 - 0.90, row * 0.72);
+              const [wx, wz] = WORLD.buildingLocalToWorld(insideBld, lx, lz);
+              const gy = placedBuildingBaseY(insideBld, state.tiles) + (bSpec.floorY || 0.05) * insideBld.scale;
+              const gs = animalGrowth(ani) * (insideBld.ranchType === 'coop' ? 0.85 : 0.92);
+              const breathe = Math.sin(runtime.animTick * 0.05 + aniIdx * 1.3) * 0.02;
+              bindAttribAndDraw(amesh, [wx, gy, wz], [gs, gs * (1 + breathe), gs], (insideBld.rotY || 0) + (col % 2 ? -0.4 : 0.4), WHITE);
+              indoorSlot++;
+            }
+          }
+          aniIdx++;
+          continue;
+        }
+        const al = liftAt(ani.x, ani.y);
+        if (!isBoxVisible(ani.x, al - 0.3, ani.y, ani.x + 1, al + 1.4, ani.y + 1, viewPlanes, eye, CULL_DIST)) {
           aniIdx++;
           continue;
         }
