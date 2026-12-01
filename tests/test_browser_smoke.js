@@ -913,4 +913,22 @@ assert.ok(bootDrawCalls > drawsBefore, 'Frames within the FPS limit must render'
   dispatch(winListeners, 'keydown', { code: 'KeyV', preventDefault: () => {} });
 }
 
+// Importação e validação de save no jogo (reutilizando STATE.serializeState / deserializeState)
+{
+  const S = sandbox.ValeDourado.STATE;
+  const GS = sandbox.ValeDourado.GAME_SAVE;
+  assert.ok(GS && typeof GS.importSaveText === 'function' && typeof GS.exportSave === 'function', 'GAME_SAVE export/import API should exist');
+  const bad = GS.importSaveText('{invalid json');
+  assert.strictEqual(bad.ok, false, 'Invalid JSON save must be rejected');
+  const custom = S.createNewGameState();
+  custom.gold = 1234;
+  custom.dayTotal = 9;
+  custom.dayOfSeason = 9;
+  const ok = GS.importSaveText(S.serializeState(custom));
+  assert.strictEqual(ok.ok, true, 'Valid serialized save must import cleanly');
+  assert.strictEqual(elements['hud-gold'].textContent, '1234g', 'HUD updates immediately after importing save');
+  const persisted = S.deserializeState(sandbox.localStorage.getItem(S.SAVE_KEY));
+  assert.ok(persisted && persisted.gold === 1234 && persisted.dayTotal === 9, 'Imported save is persisted to localStorage');
+}
+
 console.log(`Browser + 1st-Person Pointer Lock + PBR V2Fun 3D/360 + GLB test OK: ${Object.keys(ITEMS).length} itens, ${A3D.ASSET_SPECS.length} ativos GLB e ${drawCalls} draw calls!`);

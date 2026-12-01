@@ -219,17 +219,101 @@
     return st;
   }
 
+  function serializeCurrentState() {
+    const previewTime = runtime && runtime.photo ? state.timeMinutes : null;
+    if (previewTime !== null) state.timeMinutes = runtime.photo.realTime;
+    const raw = STATE.serializeState(state);
+    if (previewTime !== null) state.timeMinutes = previewTime;
+    return raw;
+  }
+
   function saveGame(silent = true) {
     try {
-      const previewTime = runtime && runtime.photo ? state.timeMinutes : null;
-      if (previewTime !== null) state.timeMinutes = runtime.photo.realTime;
-      localStorage.setItem(STATE.SAVE_KEY, STATE.serializeState(state));
-      if (previewTime !== null) state.timeMinutes = previewTime;
+      localStorage.setItem(STATE.SAVE_KEY, serializeCurrentState());
       if (!silent) showToast('Progresso salvo no navegador!');
     } catch (_) {
       if (!silent) showToast('Não foi possível salvar no armazenamento local.');
     }
   }
+
+  function exportSaveToFile() {
+    try {
+      const raw = serializeCurrentState();
+      const blob = new Blob([raw], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `cherpy-save-ano${state.year || 1}-dia${state.dayTotal || 1}.json`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+      AUDIO.playCoin();
+      showToast('💾 Save exportado (.json)!');
+      return true;
+    } catch (_) {
+      showToast('Não foi possível exportar o arquivo de save.');
+      return false;
+    }
+  }
+
+  function applyImportedSave(raw) {
+    const text = typeof raw === 'string' ? raw.trim() : '';
+    const loaded = STATE.deserializeState(text);
+    if (!loaded) {
+      return { ok: false, message: 'Arquivo de save inválido ou corrompido.' };
+    }
+    releaseCart(true);
+    state = withCart(loaded);
+    if (WORLD.syncPlacedBuildings) WORLD.syncPlacedBuildings(state);
+    runtime.npcNav = {};
+    runtime.fishing = null;
+    runtime.buildPreview = null;
+    runtime.targetTile3D = null;
+    runtime.cam.smoothX = state.player.x;
+    runtime.cam.smoothZ = state.player.y;
+    saveGame(true);
+    renderHud();
+    renderHotbar();
+    AUDIO.playHarvest();
+    const season = STATE.getSeasonName(state);
+    showToast(`📂 Save importado! ${season}, Dia ${state.dayOfSeason} (Ano ${state.year}) • ${state.gold}g`);
+    if (Array.isArray(state.migrationNotes) && state.migrationNotes.length) {
+      for (const note of state.migrationNotes) showToast(note);
+      delete state.migrationNotes;
+    }
+    return { ok: true };
+  }
+
+  function promptImportSaveFile(onSuccess) {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.json,application/json';
+    input.addEventListener('change', () => {
+      const file = input.files && input.files[0];
+      if (!file) return;
+      const finish = (text) => {
+        const res = applyImportedSave(text);
+        if (!res.ok) {
+          showToast(`✖ ${res.message}`);
+          return;
+        }
+        if (onSuccess) onSuccess();
+      };
+      if (typeof file.text === 'function') {
+        file.text().then(finish).catch(() => showToast('✖ Não foi possível ler o arquivo selecionado.'));
+      } else if (typeof FileReader !== 'undefined') {
+        const reader = new FileReader();
+        reader.onload = () => finish(String(reader.result || ''));
+        reader.onerror = () => showToast('✖ Não foi possível ler o arquivo selecionado.');
+        reader.readAsText(file);
+      }
+    });
+    input.click();
+  }
+
+  root.ValeDourado.GAME_SAVE = {
+    exportSave: exportSaveToFile,
+    importSaveText: applyImportedSave
+  };
 
   function showToast(msg) {
     const div = document.createElement('div');
@@ -1182,6 +1266,58 @@
     fpsNote.textContent = 'O navegador não passa da taxa de atualização do seu monitor (ex.: 60Hz = 60 FPS).';
     fpsCard.appendChild(fpsNote);
     wrap.appendChild(fpsCard);
+
+    // Save: salvar no navegador, exportar arquivo .json ou importar um save existente
+    const saveCard = document.createElement('div');
+    saveCard.className = 'sensitivity-card';
+    const saveHeader = document.createElement('div');
+    saveHeader.className = 'sensitivity-header';
+    const saveTitle = document.createElement('span');
+    saveTitle.textContent = '💾 Save / Backup';
+    const saveMeta = document.createElement('span');
+    saveMeta.textContent = `${STATE.getSeasonName(state)}, Dia ${state.dayOfSeason} • Ano ${state.year}`;
+    saveHeader.appendChild(saveTitle);
+    saveHeader.appendChild(saveMeta);
+    saveCard.appendChild(saveHeader);
+
+    const saveRow = document.createElement('div');
+    saveRow.className = 'fps-option-row';
+
+    const saveNowBtn = document.createElement('button');
+    saveNowBtn.type = 'button';
+    saveNowBtn.className = 'game-btn green';
+    saveNowBtn.textContent = '💾 Salvar Agora';
+    saveNowBtn.addEventListener('click', () => {
+      saveGame(false);
+      AUDIO.playCoin();
+      saveNowBtn.textContent = '✔ Salvo!';
+    });
+
+    const exportBtn = document.createElement('button');
+    exportBtn.type = 'button';
+    exportBtn.className = 'game-btn secondary';
+    exportBtn.textContent = '⬇️ Exportar Save';
+    exportBtn.title = 'Baixar backup do seu progresso em arquivo .json';
+    exportBtn.addEventListener('click', () => {
+      AUDIO.playClick();
+      exportSaveToFile();
+    });
+
+    const importBtn = document.createElement('button');
+    importBtn.type = 'button';
+    importBtn.className = 'game-btn secondary';
+    importBtn.textContent = '📂 Importar Save';
+    importBtn.title = 'Carregar um arquivo de save .json';
+    importBtn.addEventListener('click', () => {
+      AUDIO.playClick();
+      promptImportSaveFile(() => closeModal(false));
+    });
+
+    saveRow.appendChild(saveNowBtn);
+    saveRow.appendChild(exportBtn);
+    saveRow.appendChild(importBtn);
+    saveCard.appendChild(saveRow);
+    wrap.appendChild(saveCard);
 
     const quickGrid = document.createElement('div');
     quickGrid.className = 'pause-quick-grid';
@@ -2395,6 +2531,20 @@
     journalBtn.className = 'game-btn secondary';
     journalBtn.textContent = '📖 Abrir Diário';
     journalBtn.addEventListener('click', () => openJournalModal());
+    const exportDeskBtn = document.createElement('button');
+    exportDeskBtn.className = 'game-btn secondary';
+    exportDeskBtn.textContent = '⬇️ Exportar (.json)';
+    exportDeskBtn.addEventListener('click', () => {
+      AUDIO.playClick();
+      exportSaveToFile();
+    });
+    const importDeskBtn = document.createElement('button');
+    importDeskBtn.className = 'game-btn secondary';
+    importDeskBtn.textContent = '📂 Importar (.json)';
+    importDeskBtn.addEventListener('click', () => {
+      AUDIO.playClick();
+      promptImportSaveFile(() => closeModal(false));
+    });
     const saveBtn = document.createElement('button');
     saveBtn.className = 'game-btn green';
     saveBtn.textContent = '💾 Salvar o Jogo';
@@ -2404,6 +2554,8 @@
       saveBtn.textContent = '✔ Jogo salvo!';
     });
     elModalFooter.appendChild(journalBtn);
+    elModalFooter.appendChild(exportDeskBtn);
+    elModalFooter.appendChild(importDeskBtn);
     elModalFooter.appendChild(saveBtn);
   }
 

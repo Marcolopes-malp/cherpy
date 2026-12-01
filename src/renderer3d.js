@@ -338,6 +338,8 @@
 
     uniform sampler2D uAtlas;
     uniform sampler2D uNature;   // atlas das folhas recortadas do Stylized Nature MegaKit
+    uniform sampler2D uSkyTex;   // panorama equiretangular 360° do céu (assets/sky.png)
+    uniform vec4 uSkyParams;     // x: força da textura (0..1), y: giro horizontal, z: chuva (0..1), w: dia (0..1)
     uniform sampler2D uShadowMap;
     uniform float uUseShadow;
     uniform vec3 uCamPos;
@@ -437,6 +439,41 @@
       return pow(1.0 - abs(a * b), 6.0);
     }
 
+    // Amostra o céu 360° (textura equiretangular assets/sky.png adaptada ao horário e clima, com fallback procedural)
+    vec3 sampleSkyEnv(vec3 dir) {
+      float h = clamp(dir.y, 0.001, 1.0);
+      vec3 procSky = mix(uHorizonColor, uZenithColor, pow(h, 0.52));
+      if (uSkyParams.x < 0.01) return procSky;
+
+      float safeX = (abs(dir.x) + abs(dir.z)) > 0.0001 ? dir.x : 1.0;
+      float u = fract(atan(dir.z, safeX) / 6.2831853 + 0.5 + uSkyParams.y);
+      float elev = asin(clamp(dir.y, -1.0, 1.0)) / 1.5707963;
+      float v = elev >= 0.0
+        ? clamp(0.555 * (1.0 - elev), 0.002, 0.555)
+        : clamp(0.555 - elev * 0.443, 0.555, 0.998);
+      vec3 texSky = texture2D(uSkyTex, vec2(u, v)).rgb;
+
+      // Chuva: nuvens mais fechadas e acinzentadas
+      float rain = uSkyParams.z;
+      float day = uSkyParams.w;
+      float luma = dot(texSky, vec3(0.299, 0.587, 0.114));
+      vec3 rainCol = mix(vec3(luma), texSky, 0.36) * vec3(0.58, 0.65, 0.74);
+      texSky = mix(texSky, rainCol, rain);
+
+      // Amanhecer e pôr do sol: aquece nuvens e horizonte
+      float sunset = smoothstep(0.0, 0.5, day) * (1.0 - smoothstep(0.5, 1.0, day)) * (1.0 - rain * 0.6);
+      texSky = mix(texSky, texSky * vec3(1.12, 0.80, 0.62) + uHorizonColor * 0.14, sunset * 0.62);
+
+      // Noite: azul profundo estrelado mantendo silhuetas suaves das nuvens
+      vec3 nightSky = mix(procSky, texSky * vec3(0.14, 0.20, 0.38) + procSky * 0.68, 0.42);
+      vec3 env = mix(nightSky, texSky, smoothstep(0.05, 0.55, day));
+
+      // Emenda suave na linha do horizonte com a névoa atmosférica
+      float belowHorizon = 1.0 - smoothstep(-0.08, 0.06, dir.y);
+      env = mix(env, uFogColor, belowHorizon * 0.78);
+      return mix(procSky, env, uSkyParams.x);
+    }
+
     void main() {
       // Folhagem colada na câmera some com dithering em vez de encher a tela de verde:
       // 1) folhas a menos de ~1 bloco da câmera; 2) a copa inteira da árvore em que a câmera está encostada
@@ -456,15 +493,16 @@
       if (uIsSky > 0.5) {
         vec3 dir = normalize(vWorldPos - uCamPos);
         float h = clamp(dir.y, 0.001, 1.0);
-        vec3 sky = mix(uHorizonColor, uZenithColor, pow(h, 0.52));
+        vec3 sky = sampleSkyEnv(dir);
 
         vec3 sDir = normalize(uSunDir);
         float sunDot = max(dot(dir, sDir), 0.0001);
-        sky += uSunColor * pow(sunDot, 5.5) * 0.38;
-        sky += uSunColor * pow(sunDot, 48.0) * 0.52;
+        float procBoost = 1.0 - uSkyParams.x * 0.72;
+        sky += uSunColor * pow(sunDot, 5.5) * 0.38 * procBoost;
+        sky += uSunColor * pow(sunDot, 48.0) * 0.52 * procBoost;
 
         float horizonBand = pow(clamp(1.0 - h, 0.001, 1.0), 4.2);
-        sky = mix(sky, uHorizonColor * 1.06, horizonBand * 0.52);
+        sky = mix(sky, uHorizonColor * 1.06, horizonBand * 0.52 * (1.0 - uSkyParams.x * 0.82));
         gl_FragColor = vec4(sky, 1.0);
         return;
       }
@@ -529,7 +567,7 @@
 
         // Reflexo do céu (Fresnel): olhando de lado a água vira espelho, olhando de cima fica transparente
         vec3 R = reflect(-V, N);
-        vec3 skyRefl = mix(uHorizonColor, uZenithColor, pow(clamp(R.y, 0.0, 1.0), 0.52));
+        vec3 skyRefl = sampleSkyEnv(vec3(R.x, max(R.y, 0.001), R.z));
         // À noite o espelho d'água fica azul profundo (sem o cinza do horizonte noturno)
         // (os lampiões só acendem no fim da tarde: é o melhor sinal de noite, a "lua" usa uSunDir)
         float dayK = 1.0 - smoothstep(0.15, 0.95, uPointStrength);
@@ -2370,6 +2408,8 @@
       aInstMisc: gl.getAttribLocation(prog, 'aInstMisc'),
       uInstanced: gl.getUniformLocation(prog, 'uInstanced'),
       uNature: gl.getUniformLocation(prog, 'uNature'),
+      uSkyTex: gl.getUniformLocation(prog, 'uSkyTex'),
+      uSkyParams: gl.getUniformLocation(prog, 'uSkyParams'),
       uViewProj: gl.getUniformLocation(prog, 'uViewProj'),
       uLightViewProj: gl.getUniformLocation(prog, 'uLightViewProj'),
       uOffset: gl.getUniformLocation(prog, 'uOffset'),
@@ -3033,7 +3073,39 @@
     const natureGpu = {};      // modelo -> { full: [parte GPU], lod1: [parte GPU], height, radius }
     const natureBuilders = {}; // modelo -> { full: MeshBuilder, lod1: MeshBuilder } (colisão e mira)
     let natureTex = null;
+    let skyTex = null;
+    let skyTexReady = false;
     const INST_STRIDE = 8;     // x, y, z, escala, giro, tom R, G, B
+
+    function loadSkyTexture() {
+      skyTex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, skyTex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([110, 175, 235, 255]));
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      if (typeof Image === 'undefined') return;
+      const isPot = (n) => n > 0 && (n & (n - 1)) === 0;
+      const tryLoad = (src, fallback) => {
+        const img = new Image();
+        img.onload = () => {
+          gl.bindTexture(gl.TEXTURE_2D, skyTex);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+          const pot = isPot(img.width) && isPot(img.height);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, pot ? gl.REPEAT : gl.CLAMP_TO_EDGE);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+          skyTexReady = true;
+        };
+        img.onerror = () => {
+          if (fallback) tryLoad(fallback, null);
+        };
+        img.src = src;
+      };
+      tryLoad('assets/sky.png?v=1', 'Pacotes/sky.png?v=1');
+    }
 
     function loadNatureAtlas() {
       natureTex = gl.createTexture();
@@ -3591,7 +3663,8 @@
       meshes.ripple = mbRipple.build(gl);
 
       // Protótipos para batching rápido de objetos do mapa!
-      // Árvores e pedras do Stylized Nature MegaKit (sem o pacote, ficam as procedurais antigas)
+      // Céu panorâmico 360° (assets/sky.png) + árvores e pedras do Stylized Nature MegaKit
+      loadSkyTexture();
       loadNatureAtlas();
       if (NATURE) {
         TREE_MODELS.forEach((def, i) => {
@@ -3812,47 +3885,167 @@
       mbMelon.addSphere(0, 0.27, 0, 0.24, 0.21, 0.24, 7, 10, [1, 1, 1]);
       meshes.crop_3_fruit = mbMelon.build(gl);
 
-      // Personagens articulados Cozy Fantasy (com lenço, mochila, cinto e botas)
+      // Personagem 3D estilizado (fiel às artes de referência em Pacotes/image-3..5.png:
+      // camisa de botões com gola e bolso, cinto de couro com fivela dourada, rosto com olhos grandes,
+      // sobrancelhas, nariz, orelhas e sorriso, cabelo em mechas, chapéu de palha com fita vermelha e folhinhas,
+      // mangas dobradas com mãos articuladas e calça jeans com botas de cano alto)
+      const skinCol = [0.96, 0.75, 0.56];
+      const skinDeep = [0.89, 0.65, 0.46];
+      const denimCol = [0.16, 0.34, 0.58];
+      const denimStitch = [0.22, 0.42, 0.68];
+      const bootCol = [0.34, 0.21, 0.12];
+      const bootSole = [0.20, 0.12, 0.07];
+      const beltCol = [0.38, 0.23, 0.12];
+      const goldBuckle = [0.88, 0.72, 0.34];
+      const buttonCol = [0.82, 0.64, 0.42];
+
+      // Torso da camisa (tingido por opts.shirt para suportar troca de cor no guarda-roupa e NPCs)
       const mbBody = new MeshBuilder(MAT.MATTE_FABRIC);
-      mbBody.addBox(0, 0.43, 0, 0.36, 0.36, 0.22, [1, 1, 1]);
+      mbBody.addSphere(0, 0.45, 0, 0.165, 0.155, 0.115, 7, 12, [1, 1, 1]);
+      mbBody.addCone(0, 0.31, 0, 0.138, 0.156, 0.25, 12, [1, 1, 1]);
+      // Gola aberta em V da camisa
+      mbBody.addBox(-0.058, 0.582, 0.048, 0.065, 0.042, 0.085, [0.92, 0.90, 0.90]);
+      mbBody.addBox(0.058, 0.582, 0.048, 0.065, 0.042, 0.085, [0.92, 0.90, 0.90]);
+      // Vista frontal e bolso no peito esquerdo
+      mbBody.addBox(0, 0.445, 0.112, 0.028, 0.24, 0.014, [0.93, 0.91, 0.91]);
+      mbBody.addBox(-0.062, 0.465, 0.110, 0.056, 0.064, 0.014, [0.90, 0.88, 0.88]);
       meshes.char_torso = mbBody.build(gl);
 
-      const mbPack = new MeshBuilder(MAT.ROUGH_LEATHER);
-      mbPack.addBox(0, 0.44, -0.15, 0.25, 0.26, 0.11, [0.46, 0.28, 0.14]);
-      mbPack.addBox(0, 0.29, 0, 0.37, 0.065, 0.23, [0.34, 0.20, 0.10]);
+      // Detalhes fixos do tronco (pescoço, botões de madeira, quadril do jeans e cinto com fivela dourada)
+      const mbPack = new MeshBuilder(MAT.SKIN_SOFT);
+      mbPack.addCone(0, 0.575, 0.005, 0.056, 0.052, 0.075, 10, skinCol);
+      mbPack.addSphere(0, 0.58, 0.032, 0.048, 0.032, 0.042, 5, 8, skinDeep);
+      // 3 botões na vista frontal da camisa
+      mbPack.setMat(MAT.ROUGH_WOOD);
+      for (const by of [0.515, 0.445, 0.375]) {
+        mbPack.addSphere(0, by, 0.120, 0.013, 0.013, 0.007, 4, 6, buttonCol);
+      }
+      // Quadril da calça jeans
+      mbPack.setMat(MAT.MATTE_FABRIC);
+      mbPack.addCone(0, 0.245, 0, 0.136, 0.142, 0.085, 12, denimCol);
+      mbPack.addSphere(0, 0.255, 0, 0.138, 0.055, 0.106, 6, 10, denimCol);
+      // Cinto de couro marrom com passantes e fivela dourada
+      mbPack.setMat(MAT.ROUGH_LEATHER);
+      mbPack.addCone(0, 0.295, 0, 0.145, 0.145, 0.044, 12, beltCol);
+      for (const lx of [-0.095, 0.095, -0.138, 0.138]) {
+        mbPack.addBox(lx, 0.317, 0.065, 0.018, 0.048, 0.025, [0.30, 0.17, 0.08]);
+      }
       mbPack.setMat(MAT.BRUSHED_COPPER);
-      mbPack.addBox(0, 0.29, 0.12, 0.085, 0.055, 0.03, [0.94, 0.76, 0.28]);
+      mbPack.addBox(0, 0.317, 0.114, 0.054, 0.048, 0.018, goldBuckle);
+      mbPack.setMat(MAT.ROUGH_LEATHER);
+      mbPack.addBox(0.006, 0.317, 0.118, 0.032, 0.028, 0.016, beltCol);
       meshes.char_pack = mbPack.build(gl);
 
-      const mbScarf = new MeshBuilder(MAT.MATTE_FABRIC);
-      mbScarf.addBox(0, 0.60, 0.02, 0.28, 0.065, 0.24, [0.92, 0.74, 0.30]);
+      // Mochila de couro opcional (mantida sutil e bem ajustada às costas)
+      const mbScarf = new MeshBuilder(MAT.ROUGH_LEATHER);
+      mbScarf.addBox(0, 0.44, -0.13, 0.20, 0.21, 0.085, [0.46, 0.28, 0.14]);
+      mbScarf.setMat(MAT.BRUSHED_COPPER);
+      mbScarf.addBox(0, 0.44, -0.175, 0.04, 0.035, 0.015, goldBuckle);
       meshes.char_scarf = mbScarf.build(gl);
 
+      // Cabeça e rosto expressivo (formato arredondado suave, orelhas, olhos grandes castanhos, brilho, nariz e sorriso)
       const mbHead = new MeshBuilder(MAT.SKIN_SOFT);
-      mbHead.addSphere(0, 0.76, 0, 0.19, 0.19, 0.19, 7, 11, [0.96, 0.79, 0.64]);
+      mbHead.addSphere(0, 0.775, 0, 0.182, 0.188, 0.176, 10, 14, skinCol);
+      // Bochechas levemente coradas e queixo suave
+      mbHead.addSphere(-0.095, 0.735, 0.125, 0.052, 0.038, 0.035, 5, 8, [0.97, 0.69, 0.52]);
+      mbHead.addSphere(0.095, 0.735, 0.125, 0.052, 0.038, 0.035, 5, 8, [0.97, 0.69, 0.52]);
+      // Orelhas laterais
+      mbHead.addSphere(-0.182, 0.765, -0.005, 0.032, 0.048, 0.028, 5, 8, skinCol);
+      mbHead.addSphere(0.182, 0.765, -0.005, 0.032, 0.048, 0.028, 5, 8, skinCol);
+      mbHead.addSphere(-0.186, 0.765, 0.004, 0.018, 0.028, 0.015, 4, 6, skinDeep);
+      mbHead.addSphere(0.186, 0.765, 0.004, 0.018, 0.028, 0.015, 4, 6, skinDeep);
+      // Nariz fofo arredondado
+      mbHead.addSphere(0, 0.752, 0.176, 0.026, 0.022, 0.026, 5, 8, [0.95, 0.71, 0.52]);
+      // Olhos grandes expressivos (esclera branca + íris castanha + pupila escura + brilho branco)
+      for (const side of [-1, 1]) {
+        const ex = side * 0.064;
+        mbHead.setMat(MAT.LIME_PLASTER);
+        mbHead.addSphere(ex, 0.782, 0.152, 0.038, 0.042, 0.022, 6, 10, [0.99, 0.99, 0.99]);
+        mbHead.setMat(MAT.GLOSSY_FRUIT);
+        mbHead.addSphere(ex, 0.781, 0.163, 0.025, 0.029, 0.015, 6, 10, [0.34, 0.19, 0.09]);
+        mbHead.addSphere(ex, 0.781, 0.170, 0.014, 0.017, 0.010, 5, 8, [0.08, 0.05, 0.04]);
+        mbHead.addSphere(ex - side * 0.008, 0.791, 0.174, 0.0065, 0.0065, 0.005, 4, 6, [1.0, 1.0, 1.0]);
+      }
+      // Sorriso simpático
+      mbHead.setMat(MAT.ROUGH_LEATHER);
+      for (let i = -2; i <= 2; i++) {
+        const mx = i * 0.017;
+        const my = 0.706 + (i * i) * 0.0028;
+        mbHead.addSphere(mx, my, 0.164 - (i * i) * 0.0015, 0.011, 0.0055, 0.008, 4, 6, [0.58, 0.30, 0.20]);
+      }
       meshes.char_head = mbHead.build(gl);
 
+      // Cabelo esculpido em mechas volumosas + costeletas + sobrancelhas expressivas (tingido por opts.hair)
       const mbHair = new MeshBuilder(MAT.ROUGH_WOOD);
-      mbHair.addSphere(0, 0.81, -0.02, 0.205, 0.16, 0.205, 6, 10, [1, 1, 1]);
+      mbHair.addSphere(0, 0.835, -0.018, 0.192, 0.148, 0.188, 8, 12, [1, 1, 1]);
+      mbHair.addSphere(0, 0.785, -0.055, 0.178, 0.125, 0.148, 7, 10, [0.92, 0.92, 0.92]);
+      // Franja repartida em mechas na testa (como na referência image-4.png)
+      for (const [fx, fy, fz, rx, ry, rz] of [
+        [-0.085, 0.875, 0.105, 0.065, 0.042, 0.075],
+        [-0.025, 0.882, 0.122, 0.062, 0.040, 0.078],
+        [0.038, 0.885, 0.120, 0.064, 0.042, 0.076],
+        [0.095, 0.872, 0.098, 0.060, 0.040, 0.070],
+        [-0.135, 0.845, 0.065, 0.048, 0.052, 0.062],
+        [0.135, 0.845, 0.065, 0.048, 0.052, 0.062]
+      ]) {
+        mbHair.addSphere(fx, fy, fz, rx, ry, rz, 5, 8, [1, 1, 1]);
+      }
+      // Costeletas junto às orelhas
+      mbHair.addBox(-0.168, 0.795, 0.035, 0.026, 0.072, 0.045, [0.94, 0.94, 0.94]);
+      mbHair.addBox(0.168, 0.795, 0.035, 0.026, 0.072, 0.045, [0.94, 0.94, 0.94]);
+      // Sobrancelhas arqueadas
+      mbHair.addBox(-0.064, 0.826, 0.158, 0.054, 0.015, 0.018, [0.85, 0.85, 0.85]);
+      mbHair.addBox(0.064, 0.826, 0.158, 0.054, 0.015, 0.018, [0.85, 0.85, 0.85]);
       meshes.char_hair = mbHair.build(gl);
 
+      // Chapéu de palha com aba larga, copa arredondada, fita vermelha e broto de folhinhas verdes (image-3.png)
+      const strawCol = [0.91, 0.76, 0.45];
+      const strawUnder = [0.80, 0.64, 0.35];
+      const ribbonCol = [0.78, 0.19, 0.16];
       const mbHat = new MeshBuilder(MAT.STRAW_WOVEN);
-      mbHat.addCone(0, 0.87, 0, 0.35, 0.34, 0.045, 12, [0.90, 0.73, 0.36]);
-      mbHat.addCone(0, 0.90, 0, 0.19, 0.14, 0.16, 12, [0.90, 0.73, 0.36]);
+      // Aba larga com leve espessura e anéis concêntricos
+      mbHat.addCone(0, 0.868, -0.008, 0.365, 0.355, 0.022, 18, strawUnder);
+      mbHat.addCone(0, 0.886, -0.008, 0.365, 0.215, 0.026, 18, strawCol);
+      // Copa de palha com topo suavemente abaulado
+      mbHat.addCone(0, 0.895, -0.008, 0.205, 0.168, 0.145, 16, strawCol);
+      mbHat.addSphere(0, 1.032, -0.008, 0.166, 0.038, 0.166, 6, 14, strawCol);
+      // Fita vermelha ao redor da base da copa
       mbHat.setMat(MAT.MATTE_FABRIC);
-      mbHat.addCone(0, 0.90, 0, 0.195, 0.188, 0.035, 12, [0.74, 0.24, 0.18]);
+      mbHat.addCone(0, 0.898, -0.008, 0.209, 0.199, 0.044, 16, ribbonCol);
+      // Duas folhinhas verdes presas na lateral da fita (lado esquerdo do chapéu, visível de frente)
+      mbHat.setMat(MAT.WAXY_FOLIAGE);
+      mbHat.addSphere(-0.188, 0.924, 0.068, 0.024, 0.036, 0.016, 5, 7, [0.28, 0.68, 0.22]);
+      mbHat.addSphere(-0.202, 0.912, 0.045, 0.028, 0.020, 0.018, 5, 7, [0.22, 0.58, 0.18]);
       meshes.char_hat = mbHat.build(gl);
 
+      // Braço com manga da camisa, punho dobrado na altura do cotovelo (tingidos por opts.shirt)
+      // + antebraço e mão com polegar em cor de pele
       const mbArm = new MeshBuilder(MAT.MATTE_FABRIC);
-      mbArm.addBox(0, -0.11, 0, 0.115, 0.22, 0.115, [1, 1, 1]);
-      mbArm.setMat(MAT.SKIN_SOFT);
-      mbArm.addSphere(0, -0.24, 0, 0.055, 0.055, 0.055, 4, 6, [0.96, 0.79, 0.64]);
+      mbArm.addSphere(0, -0.015, 0, 0.056, 0.052, 0.056, 6, 9, [1, 1, 1]);
+      mbArm.addCone(0, -0.135, 0, 0.048, 0.054, 0.125, 10, [1, 1, 1]);
+      // Punho dobrado (cuff) da manga
+      mbArm.addCone(0, -0.152, 0, 0.055, 0.056, 0.034, 10, [0.92, 0.90, 0.90]);
+      // Antebraço e mão (SKIN_SOFT ignora o tint da camisa no shader? Não: uTint multiplica tudo no draw call!
+      // Por isso separamos o antebraço/mão em `meshes.char_hand` para manter a pele natural qualquer que seja a cor da camisa!)
       meshes.char_arm = mbArm.build(gl);
 
+      const mbHand = new MeshBuilder(MAT.SKIN_SOFT);
+      mbHand.addCone(0, -0.235, 0, 0.036, 0.044, 0.090, 10, skinCol);
+      mbHand.addSphere(0, -0.255, 0.004, 0.042, 0.046, 0.032, 6, 9, skinCol);
+      mbHand.addSphere(0, -0.248, 0.026, 0.016, 0.022, 0.016, 4, 6, skinDeep);
+      meshes.char_hand = mbHand.build(gl);
+
+      // Perna com calça jeans azul e bota de couro marrom de cano alto e sola escura (image-3/5.png)
       const mbLeg = new MeshBuilder(MAT.MATTE_FABRIC);
-      mbLeg.addBox(0, -0.10, 0, 0.125, 0.20, 0.125, [0.22, 0.35, 0.58]);
+      mbLeg.addCone(0, -0.135, 0, 0.058, 0.066, 0.155, 10, denimCol);
+      mbLeg.addSphere(0, -0.06, 0.005, 0.062, 0.045, 0.060, 5, 8, denimStitch);
+      // Bota de couro marrom de cano alto
       mbLeg.setMat(MAT.ROUGH_LEATHER);
-      mbLeg.addBox(0, -0.23, 0.02, 0.138, 0.09, 0.17, [0.32, 0.19, 0.10]);
+      mbLeg.addCone(0, -0.245, 0, 0.060, 0.065, 0.125, 10, bootCol);
+      mbLeg.addCone(0, -0.132, 0, 0.067, 0.067, 0.018, 10, [0.42, 0.26, 0.15]);
+      // Pé arredondado da bota + sola
+      mbLeg.addSphere(0, -0.248, 0.032, 0.064, 0.044, 0.092, 6, 10, bootCol);
+      mbLeg.addBox(0, -0.272, 0.028, 0.118, 0.022, 0.168, bootSole);
       meshes.char_leg = mbLeg.build(gl);
 
       const mbSel = new MeshBuilder();
@@ -3876,12 +4069,14 @@
         meshes[key] = mbF.build(gl);
       }
 
-      // Modelos 3D de 1ª Pessoa (Braço Direito + Sementes, Blocos, Recursos e Comidas estilo Minecraft!)
+      // Modelos 3D de 1ª Pessoa (Braço Direito com manga vermelha dobrada e mão detalhada + itens!)
       const mbFpArm = new MeshBuilder(MAT.MATTE_FABRIC);
-      mbFpArm.addBox(0, -0.15, 0, 0.135, 0.25, 0.135, [0.79, 0.30, 0.22]);
-      mbFpArm.addBox(0, -0.02, 0, 0.145, 0.04, 0.145, [0.93, 0.86, 0.74]);
+      mbFpArm.addCone(0, -0.25, 0, 0.068, 0.058, 0.22, 10, [0.79, 0.25, 0.19]);
+      mbFpArm.addCone(0, -0.05, 0, 0.066, 0.068, 0.042, 10, [0.70, 0.21, 0.16]);
       mbFpArm.setMat(MAT.SKIN_SOFT);
-      mbFpArm.addBox(0, 0.075, 0, 0.122, 0.155, 0.122, [0.96, 0.79, 0.64]);
+      mbFpArm.addCone(0, -0.015, 0, 0.054, 0.046, 0.135, 10, skinCol);
+      mbFpArm.addSphere(0, 0.125, 0.005, 0.052, 0.055, 0.042, 6, 9, skinCol);
+      mbFpArm.addSphere(-0.042, 0.115, 0.015, 0.020, 0.028, 0.020, 5, 7, skinDeep);
       meshes.fp_arm = mbFpArm.build(gl);
 
       const mbSeedBag = new MeshBuilder(MAT.STRAW_WOVEN);
@@ -6170,7 +6365,28 @@
         gl.activeTexture(gl.TEXTURE2);
         gl.bindTexture(gl.TEXTURE_2D, natureTex);
         gl.uniform1i(loc.uNature, 2);
-        gl.activeTexture(gl.TEXTURE0);
+      }
+      // Panorama 360° do céu (assets/sky.png)
+      if (skyTex) {
+        gl.activeTexture(gl.TEXTURE3);
+        gl.bindTexture(gl.TEXTURE_2D, skyTex);
+        gl.uniform1i(loc.uSkyTex, 3);
+      }
+      gl.activeTexture(gl.TEXTURE0);
+      {
+        const mins = state.timeMinutes;
+        let skyDay = 1.0;
+        if (mins < 470) skyDay = 0.55 + 0.45 * Math.max(0, (mins - 360) / 110);
+        else if (mins >= 1010 && mins < 1185) skyDay = 1.0 - (mins - 1010) / 175;
+        else if (mins >= 1185) skyDay = 0.0;
+        const sunAz = Math.atan2(atm.sunDir[2], atm.sunDir[0]);
+        const skyYaw = -sunAz / (Math.PI * 2) + (runtime.animTick || 0) * 0.000018;
+        gl.uniform4fv(loc.uSkyParams, [
+          skyTexReady ? 1.0 : 0.0,
+          skyYaw,
+          state.weather === 'rainy' ? 1.0 : 0.0,
+          skyDay
+        ]);
       }
 
       gl.uniformMatrix4fv(loc.uViewProj, false, lastViewProj);
@@ -6235,11 +6451,11 @@
       }
       gl.uniform3fv(loc.uPointPos, lightPts);
 
-      // 1. Domo de Céu 360° + Estrelas + Sol/Lua
+      // 1. Domo de Céu 360° (textura sky.png + ciclo dia/noite) + Estrelas + Sol/Lua
       gl.depthMask(false);
-      bindAttribAndDraw(skyDomeMesh, [eye[0], 0, eye[2]], [1, 1, 1], 0, [1, 1, 1], { isSky: true });
+      bindAttribAndDraw(skyDomeMesh, [eye[0], eye[1], eye[2]], [1, 1, 1], 0, [1, 1, 1], { isSky: true });
       if (atm.starAlpha > 0.02) {
-        bindAttribAndDraw(starFieldMesh, [eye[0], 0, eye[2]], [1, 1, 1], runtime.animTick * 0.0002, [1, 1, 1], {
+        bindAttribAndDraw(starFieldMesh, [eye[0], eye[1], eye[2]], [1, 1, 1], runtime.animTick * 0.0002, [1, 1, 1], {
           unlit: true,
           alpha: atm.starAlpha
         });
@@ -6253,8 +6469,12 @@
           Math.max(7, atm.sunDir[1] * 84),
           cz + atm.sunDir[2] * 84
         ];
-        bindAttribAndDraw(meshes.sphere, sunPos, [3.4, 3.4, 3.4], 0, [1.0, 0.96, 0.76], { unlit: true });
-        bindAttribAndDraw(meshes.sphere, sunPos, [6.4, 6.4, 6.4], 0, atm.sunColor, { unlit: true, alpha: 0.24 });
+        if (!skyTexReady) {
+          bindAttribAndDraw(meshes.sphere, sunPos, [3.4, 3.4, 3.4], 0, [1.0, 0.96, 0.76], { unlit: true });
+          bindAttribAndDraw(meshes.sphere, sunPos, [6.4, 6.4, 6.4], 0, atm.sunColor, { unlit: true, alpha: 0.24 });
+        } else if (state.weather !== 'rainy') {
+          bindAttribAndDraw(meshes.sphere, sunPos, [4.6, 4.6, 4.6], 0, atm.sunColor, { unlit: true, alpha: 0.16 });
+        }
       } else {
         const moonPos = [cx - 38, 46, cz - 36];
         bindAttribAndDraw(meshes.sphere, moonPos, [2.5, 2.5, 2.5], 0, [0.95, 0.97, 1.0], { unlit: true });
@@ -6262,24 +6482,26 @@
       }
       gl.depthMask(true);
 
-      // Nuvens fofas Ghibli
-      const cloudT = runtime.animTick * 0.01;
-      const cloudTint = state.timeMinutes >= 1185
-        ? [0.22, 0.28, 0.44]
-        : state.timeMinutes >= 1010
-          ? [1.0, 0.80, 0.66]
-          : state.weather === 'rainy'
-            ? [0.58, 0.63, 0.7]
-            : [0.99, 0.98, 0.96];
-      const cloudCount = state.weather === 'rainy' ? 16 : 12;
-      for (let i = 0; i < cloudCount; i++) {
-        const ang = (i / cloudCount) * Math.PI * 2 + cloudT * (0.028 + (i % 3) * 0.007);
-        const dist = 32 + (i % 4) * 11;
-        const clX = cx + Math.cos(ang) * dist;
-        const clZ = cz + Math.sin(ang) * dist;
-        const clY = 19 + (i % 3) * 3.4;
-        const s = 0.9 + (i % 3) * 0.32;
-        bindAttribAndDraw(cloudClusterMesh, [clX, clY, clZ], [s, s, s], ang, cloudTint, { unlit: true, alpha: 0.90 });
+      // Nuvens procedurais 3D (fallback quando a textura panorâmica sky.png ainda não carregou)
+      if (!skyTexReady) {
+        const cloudT = runtime.animTick * 0.01;
+        const cloudTint = state.timeMinutes >= 1185
+          ? [0.22, 0.28, 0.44]
+          : state.timeMinutes >= 1010
+            ? [1.0, 0.80, 0.66]
+            : state.weather === 'rainy'
+              ? [0.58, 0.63, 0.7]
+              : [0.99, 0.98, 0.96];
+        const cloudCount = state.weather === 'rainy' ? 16 : 12;
+        for (let i = 0; i < cloudCount; i++) {
+          const ang = (i / cloudCount) * Math.PI * 2 + cloudT * (0.028 + (i % 3) * 0.007);
+          const dist = 32 + (i % 4) * 11;
+          const clX = cx + Math.cos(ang) * dist;
+          const clZ = cz + Math.sin(ang) * dist;
+          const clY = 19 + (i % 3) * 3.4;
+          const s = 0.9 + (i % 3) * 0.32;
+          bindAttribAndDraw(cloudClusterMesh, [clX, clY, clZ], [s, s, s], ang, cloudTint, { unlit: true, alpha: 0.90 });
+        }
       }
 
       // 2. Horizonte 360°, Terreno Contínuo + Arquitetura Medieval, Grama/Flores densas, Floresta Batched e Água
@@ -6582,26 +6804,31 @@
     // Peças do personagem: { mesh, pos, scale, tint, rotX }. O desenho e a mira (NPCs) usam a mesma lista.
     const TOOL_SCALE = [0.82, 0.82, 0.82];
     function characterParts(wx, wy, wz, rotY, walkPhase, swingTimer, opts) {
-      const bob = walkPhase > 0 ? Math.abs(Math.sin(walkPhase * 0.45)) * 0.06 : 0;
-      const stride = walkPhase > 0 ? Math.sin(walkPhase * 0.45) * 0.09 : 0;
-      const armSwing = swingTimer > 0 ? 0.22 : -stride;
+      const bob = walkPhase > 0 ? Math.abs(Math.sin(walkPhase * 0.45)) * 0.055 : 0;
+      const stride = walkPhase > 0 ? Math.sin(walkPhase * 0.45) * 0.085 : 0;
+      const legAngle = walkPhase > 0 ? Math.sin(walkPhase * 0.45) * 0.42 : 0;
+      const armSwing = swingTimer > 0 ? 0.20 : -stride * 0.85;
+      const armAngle = swingTimer > 0 ? -0.75 : -legAngle * 0.75;
       const c = Math.cos(rotY), s = Math.sin(rotY);
       const off = (lx, ly, lz) => [wx + lx * c - lz * s, wy + ly, wz + lx * s + lz * c];
       const body = [wx, wy + bob, wz];
       // Segurando os varais: os dois braços esticados para frente e um pouco para baixo, sem balançar
-      const armL = opts.armsForward ? off(-0.24, 0.58 + bob, 0.02) : off(-0.26, 0.58 + bob, -armSwing);
-      const armR = opts.armsForward ? off(0.24, 0.58 + bob, 0.02) : off(0.26, 0.58 + bob, armSwing);
-      const armRotX = opts.armsForward ? -1.0 : 0;
+      const armL = opts.armsForward ? off(-0.20, 0.56 + bob, 0.02) : off(-0.205, 0.56 + bob, -armSwing * 0.5);
+      const armR = opts.armsForward ? off(0.20, 0.56 + bob, 0.02) : off(0.205, 0.56 + bob, armSwing * 0.5);
+      const armRotL = opts.armsForward ? -1.02 : -armAngle;
+      const armRotR = opts.armsForward ? -1.02 : armAngle;
 
       const parts = [
-        { mesh: meshes.char_leg, pos: off(-0.11, 0.28, stride), scale: WHITE, tint: WHITE, rotX: 0 },
-        { mesh: meshes.char_leg, pos: off(0.11, 0.28, -stride), scale: WHITE, tint: WHITE, rotX: 0 },
-        { mesh: meshes.char_arm, pos: armL, scale: WHITE, tint: opts.shirt, rotX: armRotX },
-        { mesh: meshes.char_arm, pos: armR, scale: WHITE, tint: opts.shirt, rotX: armRotX },
-        { mesh: meshes.char_torso, pos: body, scale: WHITE, tint: opts.shirt, rotX: 0 }
+        { mesh: meshes.char_leg, pos: off(-0.082, 0.275, stride * 0.45), scale: WHITE, tint: WHITE, rotX: legAngle },
+        { mesh: meshes.char_leg, pos: off(0.082, 0.275, -stride * 0.45), scale: WHITE, tint: WHITE, rotX: -legAngle },
+        { mesh: meshes.char_arm, pos: armL, scale: WHITE, tint: opts.shirt, rotX: armRotL },
+        { mesh: meshes.char_arm, pos: armR, scale: WHITE, tint: opts.shirt, rotX: armRotR },
+        { mesh: meshes.char_hand, pos: armL, scale: WHITE, tint: WHITE, rotX: armRotL },
+        { mesh: meshes.char_hand, pos: armR, scale: WHITE, tint: WHITE, rotX: armRotR },
+        { mesh: meshes.char_torso, pos: body, scale: WHITE, tint: opts.shirt, rotX: 0 },
+        { mesh: meshes.char_pack, pos: body, scale: WHITE, tint: WHITE, rotX: 0 }
       ];
       if (opts.hasPack) {
-        parts.push({ mesh: meshes.char_pack, pos: body, scale: WHITE, tint: WHITE, rotX: 0 });
         parts.push({ mesh: meshes.char_scarf, pos: body, scale: WHITE, tint: WHITE, rotX: 0 });
       }
       parts.push({ mesh: meshes.char_head, pos: body, scale: WHITE, tint: WHITE, rotX: 0 });
@@ -6609,7 +6836,7 @@
       if (opts.hasHat) parts.push({ mesh: meshes.char_hat, pos: body, scale: WHITE, tint: WHITE, rotX: 0 });
       if (opts.toolMesh) {
         const swingX = swingTimer > 0 ? 1.15 : 0.45;
-        parts.push({ mesh: opts.toolMesh, pos: off(0.28, 0.34 + bob, 0.14 + armSwing), scale: TOOL_SCALE, tint: WHITE, rotX: swingX });
+        parts.push({ mesh: opts.toolMesh, pos: off(0.22, 0.33 + bob, 0.14 + armSwing), scale: TOOL_SCALE, tint: WHITE, rotX: swingX });
       }
       return parts;
     }
