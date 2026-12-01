@@ -4,6 +4,7 @@
   const { DATA, WORLD, STATE, AUDIO, SPRITES } = root.ValeDourado;
   const RANCH = root.ValeDourado.RANCH;
   const CART = root.ValeDourado.CART;
+  const HORSE = root.ValeDourado.HORSE;
   const {
     TILE_SIZE,
     RENDER_SCALE,
@@ -198,7 +199,12 @@
     cartRattle: 0,
     cartDropPending: false,
     cartSettleTimer: 0,
-    cartSteerYaw: 0     // direção da carroça no modo 2D (sem mouse)
+    cartSteerYaw: 0,    // direção da carroça no modo 2D (sem mouse)
+    // Cavalo (montaria + atrelagem da carroça)
+    horseMounted: false,
+    horseStepped: false,
+    horseHoofAcc: 0,
+    horseSettleTimer: 0
   };
 
   function loadOrInitState() {
@@ -210,11 +216,19 @@
     return withCart(loaded || STATE.createNewGameState());
   }
 
-  // Todo jogo tem a carroça de mão (saves antigos ganham uma na frente da casa)
+  // Todo jogo tem a carroça de mão e o cavalo (saves antigos ganham ambos perto da casa)
   function withCart(st) {
     if (CART) {
       CART.ensureCart(st);
       CART.settleCart(st, st.cart);
+    }
+    if (HORSE) {
+      HORSE.ensureHorse(st);
+      if (st.horse.hitched && (!CART || !st.cart)) st.horse.hitched = false;
+      HORSE.settleHorse(st, st.horse);
+      if (st.horse.hitched && CART && st.cart) {
+        HORSE.stepHitchedCart(st, st.horse, st.cart, 0);
+      }
     }
     return st;
   }
@@ -278,6 +292,7 @@
     if (!loaded) {
       return { ok: false, message: 'Arquivo de save inválido ou formato não reconhecido.' };
     }
+    dismountHorse(true);
     releaseCart(true);
     state = withCart(loaded);
     if (WORLD.syncPlacedBuildings) WORLD.syncPlacedBuildings(state);
@@ -2078,6 +2093,7 @@
         resetBtn.textContent = 'Confirmar Novo Jogo?';
         return;
       }
+      dismountHorse(true);
       releaseCart(true);
       state = withCart(STATE.createNewGameState());
       saveGame(true);
@@ -2289,6 +2305,14 @@
           <kbd>Clique Esquerdo</kbd> com item na mão na carroça: Guardar direto na caçamba.<br>
           <kbd>F</kbd> (ou <kbd>E</kbd> na lateral/traseira): Abrir <b>Caçamba (6 espaços)</b>.<br>
           Leve a carroça carregada até a <b>Caixa de Entregas</b> e aperte <kbd>F</kbd> ou <kbd>E</kbd> para descarregar tudo de uma vez!
+        </div>
+        <div class="help-card">
+          <h3>🐎 Cavalo (Alazão)</h3>
+          Fica esperando na fazenda, pronto para cavalgar e puxar a carroça!<br>
+          <kbd>E</kbd> perto do cavalo: <b>Montar / Desmontar</b>.<br>
+          <kbd>W A S D</kbd>: Cavalgar • <kbd>Shift</kbd>: <b>Galopar</b> • <kbd>Espaço</kbd>: Pular.<br>
+          <kbd>R</kbd> (ou <kbd>E</kbd> na carroça montado): <b>Atrelar / Desatrelar</b> a carroça ao cavalo.<br>
+          Com a carroça atrelada, encoste na <b>Caixa de Entregas</b> e aperte <kbd>F</kbd> para descarregar sem descer!
         </div>
         <div class="help-card">
           <h3>Como Começar</h3>
@@ -2969,6 +2993,7 @@
   }
 
   function performNewDay(passedOut) {
+    dismountHorse(true);
     releaseCart(true);
     const summary = STATE.advanceToNextDay(state, { passedOut });
     runtime.cam.yaw = 2.68;
@@ -3273,8 +3298,17 @@
     if (!inBounds(tx, ty)) return false;
     const exact = !!(hit && hit.kind);
 
-    // 0. Carroça de mão: pelos varais segura; pela lateral/traseira abre a caçamba
+    // 0a. Cavalo: [E] monta quando a pé
+    if (HORSE && state.horse && !runtime.horseMounted && (exact ? hit.kind === 'horse' : HORSE.isPointInHorse(state.horse, tx, ty, 0.45))) {
+      return mountHorse();
+    }
+
+    // 0. Carroça de mão: montado atrela/desatrela; a pé pelos varais segura; pela lateral/traseira abre a caçamba
     if (CART && state.cart && (exact ? hit.kind === 'cart' : CART.isPointInCart(state.cart, tx, ty, 0.35))) {
+      if (runtime.horseMounted) {
+        toggleHitchCart();
+        return true;
+      }
       if (CART.canGrab(state.cart, state.player.x, state.player.y)) return grabCart();
       openCartModal();
       return true;
@@ -3543,9 +3577,13 @@
   // getTargetTileForHighlight já devolve só alvos dentro do alcance (exato na 3D, tile vizinho na 2D)
   function performPrimaryAction() {
     if (!isGameplayActive()) return;
-    // Mãos ocupadas nos varais: nada de ferramenta
-    if (runtime.cartHeld) return;
+    // Mãos ocupadas nos varais ou nas rédeas do cavalo: nada de ferramenta
+    if (runtime.cartHeld || runtime.horseMounted) return;
     const hit = getTargetTileForHighlight();
+    if (hit && hit.kind === 'horse') {
+      mountHorse();
+      return;
+    }
     // Carroça: com item carregável coloca direto na caçamba; ferramenta balança sem cavar embaixo; mão vazia abre/segura
     if (hit && hit.kind === 'cart') {
       const slot = state.inventory[state.selectedSlot];
@@ -3577,6 +3615,15 @@
 
   function performSecondaryAction() {
     if (!isGameplayActive()) return;
+    if (runtime.horseMounted) {
+      const hit = getTargetTileForHighlight();
+      if (hit && hit.kind === 'cart') {
+        toggleHitchCart();
+        return;
+      }
+      dismountHorse();
+      return;
+    }
     if (runtime.cartHeld) {
       releaseCart();
       return;
@@ -3596,6 +3643,15 @@
 
   function triggerInteractKey() {
     if (isUiBlocked()) return;
+    if (runtime.horseMounted) {
+      const hit = getTargetTileForHighlight();
+      if (hit && hit.kind === 'cart') {
+        toggleHitchCart();
+        return;
+      }
+      dismountHorse();
+      return;
+    }
     if (runtime.cartHeld) {
       releaseCart();
       return;
@@ -3604,6 +3660,10 @@
     if (hit && tryInteractAt(hit.x, hit.y, hit)) return;
     // Na 3D só vale o que a mira acerta; procurar em volta do jogador é coisa do modo 2D (sem mira)
     if (is3DView()) return;
+    if (HORSE && state.horse && HORSE.canMount(state.horse, state.player.x, state.player.y)) {
+      mountHorse();
+      return;
+    }
     const facing = getFacingTile();
     if (tryInteractAt(facing.x, facing.y)) return;
     const px = Math.round(state.player.x);
@@ -3619,11 +3679,16 @@
     const nearBin = CART.isCartNearShippingBin(state);
     const hit = getTargetTileForHighlight();
     const aimedBin = hit && state.tiles[hit.y] && state.tiles[hit.y][hit.x] === TILES.SHIPPING_BIN;
-    const playerNearBin = nearBin && Math.hypot(state.player.x - nearBin.tx, state.player.y - nearBin.ty) < 3.8;
+    const playerNearBin = nearBin && Math.hypot(state.player.x - nearBin.tx, state.player.y - nearBin.ty) < 4.4;
+    const hitchedMounted = !!(runtime.horseMounted && state.horse && state.horse.hitched);
 
-    if (nearBin && stats.shippableQty > 0 && (aimedBin || runtime.cartHeld || playerNearBin)) {
+    if (nearBin && stats.shippableQty > 0 && (aimedBin || runtime.cartHeld || hitchedMounted || playerNearBin)) {
       const res = deliverCartToShippingBin(nearBin.tx, nearBin.ty);
       if (res.ok) return;
+    }
+    if (runtime.horseMounted) {
+      if (state.horse && state.horse.hitched) openCartModal();
+      return;
     }
     if (runtime.cartHeld) {
       releaseCart(true);
@@ -3647,6 +3712,61 @@
     if (runtime.keys.has('KeyD') || runtime.keys.has('ArrowRight')) mx += 1;
 
     const holdingCart = !!(runtime.cartHeld && CART && state.cart);
+    const ridingHorse = !!(runtime.horseMounted && HORSE && state.horse);
+
+    // Montado no cavalo: galope com Shift, puxa a carroça se estiver atrelada
+    if (ridingHorse) {
+      let wx = 0;
+      let wy = 0;
+      if (mx !== 0 || my !== 0) {
+        const len = Math.hypot(mx, my);
+        mx /= len;
+        my /= len;
+        wx = mx;
+        wy = my;
+        if (runtime.cam.mode !== '2d') {
+          const yaw = runtime.cam.yaw;
+          const fwdX = Math.sin(yaw);
+          const fwdY = -Math.cos(yaw);
+          const rightX = Math.cos(yaw);
+          const rightY = Math.sin(yaw);
+          wx = rightX * mx + fwdX * (-my);
+          wy = rightY * mx + fwdY * (-my);
+        }
+      }
+      const sprinting = (runtime.keys.has('ShiftLeft') || runtime.keys.has('ShiftRight')) && my < 0;
+      const reverse = my > 0 && Math.abs(mx) < 0.55;
+      const res = HORSE.stepMounted(state, state.horse, { wx, wy, gallop: sprinting, reverse }, dt);
+      runtime.horseStepped = true;
+      state.player.x = state.horse.x;
+      state.player.y = state.horse.y;
+      if (runtime.cam.mode === 'first') {
+        syncPlayerDirFromYaw();
+      } else {
+        const [fx, fy] = HORSE.forward(state.horse.rot);
+        if (Math.abs(fx) > Math.abs(fy)) state.player.dir = fx > 0 ? 'right' : 'left';
+        else state.player.dir = fy > 0 ? 'down' : 'up';
+      }
+      if (res.speed > 0.25) {
+        runtime.walkPhase += dt * res.speed * 3.2;
+        runtime.horseHoofAcc += res.dist;
+        const hoofStep = res.galloping ? 0.92 : 1.24;
+        if (runtime.horseHoofAcc >= hoofStep) {
+          runtime.horseHoofAcc = 0;
+          if (AUDIO.playHorseHoof) AUDIO.playHorseHoof(res.galloping);
+          spawnCartDust(state.horse.x + 0.5, state.horse.y + 0.5, res.galloping ? 2 : 1, res.galloping ? 1.0 : 0.6);
+        }
+      } else {
+        runtime.walkPhase = 0;
+      }
+      if (res.cartRes) {
+        runtime.cartStepped = true;
+        onCartMotion(res.cartRes, dt);
+        if (res.cartRes.impact > 1.2) cartBump(res.cartRes.impact);
+      }
+      return;
+    }
+
     // Indo até os varais (logo depois de pegar): o corpo ainda não responde
     if (holdingCart && runtime.cartGlide) {
       runtime.walkPhase = 0;
@@ -3712,10 +3832,13 @@
         CART.pushByBody(state, cart, state.player.x, state.player.y, STATE.PLAYER_RADIUS, mdx, mdy, dt);
         freeCartStep(dt);
       }
-      // Colisão no tamanho real (tronco, saia do pinheiro, pedra, poste...): desliza em volta em vez de travar
+      // Colisão no tamanho real (tronco, saia do pinheiro, pedra, poste, carroça e cavalo): desliza em volta
+      const extraShapes = [];
+      if (cart) extraShapes.push(...CART.getBlockShapes(cart));
+      if (HORSE && state.horse) extraShapes.push(...HORSE.getBlockShapes(state.horse));
       const moved = STATE.moveCircle(state, state.player.x, state.player.y, mdx, mdy, STATE.PLAYER_RADIUS, {
         npcs: true,
-        extraShapes: cart ? CART.getBlockShapes(cart) : null
+        extraShapes: extraShapes.length ? extraShapes : null
       });
       state.player.x = moved.x;
       state.player.y = moved.y;
@@ -3844,6 +3967,10 @@
   function grabCart() {
     const cart = state.cart;
     if (!CART || !cart || runtime.cartHeld) return false;
+    if (HORSE && state.horse && state.horse.hitched) {
+      HORSE.unhitchCart(state.horse, cart);
+      if (AUDIO.playHorseHitch) AUDIO.playHorseHitch(false);
+    }
     const res = CART.grab(state, cart, state.player.x, state.player.y);
     if (!res.ok) {
       showToast(res.reason === 'far'
@@ -3990,10 +4117,11 @@
       if (g.t >= g.dur) runtime.cartGlide = null;
       runtime.cartStepped = true;
     }
+    const cartHitched = !!(HORSE && state.horse && state.horse.hitched);
     if (!runtime.cartStepped) {
-      // Ninguém mexeu neste quadro: segurando, ela ainda vira com o olhar; solta, segue no embalo
+      // Ninguém mexeu neste quadro: segurando, ela ainda vira com o olhar; atrelada, o cavalo segura; solta, segue no embalo
       if (runtime.cartHeld) heldCartStep(dt, state.player.x, state.player.y);
-      else freeCartStep(dt);
+      else if (!cartHitched) freeCartStep(dt);
     }
     runtime.cartStepped = false;
 
@@ -4028,15 +4156,96 @@
     runtime.cartSettleTimer -= dt;
     if (runtime.cartSettleTimer <= 0) {
       runtime.cartSettleTimer = 2;
-      if (!runtime.cartHeld && !CART.isMoving(cart)) CART.settleCart(state, cart);
+      if (!runtime.cartHeld && !cartHitched && !CART.isMoving(cart)) CART.settleCart(state, cart);
     }
+  }
+
+  // -------------------- CAVALO (MONTARIA + ATRELAGEM DA CARROÇA) --------------------
+
+  function mountHorse() {
+    if (!HORSE || !state.horse || runtime.horseMounted) return false;
+    if (!HORSE.canMount(state.horse, state.player.x, state.player.y)) {
+      showToast(`🐎 Chegue mais perto de ${state.horse.name || 'Alazão'} para montar.`);
+      return true;
+    }
+    releaseCart(true);
+    runtime.horseMounted = true;
+    runtime.cam.horseMounted = true;
+    state.player.x = state.horse.x;
+    state.player.y = state.horse.y;
+    runtime.swingTimer = 0;
+    runtime.equipDip = 1;
+    runtime.horseHoofAcc = 0;
+    if (AUDIO.playHorseNeigh) AUDIO.playHorseNeigh();
+    showToast(`🐎 Montado em ${state.horse.name || 'Alazão'}! Shift galopa • [R] atrela carroça • [E] desmonta`);
+    return true;
+  }
+
+  function dismountHorse(silent = false) {
+    if (!runtime.horseMounted) return;
+    runtime.horseMounted = false;
+    runtime.cam.horseMounted = false;
+    if (HORSE && state.horse) {
+      const spot = HORSE.findDismountSpot(state, state.horse);
+      state.player.x = spot.x;
+      state.player.y = spot.y;
+    }
+    runtime.equipDip = 1;
+    if (!silent) AUDIO.playClick();
+  }
+
+  function toggleHitchCart() {
+    if (!HORSE || !CART || !state.horse || !state.cart) return false;
+    if (state.horse.hitched) {
+      HORSE.unhitchCart(state.horse, state.cart);
+      if (AUDIO.playHorseHitch) AUDIO.playHorseHitch(false);
+      showToast('🛒 Carroça desatrelada do cavalo.');
+      return true;
+    }
+    if (!runtime.horseMounted) {
+      const distPlayerHorse = Math.hypot(state.player.x - state.horse.x, state.player.y - state.horse.y);
+      if (distPlayerHorse > 4.2 && !isPlayerNearCart(3.4)) return false;
+    }
+    releaseCart(true);
+    const res = HORSE.hitchCart(state, state.horse, state.cart);
+    if (!res.ok) {
+      showToast(`🐎 ${res.message || 'Aproxime o cavalo da carroça para atrelar.'}`);
+      return true;
+    }
+    if (AUDIO.playHorseHitch) AUDIO.playHorseHitch(true);
+    if (AUDIO.playHorseNeigh) AUDIO.playHorseNeigh();
+    spawnParticles(state.cart.x, state.cart.y, '#ffe49e', 6);
+    showToast('🐎🛒 Carroça atrelada ao cavalo! Segure Shift para galopar com a carga.');
+    return true;
+  }
+
+  function updateHorse(dt) {
+    if (!HORSE || !state.horse) return;
+    if (!runtime.horseStepped) {
+      HORSE.stepIdle(state.horse, dt);
+    }
+    runtime.horseStepped = false;
+    runtime.horseSettleTimer -= dt;
+    if (runtime.horseSettleTimer <= 0) {
+      runtime.horseSettleTimer = 2.5;
+      if (!runtime.horseMounted && state.horse.speed < 0.05) {
+        HORSE.settleHorse(state, state.horse);
+        if (state.horse.hitched && CART && state.cart) {
+          HORSE.stepHitchedCart(state, state.horse, state.cart, 0);
+        }
+      }
+    }
+  }
+
+  function isInHorse(x, y, pad = 0) {
+    return !!(HORSE && state.horse && HORSE.isPointInHorse(state.horse, x, y, pad));
   }
 
   // Rotina dos moradores: cada um anda (de verdade, desviando de tudo) até o ponto do horário atual
   // (DATA.NPC_SCHEDULES). Chegando lá, fica de frente para o que está fazendo e dá uns passinhos em volta.
   const NPC_WALK_SPEED = 1.75; // blocos por segundo
-  // A carroça não mora na grade: o caminho dos moradores desvia dela à parte
-  const NPC_PATH_OPTS = { npc: true, avoid: (x, y) => isInCart(x, y, 0.3) };
+  // A carroça e o cavalo não moram na grade: o caminho dos moradores desvia deles à parte
+  const NPC_PATH_OPTS = { npc: true, avoid: (x, y) => isInCart(x, y, 0.3) || isInHorse(x, y, 0.3) };
   function npcFaceDir(pos, dir) {
     pos.dir = dir || 'down';
     pos.rotY = { down: 0, right: -Math.PI / 2, up: Math.PI, left: Math.PI / 2 }[pos.dir] || 0;
@@ -4087,7 +4296,7 @@
         // Não atropela o jogador nem entra na carroça (ela pode ter sido empurrada para o caminho):
         // espera um pouco e procura outro caminho
         const pRound = [Math.round(state.player.x), Math.round(state.player.y)];
-        if ((pRound[0] === next.x && pRound[1] === next.y) || isInCart(next.x, next.y, 0.3)) {
+        if ((pRound[0] === next.x && pRound[1] === next.y) || isInCart(next.x, next.y, 0.3) || isInHorse(next.x, next.y, 0.3)) {
           nav.wait += dt;
           pos.moving = false;
           if (nav.wait > 1.6) { nav.wait = 0; nav.path = null; }
@@ -4305,7 +4514,7 @@
       const blocked = STATE.isTileBlockedForMovement(state, tx, ty, { npc: !def.canSwim });
       const distNext = Math.hypot(nx - ani.homeX, ny - ani.homeY);
       const nearPlayer = Math.hypot(nx - state.player.x, ny - state.player.y) < 0.75;
-      const intoCart = isInCart(nx, ny, 0.25);
+      const intoCart = isInCart(nx, ny, 0.25) || isInHorse(nx, ny, 0.25);
 
       if (blocked || distNext > (ani.radius || 3.2) || nearPlayer || intoCart) {
         ani.rotY = rotY + Math.PI * (0.65 + Math.random() * 0.7);
@@ -4621,7 +4830,7 @@
 
     // Com as mãos nos varais não dá para pular
     if (runtime.keys.has('Space') && runtime.onGround && !runtime.cartHeld) {
-      runtime.jumpVy = 4.35;
+      runtime.jumpVy = runtime.horseMounted ? 5.1 : 4.35;
       runtime.onGround = false;
     }
 
@@ -4635,6 +4844,7 @@
 
     movePlayer(dt);
     updateCart(dt);
+    updateHorse(dt);
     // Primeira visita à Caverna Cristalina
     if (state.cave && !state.cave.discovered && WORLD.isInsideCave && WORLD.isInsideCave(state.player.x, state.player.y)) {
       state.cave.discovered = true;
@@ -4890,23 +5100,49 @@
       }
     }
 
-    // Carroça: [E] nos varais segura, na lateral/traseira abre a caçamba; [F] abre a caçamba; clique esquerdo carrega
+    // Cavalo: [E] monta; perto da carroça mostra atalho [R] para atrelar/desatrelar
+    if (HORSE && state.horse && !runtime.horseMounted) {
+      const horse = state.horse;
+      const distH = Math.hypot(horse.x - state.player.x, horse.y - state.player.y);
+      const aimedH = runtime.targetTile3D && runtime.targetTile3D.kind === 'horse';
+      if (aimedH || distH < 4.5) {
+        const pt = renderer3d.projectToScreen(horse.x + 0.5, groundY(horse.x + 0.5, horse.y + 0.5) + 2.05, horse.y + 0.5);
+        if (pt) {
+          const hName = horse.name || 'Alazão';
+          const canHitch = CART && state.cart && HORSE.canHitchCart(horse, state.cart);
+          const extra = horse.hitched
+            ? ' • 🛒 Carroça atrelada ([R] solta)'
+            : canHitch
+              ? ' • [R] Atrelar carroça'
+              : '';
+          drawWorldTag(pt.x, pt.y, `[E] 🐎 Montar em ${hName}${extra}`);
+        }
+      }
+    }
+
+    // Carroça: montado atrela/desatrela; a pé [E] nos varais segura, na lateral/traseira abre a caçamba
     if (CART && state.cart && runtime.targetTile3D && runtime.targetTile3D.kind === 'cart') {
       const cart = state.cart;
       const stats = CART.getCargoStats(state, cart);
       const pt = renderer3d.projectToScreen(cart.x + 0.5, 1.05, cart.y + 0.5);
       if (pt) {
-        const heldSlot = state.inventory[state.selectedSlot];
-        const canLoad = !!(heldSlot && CART.canCarryItem(heldSlot.id));
         const capTag = `${stats.slotsUsed}/${CART.CARGO_SLOTS}`;
-        if (CART.canGrab(cart, state.player.x, state.player.y)) {
-          drawWorldTag(pt.x, pt.y, canLoad
-            ? `[E] 🛒 Segurar • [Clique Esq] Guardar • [F] Caçamba (${capTag})`
-            : `[E] 🛒 Segurar • [F] Caçamba (${capTag})`);
+        if (runtime.horseMounted && HORSE && state.horse) {
+          drawWorldTag(pt.x, pt.y, state.horse.hitched
+            ? `[E / R] 🐎 Desatrelar carroça • [F] Caçamba (${capTag})`
+            : `[E / R] 🐎 Atrelar carroça ao cavalo (${capTag})`);
         } else {
-          drawWorldTag(pt.x, pt.y, canLoad
-            ? `[Clique Esq] Guardar na caçamba • [E/F] Caçamba (${capTag})`
-            : `[E / F] 🛒 Caçamba (${capTag}) • Segurar: vá aos varais`);
+          const heldSlot = state.inventory[state.selectedSlot];
+          const canLoad = !!(heldSlot && CART.canCarryItem(heldSlot.id));
+          if (CART.canGrab(cart, state.player.x, state.player.y)) {
+            drawWorldTag(pt.x, pt.y, canLoad
+              ? `[E] 🛒 Segurar • [Clique Esq] Guardar • [F] Caçamba (${capTag})`
+              : `[E] 🛒 Segurar • [F] Caçamba (${capTag})`);
+          } else {
+            drawWorldTag(pt.x, pt.y, canLoad
+              ? `[Clique Esq] Guardar na caçamba • [E/F] Caçamba (${capTag})`
+              : `[E / F] 🛒 Caçamba (${capTag}) • Segurar: vá aos varais`);
+          }
         }
       }
     }
@@ -4928,7 +5164,7 @@
       if (pt) {
         const binStats = CART && state.cart && CART.isCartNearShippingBin(state) ? CART.getCargoStats(state) : null;
         if (binStats && binStats.shippableQty > 0) {
-          drawWorldTag(pt.x, pt.y, runtime.cartHeld
+          drawWorldTag(pt.x, pt.y, (runtime.cartHeld || (runtime.horseMounted && state.horse && state.horse.hitched))
             ? `[F] 📦 Descarregar carroça (+${binStats.totalGold}g)`
             : `[E / F] 📦 Descarregar carroça (+${binStats.totalGold}g)`);
         } else {
@@ -4998,8 +5234,25 @@
       drawWorldTag(viewW / 2, viewH / 2 + 8, '🖱️ Clique na tela para jogar em 1ª Pessoa (ESC abre Pausa)');
     }
 
-    // Segurando a carroça: lembrete dos controles (e atalho de descarga perto da Caixa de Entregas)
-    if (runtime.cartHeld && !isUiBlocked()) {
+    // Segurando a carroça ou montado no cavalo: lembrete dos controles (e atalho de descarga perto da Caixa de Entregas)
+    if (runtime.horseMounted && !isUiBlocked() && HORSE && state.horse) {
+      const cStats = CART && state.cart ? CART.getCargoStats(state) : null;
+      const nearBin = CART && state.cart ? CART.isCartNearShippingBin(state) : null;
+      const canHitch = CART && state.cart && HORSE.canHitchCart(state.horse, state.cart);
+      let hint;
+      if (state.horse.hitched && nearBin && cStats && cStats.shippableQty > 0) {
+        hint = `🐎🛒 Shift galopa • [F] 📦 Descarregar na Caixa (+${cStats.totalGold}g) • [R] desatrelar • [E] desmontar`;
+      } else if (state.horse.hitched) {
+        hint = cStats && cStats.totalQty > 0
+          ? `🐎🛒 Carroça atrelada (${cStats.totalQty}) • Shift galopa • [F] caçamba • [R] desatrelar • [E] desmontar`
+          : '🐎🛒 Carroça atrelada • Shift galopa • [R] desatrelar • [E] desmontar';
+      } else if (canHitch) {
+        hint = '🐎 WASD cavalgar • Shift galopar • [R] 🛒 Atrelar carroça • [E] desmontar';
+      } else {
+        hint = '🐎 WASD cavalgar • Shift galopar • Espaço pular • [E] desmontar';
+      }
+      drawWorldTag(viewW / 2, viewH - 132, hint);
+    } else if (runtime.cartHeld && !isUiBlocked()) {
       const cStats = CART && state.cart ? CART.getCargoStats(state) : null;
       const nearBin = CART && state.cart ? CART.isCartNearShippingBin(state) : null;
       const hint = nearBin && cStats && cStats.shippableQty > 0
@@ -5027,6 +5280,7 @@
   }
 
   function render() {
+    runtime.cam.horseMounted = !!runtime.horseMounted;
     if (renderer3d && runtime.cam.mode !== '2d') {
       runtime.targetTile3D = !isUiBlocked() && !runtime.cartHeld ? getTargetTileForHighlight() : null;
       updateBuildPreview();
@@ -5331,6 +5585,81 @@
           if (near && !runtime.cartHeld) {
             const st = CART.getCargoStats(state, cart);
             drawWorldTag((cart.x + 0.5) * T, (cart.y - 0.4) * T, `[E] 🛒 Carroça • [F] Caçamba (${st.slotsUsed}/${CART.CARGO_SLOTS})`);
+          }
+        }
+      });
+    }
+
+    // Cavalo (Alazão) visto de cima (com manta oliva, sela western e arreios se atrelado)
+    if (HORSE && state.horse) {
+      const horse = state.horse;
+      drawQueue.push({
+        sortY: (horse.y + 0.72) * TILE_SIZE,
+        draw: () => {
+          const T = TILE_SIZE;
+          // Tirantes de couro conectando o cavalo à carroça quando atrelado
+          if (horse.hitched && CART && state.cart) {
+            const cart = state.cart;
+            ctx.save();
+            ctx.strokeStyle = '#4e2912';
+            ctx.lineWidth = 3;
+            for (const sx of [-1, 1]) {
+              const hp = HORSE.toWorld(horse.x, horse.y, horse.rot, sx * 0.28, -0.68);
+              const cp = CART.toWorld(cart.x, cart.y, cart.rot, sx * CART.GEOM.shaftX, CART.GEOM.handleZ);
+              ctx.beginPath();
+              ctx.moveTo((hp[0] + 0.5) * T, (hp[1] + 0.5) * T);
+              ctx.lineTo((cp[0] + 0.5) * T, (cp[1] + 0.5) * T);
+              ctx.stroke();
+            }
+            ctx.restore();
+          }
+          ctx.save();
+          ctx.translate((horse.x + 0.5) * T, (horse.y + 0.5) * T);
+          ctx.rotate(horse.rot);
+          // Sombra
+          ctx.fillStyle = 'rgba(30, 20, 10, 0.24)';
+          ctx.beginPath();
+          ctx.ellipse(0, 0.08 * T, 0.42 * T, 0.92 * T, 0, 0, Math.PI * 2);
+          ctx.fill();
+          // Cauda preta
+          ctx.fillStyle = '#1b1a1c';
+          ctx.beginPath();
+          ctx.ellipse(0, -0.84 * T, 0.11 * T, 0.26 * T, 0, 0, Math.PI * 2);
+          ctx.fill();
+          // Corpo dourado-caramelo
+          ctx.fillStyle = '#c88c43';
+          ctx.strokeStyle = '#4a2b12';
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.ellipse(0, 0, 0.34 * T, 0.76 * T, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          // Manta oliva com barra creme
+          ctx.fillStyle = '#4d6548';
+          ctx.strokeStyle = '#e6dec4';
+          ctx.lineWidth = 1.4;
+          ctx.fillRect(-0.32 * T, -0.34 * T, 0.64 * T, 0.62 * T);
+          ctx.strokeRect(-0.32 * T, -0.34 * T, 0.64 * T, 0.62 * T);
+          // Sela western castanha
+          ctx.fillStyle = '#6b371b';
+          ctx.beginPath();
+          ctx.ellipse(0, -0.02 * T, 0.24 * T, 0.26 * T, 0, 0, Math.PI * 2);
+          ctx.fill();
+          // Cabeça + crina preta + estrela branca na testa
+          ctx.fillStyle = '#d39a4e';
+          ctx.beginPath();
+          ctx.ellipse(0, 0.80 * T, 0.17 * T, 0.28 * T, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#19191b';
+          ctx.fillRect(-0.06 * T, 0.28 * T, 0.12 * T, 0.44 * T);
+          ctx.fillStyle = '#f6f3ea';
+          ctx.beginPath();
+          ctx.arc(0, 0.82 * T, 0.06 * T, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+          const nearH = Math.hypot(horse.x - state.player.x, horse.y - state.player.y) < 2.8;
+          if (nearH && !runtime.horseMounted) {
+            drawWorldTag((horse.x + 0.5) * T, (horse.y - 0.55) * T, `[E] 🐎 ${horse.name || 'Alazão'}`);
           }
         }
       });
@@ -5692,7 +6021,7 @@
     if (
       e.code === 'KeyW' || e.code === 'KeyA' || e.code === 'KeyS' || e.code === 'KeyD' ||
       e.code === 'ArrowUp' || e.code === 'ArrowDown' || e.code === 'ArrowLeft' || e.code === 'ArrowRight' ||
-      e.code === 'Space' || e.code === 'KeyE' || e.code === 'KeyF'
+      e.code === 'Space' || e.code === 'KeyE' || e.code === 'KeyF' || e.code === 'KeyR'
     ) {
       e.preventDefault();
     }
@@ -5717,6 +6046,9 @@
     } else if (e.code === 'KeyF') {
       e.preventDefault();
       triggerCargoKey();
+    } else if (e.code === 'KeyR') {
+      e.preventDefault();
+      toggleHitchCart();
     }
   });
 

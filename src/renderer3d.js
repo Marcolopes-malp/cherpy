@@ -2,6 +2,7 @@
   'use strict';
 
   const { DATA, STATE, SPRITES, ASSETS3D, WORLD, FARM_MODELS, ANIMAL_MODELS, FOOD_MODELS, RANCH, CART } = root.ValeDourado;
+  const HORSE = root.ValeDourado.HORSE || null;
   // Filhotes do rancho são desenhados menores e crescem dia a dia
   function animalGrowth(ani) {
     return RANCH && RANCH.getGrowthScale ? RANCH.getGrowthScale(ani) : 1;
@@ -1908,6 +1909,176 @@
     band.addCone(0, 0, 0, hubR + 0.006, hubR + 0.006, 0.018, 10, CART_IRON);
     mb.appendRotated(band, rotZMat(-Math.PI / 2), outward > 0 ? 0.03 : -0.048, 0, 0);
     mb.addSphere(outward * 0.06, 0, 0, 0.03, 0.04, 0.04, 4, 8, CART_IRON);
+    return mb;
+  }
+
+  // -------------------- CAVALO 3D ESTILIZADO (referência: Pacotes/multiview_0..3_*.jpeg) --------------------
+  // Cavalo baio-dourado low-poly facetado com crina e cauda pretas, estrela branca na testa, patas escuras,
+  // manta verde-oliva com losangos bege e sela western marrom com pito, barrigueira e estribos.
+  // Convenção: +Z = frente (peito/cabeça), Y = 0 no solo, centro do tronco na origem (x=0, z=0).
+  const HORSE_COAT = [0.84, 0.61, 0.24];
+  const HORSE_COAT_LIGHT = [0.89, 0.67, 0.30];
+  const HORSE_COAT_DARK = [0.71, 0.49, 0.18];
+  const HORSE_LEG_MID = [0.40, 0.28, 0.14];
+  const HORSE_BLACK = [0.11, 0.10, 0.10];
+  const HORSE_BLACK_HL = [0.18, 0.17, 0.17];
+  const HORSE_HOOF = [0.24, 0.22, 0.19];
+  const HORSE_SADDLE = [0.49, 0.23, 0.11];
+  const HORSE_SADDLE_DARK = [0.34, 0.15, 0.07];
+  const HORSE_BLANKET = [0.35, 0.44, 0.28];
+  const HORSE_BLANKET_TRIM = [0.86, 0.82, 0.70];
+  const HORSE_BLAZE = [0.96, 0.94, 0.88];
+  const HORSE_METAL = [0.78, 0.75, 0.70];
+
+  function buildHorseBodyBuilder() {
+    const mb = new MeshBuilder(MAT.MATTE_FABRIC);
+    // Tronco musculoso (peito largo, barriga firme, lombo suave e garupa arredondada)
+    mb.addSphere(0, 0.80, 0.02, 0.27, 0.24, 0.56, 7, 10, HORSE_COAT);
+    mb.addSphere(0, 0.82, 0.36, 0.26, 0.23, 0.26, 6, 9, HORSE_COAT_LIGHT);
+    mb.addSphere(0, 0.83, -0.34, 0.265, 0.245, 0.30, 6, 9, HORSE_COAT);
+    mb.addSphere(0, 0.67, 0.04, 0.21, 0.12, 0.38, 5, 8, HORSE_COAT_DARK);
+    // Cernelha (base do pescoço) e ombros definidos
+    mb.addSphere(0, 0.96, 0.34, 0.17, 0.15, 0.19, 5, 8, HORSE_COAT);
+    for (const sx of [-1, 1]) {
+      mb.addSphere(sx * 0.17, 0.78, 0.36, 0.12, 0.17, 0.15, 5, 7, HORSE_COAT_LIGHT);
+      mb.addSphere(sx * 0.17, 0.80, -0.36, 0.13, 0.19, 0.18, 5, 7, HORSE_COAT);
+    }
+
+    // Manta verde-oliva com barra creme e detalhes geométricos nas laterais
+    mb.setMat(MAT.MATTE_FABRIC);
+    mb.addBox(0, 1.005, -0.02, 0.50, 0.045, 0.58, HORSE_BLANKET);
+    for (const sx of [-1, 1]) {
+      const mSide = new MeshBuilder(MAT.MATTE_FABRIC);
+      mSide.addBox(0, -0.13, 0, 0.032, 0.30, 0.58, HORSE_BLANKET);
+      // Borda creme inferior e laterais
+      mSide.addBox(sx * 0.008, -0.272, 0, 0.026, 0.032, 0.59, HORSE_BLANKET_TRIM);
+      mSide.addBox(sx * 0.008, -0.13, 0.278, 0.026, 0.29, 0.032, HORSE_BLANKET_TRIM);
+      mSide.addBox(sx * 0.008, -0.13, -0.278, 0.026, 0.29, 0.032, HORSE_BLANKET_TRIM);
+      // Losangos bordados em bege
+      for (const lz of [-0.18, 0.18]) {
+        mSide.addBox(sx * 0.014, -0.17, lz, 0.016, 0.11, 0.075, HORSE_BLANKET_TRIM);
+        mSide.addBox(sx * 0.018, -0.17, lz, 0.012, 0.055, 0.036, HORSE_BLANKET);
+      }
+      mb.appendRotated(mSide, rotZMat(sx * 0.18), sx * 0.25, 0.99, -0.02);
+    }
+
+    // Sela Western em couro marrom-castanho (assento, cabeçada/pommel, pito, cantle, abas, barrigueira e estribos)
+    mb.setMat(MAT.ROUGH_LEATHER);
+    mb.addBox(0, 1.045, -0.02, 0.36, 0.055, 0.42, HORSE_SADDLE);
+    // Pommel elevado + Pito (saddle horn) na frente
+    mb.addSphere(0, 1.095, 0.145, 0.155, 0.085, 0.085, 5, 8, HORSE_SADDLE);
+    mb.addCone(0, 1.155, 0.165, 0.032, 0.026, 0.075, 8, HORSE_SADDLE_DARK);
+    mb.addSphere(0, 1.235, 0.165, 0.044, 0.018, 0.044, 4, 8, HORSE_SADDLE);
+    // Cantle (encosto traseiro curvado)
+    mb.addSphere(0, 1.105, -0.195, 0.175, 0.075, 0.075, 5, 8, HORSE_SADDLE);
+    mb.addBox(0, 1.08, -0.185, 0.32, 0.06, 0.07, HORSE_SADDLE_DARK);
+    // Barrigueira (cinch) passando por baixo do peito
+    mb.addBox(0, 0.565, 0.04, 0.44, 0.04, 0.10, HORSE_SADDLE_DARK);
+    for (const sx of [-1, 1]) {
+      // Aba da sela (skirt + fender)
+      mb.addBox(sx * 0.245, 0.94, 0.00, 0.045, 0.16, 0.36, HORSE_SADDLE);
+      mb.addBox(sx * 0.272, 0.78, 0.04, 0.036, 0.34, 0.11, HORSE_SADDLE_DARK);
+      // Rebites metálicos (conchos)
+      mb.setMat(MAT.BRUSHED_STEEL);
+      mb.addSphere(sx * 0.268, 0.98, 0.10, 0.018, 0.018, 0.018, 4, 6, HORSE_METAL);
+      mb.addSphere(sx * 0.268, 0.98, -0.09, 0.018, 0.018, 0.018, 4, 6, HORSE_METAL);
+      // Estribo pendurado (arco + base)
+      mb.setMat(MAT.ROUGH_LEATHER);
+      mb.addBox(sx * 0.285, 0.56, 0.04, 0.024, 0.13, 0.024, HORSE_SADDLE);
+      mb.addBox(sx * 0.285, 0.48, 0.00, 0.022, 0.11, 0.022, HORSE_SADDLE_DARK);
+      mb.addBox(sx * 0.285, 0.48, 0.08, 0.022, 0.11, 0.022, HORSE_SADDLE_DARK);
+      mb.addBox(sx * 0.285, 0.43, 0.04, 0.042, 0.024, 0.11, HORSE_SADDLE);
+    }
+    return mb;
+  }
+
+  // Pescoço, cabeça, crina preta e estrela branca na testa (pivô na cernelha: y=0.90, z=0.40)
+  function buildHorseNeckHeadBuilder() {
+    const mb = new MeshBuilder(MAT.MATTE_FABRIC);
+    // Pescoço musculoso inclinado para frente e cima
+    const neck = new MeshBuilder(MAT.MATTE_FABRIC);
+    neck.addCone(0, 0, 0, 0.175, 0.125, 0.56, 8, HORSE_COAT);
+    neck.addSphere(0, 0.26, 0.05, 0.135, 0.24, 0.135, 5, 8, HORSE_COAT_LIGHT);
+    mb.appendRotated(neck, rotXMat(0.46), 0, -0.02, 0.02);
+
+    // Cabeça do cavalo (têmporas, mandíbula arredondada, chanfro e focinho preto)
+    const head = new MeshBuilder(MAT.MATTE_FABRIC);
+    head.addSphere(0, 0.02, 0.02, 0.128, 0.132, 0.155, 6, 9, HORSE_COAT);
+    head.addSphere(0, -0.055, 0.00, 0.108, 0.095, 0.115, 5, 8, HORSE_COAT_LIGHT);
+    // Chanfro alongado até o focinho
+    const snout = new MeshBuilder(MAT.MATTE_FABRIC);
+    snout.addCone(0, 0, 0, 0.112, 0.068, 0.24, 8, HORSE_COAT);
+    head.appendRotated(snout, rotXMat(1.56), 0, 0.015, 0.06);
+    // Focinho escuro aveludado (preto-café) + narinas
+    head.setMat(MAT.ROUGH_LEATHER);
+    head.addSphere(0, -0.005, 0.31, 0.072, 0.068, 0.072, 5, 8, HORSE_BLACK);
+    head.addSphere(0, -0.052, 0.27, 0.056, 0.036, 0.058, 4, 7, HORSE_BLACK_HL);
+    // Estrela branca em losango na testa (multiview_0)
+    head.setMat(MAT.MATTE_FABRIC);
+    head.addSphere(0, 0.072, 0.158, 0.024, 0.044, 0.012, 4, 6, HORSE_BLAZE);
+    // Olhos expressivos nas laterais
+    for (const sx of [-1, 1]) {
+      head.setMat(MAT.GLOSSY_FRUIT);
+      head.addSphere(sx * 0.104, 0.052, 0.095, 0.022, 0.026, 0.026, 5, 7, [0.16, 0.09, 0.05]);
+      head.addSphere(sx * 0.116, 0.058, 0.106, 0.007, 0.007, 0.007, 3, 5, [0.98, 0.98, 0.98]);
+      // Orelhas pontudas atentas
+      head.setMat(MAT.MATTE_FABRIC);
+      const ear = new MeshBuilder(MAT.MATTE_FABRIC);
+      ear.addCone(0, 0, 0, 0.034, 0.008, 0.135, 6, HORSE_COAT);
+      ear.addCone(0, 0.015, 0.012, 0.018, 0.005, 0.095, 5, HORSE_BLACK_HL);
+      head.appendRotated(ear, rotZMat(-sx * 0.16), sx * 0.072, 0.125, -0.03);
+    }
+    mb.appendRotated(head, rotXMat(0.62), 0, 0.50, 0.26);
+
+    // Crina preta volumosa em mechas descendo pela crista do pescoço + topete (multiview_1..3)
+    mb.setMat(MAT.MATTE_FABRIC);
+    for (let i = 0; i < 8; i++) {
+      const t = i / 7;
+      const my = 0.06 + t * 0.48;
+      const mz = -0.10 + t * 0.24;
+      const w = 0.058 + (1 - Math.abs(t - 0.45)) * 0.032;
+      mb.addSphere(0, my, mz, w, 0.085, 0.095, 5, 7, i % 2 === 0 ? HORSE_BLACK : HORSE_BLACK_HL);
+      mb.addSphere(-0.045, my - 0.03, mz + 0.015, 0.042, 0.075, 0.065, 4, 6, HORSE_BLACK);
+    }
+    // Topete preto caindo entre as orelhas sobre a testa
+    mb.addSphere(0, 0.59, 0.30, 0.062, 0.048, 0.085, 5, 7, HORSE_BLACK);
+    mb.addSphere(-0.025, 0.555, 0.36, 0.042, 0.036, 0.065, 4, 6, HORSE_BLACK_HL);
+    return mb;
+  }
+
+  // Perna do cavalo (pivô no ombro/quadril: y=0.68): coxa dourada -> canela preta -> boleto -> casco largo
+  function buildHorseLegBuilder(isFront) {
+    const mb = new MeshBuilder(MAT.MATTE_FABRIC);
+    const upperR = isFront ? 0.095 : 0.112;
+    // Parte superior dourada (antebraço / coxa)
+    mb.addSphere(0, -0.02, 0, upperR, 0.12, upperR * 1.08, 5, 8, HORSE_COAT);
+    mb.addCone(0, -0.26, isFront ? 0 : -0.03, 0.064, upperR * 0.92, 0.25, 8, HORSE_COAT);
+    // Joelho / jarrete em transição marrom-escuro
+    mb.addSphere(0, -0.29, isFront ? 0.008 : -0.045, 0.066, 0.064, 0.068, 5, 7, HORSE_LEG_MID);
+    // Canela preta esguia
+    mb.addCone(0, -0.56, isFront ? 0.005 : -0.018, 0.048, 0.056, 0.27, 8, HORSE_BLACK);
+    // Boleto (fetlock)
+    mb.addSphere(0, -0.57, isFront ? -0.002 : -0.022, 0.054, 0.046, 0.056, 4, 7, HORSE_BLACK_HL);
+    // Casco largo cinza-escuro pousado em y = -0.68
+    mb.setMat(MAT.ROUGH_STONE);
+    mb.addCone(0, -0.68, isFront ? 0.012 : -0.008, 0.072, 0.052, 0.105, 8, HORSE_HOOF);
+    return mb;
+  }
+
+  // Cauda preta cheia em camadas (pivô na garupa: y=0.88, z=-0.58)
+  function buildHorseTailBuilder() {
+    const mb = new MeshBuilder(MAT.MATTE_FABRIC);
+    mb.addSphere(0, -0.02, -0.04, 0.075, 0.095, 0.085, 5, 7, HORSE_BLACK);
+    mb.addCone(0, -0.34, -0.10, 0.105, 0.072, 0.34, 8, HORSE_BLACK);
+    mb.addCone(0, -0.62, -0.12, 0.045, 0.098, 0.30, 8, HORSE_BLACK_HL);
+    mb.addCone(0, -0.74, -0.12, 0.014, 0.045, 0.14, 6, HORSE_BLACK);
+    return mb;
+  }
+
+  // Tira unitária de couro para atrelar o cavalo aos varais da carroça
+  function buildHorseStrapBuilder() {
+    const mb = new MeshBuilder(MAT.ROUGH_LEATHER);
+    mb.addBox(0, 0, 0, 0.036, 0.036, 1.0, HORSE_SADDLE_DARK);
     return mb;
   }
 
@@ -4200,6 +4371,14 @@
       meshes.cart_wheel_l = buildCartWheelBuilder(-1).build(gl);
       meshes.cart_wheel_r = buildCartWheelBuilder(1).build(gl);
 
+      // Cavalo 3D articulado (fiel às artes multiview_0..3_*.jpeg)
+      meshes.horse_body = buildHorseBodyBuilder().build(gl);
+      meshes.horse_head = buildHorseNeckHeadBuilder().build(gl);
+      meshes.horse_leg_f = buildHorseLegBuilder(true).build(gl);
+      meshes.horse_leg_b = buildHorseLegBuilder(false).build(gl);
+      meshes.horse_tail = buildHorseTailBuilder().build(gl);
+      meshes.horse_strap = buildHorseStrapBuilder().build(gl);
+
       // Kenney Food Kit: itens na mão (1ª pessoa) e colheitas maduras nos canteiros
       if (FOOD_MODELS) {
         for (const itemId of Object.keys(FOOD_ITEM_MODELS)) {
@@ -5730,15 +5909,17 @@
       const groundY = getPlayerWalkHeight(px, pz, state.tiles);
       const jumpY = camCfg.jumpY || 0;
       const landDip = camCfg.landDip || 0;
+      const mountLift = camCfg.horseMounted ? 0.78 : 0;
 
       if (camCfg.mode === 'first') {
         const onGroundFactor = jumpY > 0.02 ? 0.0 : 1.0;
-        const bobY = walkPhase > 0 ? Math.abs(Math.sin(walkPhase * 0.42)) * 0.036 * onGroundFactor : 0;
+        const bobAmp = camCfg.horseMounted ? 0.052 : 0.036;
+        const bobY = walkPhase > 0 ? Math.abs(Math.sin(walkPhase * 0.42)) * bobAmp * onGroundFactor : 0;
         const bobSide = walkPhase > 0 ? Math.cos(walkPhase * 0.42) * 0.020 * onGroundFactor : 0;
         const rx = Math.cos(yaw), rz = Math.sin(yaw);
         const eye = [
           px + rx * bobSide,
-          groundY + 1.02 + jumpY - landDip + bobY,
+          groundY + 1.02 + mountLift + jumpY - landDip + bobY,
           pz + rz * bobSide
         ];
         const fx = Math.sin(yaw) * Math.cos(pitch);
@@ -5748,10 +5929,10 @@
       }
 
       const ox = -Math.sin(yaw) * Math.cos(pitch) * dist;
-      const oy = Math.sin(-pitch) * dist + 0.85 + groundY;
+      const oy = Math.sin(-pitch) * dist + 0.85 + mountLift * 0.6 + groundY;
       const oz = Math.cos(yaw) * Math.cos(pitch) * dist;
       let eye = [px + ox, Math.max(0.75, oy), pz + oz];
-      const target = [px, groundY + 0.68 + jumpY, pz];
+      const target = [px, groundY + 0.68 + mountLift * 0.65 + jumpY, pz];
       // Câmera não atravessa a casa nem a Vendinha (se o jogador estiver fora delas)
       const inInterior =
         WORLD.isInsideHouse(state.player.x, state.player.y) ||
@@ -6074,6 +6255,7 @@
 
       // Segurando a carroça: as duas mãos esticadas para frente, firmes nos varais (o esforço do
       // empurrão as projeta um pouco e o passo pesado balança uma de cada vez)
+      if (runtime.horseMounted) return;
       if (runtime.cartHeld) {
         const effort = Math.max(0, Math.min(1, runtime.cartEffort || 0));
         const heave = walk > 0 ? Math.sin(walk * 0.42) * 0.010 : 0;
@@ -6229,6 +6411,7 @@
       lastAnimTick = runtime.animTick || 0;
       lastCartRuntime.cartLift = runtime.cartLift || 0;
       lastCartRuntime.cartHandBob = runtime.cartHandBob || 0;
+      lastCartRuntime.horseMounted = !!runtime.horseMounted;
       const playerGroundY = getPlayerWalkHeight(state.player.x + 0.5, state.player.y + 0.5, state.tiles);
       const playerSwimming = playerGroundY < -0.2;
       const playerJumpY = camCfg.jumpY || 0;
@@ -6304,6 +6487,10 @@
           bindShadowAndDraw(amesh, shadowFBO.sLoc, [ax, agy + hop, az], [gs, gs, gs], ani.rotY || 0);
         }
         syncCartCargoMesh(state.cart);
+        const horseShadowPose = horsePose(state, runtime.animTick, runtime.horseMounted ? playerJumpY : 0);
+        if (horseShadowPose && isBoxVisible(state.horse.x - 1.2, -0.3, state.horse.y - 1.2, state.horse.x + 2.2, 2.2, state.horse.y + 2.2, lightPlanes)) {
+          drawHorse3D(horseShadowPose, shadowFBO.sLoc);
+        }
         const cartShadowPose = cartPose(state, runtime);
         if (cartShadowPose && isBoxVisible(state.cart.x - 1.2, -0.3, state.cart.y - 1.2, state.cart.x + 2.2, 1.2, state.cart.y + 2.2, lightPlanes)) {
           const cp = cartShadowPose;
@@ -6323,8 +6510,9 @@
           bindShadowAndDraw(sp.mesh, shadowFBO.sLoc, sp.pos, sp.scale, sp.rotY, 0, 0, uTimeVal * sp.speed);
         }
         drawPlacedBuildings(state, season, lightPlanes, null, shadowFBO.sLoc);
-        bindShadowAndDraw(meshes.char_torso, shadowFBO.sLoc, [state.player.x + 0.5, playerGroundY + playerJumpY, state.player.y + 0.5], [1, 1, 1], -(camCfg.yaw || 0) + Math.PI);
-        bindShadowAndDraw(meshes.char_hat, shadowFBO.sLoc, [state.player.x + 0.5, playerGroundY + playerJumpY, state.player.y + 0.5]);
+        const pShadowY = playerGroundY + playerJumpY + (runtime.horseMounted ? 0.72 : 0);
+        bindShadowAndDraw(meshes.char_torso, shadowFBO.sLoc, [state.player.x + 0.5, pShadowY, state.player.y + 0.5], [1, 1, 1], -(camCfg.yaw || 0) + Math.PI);
+        bindShadowAndDraw(meshes.char_hat, shadowFBO.sLoc, [state.player.x + 0.5, pShadowY, state.player.y + 0.5]);
 
         bindVao(null);
         if (shadowFBO.sLoc.aPos >= 0) gl.disableVertexAttribArray(shadowFBO.sLoc.aPos);
@@ -6724,7 +6912,12 @@
         aniIdx++;
       }
 
-      // 5a'. Carroça de mão (carcaça + carga inclinam com o terreno/varais; rodas giram pelo quanto andaram)
+      // 5a'. Cavalo montável (articulado, fiel às imagens multiview) + Carroça de mão (e arreio quando atrelada)
+      const hpose = horsePose(state, runtime.animTick, runtime.horseMounted ? playerJumpY : 0);
+      if (hpose && isBoxVisible(state.horse.x - 1.2, -0.3, state.horse.y - 1.2, state.horse.x + 2.2, 2.3, state.horse.y + 2.2, viewPlanes, eye, CULL_DIST)) {
+        drawHorse3D(hpose, null);
+      }
+
       syncCartCargoMesh(state.cart);
       const cpose = cartPose(state, runtime);
       if (cpose && isBoxVisible(state.cart.x - 1.2, -0.3, state.cart.y - 1.2, state.cart.x + 2.2, 1.2, state.cart.y + 2.2, viewPlanes, eye, CULL_DIST)) {
@@ -6734,24 +6927,32 @@
         }
         bindAttribAndDraw(meshes.cart_wheel_l, cpose.wheelL, WHITE, cpose.rotY, WHITE, { rotX: cpose.spinL });
         bindAttribAndDraw(meshes.cart_wheel_r, cpose.wheelR, WHITE, cpose.rotY, WHITE, { rotX: cpose.spinR });
+        if (hpose && state.horse && state.horse.hitched) {
+          drawHorseHarness(hpose, cpose);
+        }
       }
 
       if (camCfg.mode !== 'first' && !camCfg.hidePlayer) {
         const px = state.player.x + 0.5, pz = state.player.y + 0.5;
-        // Segurando a carroça: de frente para a caçamba, braços esticados nos varais e sem ferramenta
-        const holdingCart = !!(runtime.cartHeld && state.cart);
+        const mounted = !!(runtime.horseMounted && hpose);
+        // Segurando a carroça: de frente para a caçamba; montado no cavalo: sentado na sela segurando as rédeas
+        const holdingCart = !mounted && !!(runtime.cartHeld && state.cart);
+        const charY = mounted ? hpose.seatY : (playerGroundY + playerJumpY);
+        const charRot = mounted ? hpose.rotY : (holdingCart ? state.cart.rot + Math.PI : (dirToRotY[state.player.dir] || 0));
         drawCharacter3D(
-          px, playerGroundY + playerJumpY, pz,
-          holdingCart ? state.cart.rot + Math.PI : (dirToRotY[state.player.dir] || 0),
-          runtime.walkPhase,
-          holdingCart ? 0 : runtime.swingTimer,
+          mounted ? hpose.seatX : px,
+          charY,
+          mounted ? hpose.seatZ : pz,
+          charRot,
+          mounted ? 0 : runtime.walkPhase,
+          holdingCart || mounted ? 0 : runtime.swingTimer,
           {
             shirt: hexToRgb((state.player && state.player.shirtColor) || '#c94c38'),
             hair: hexToRgb('#4e2e14'),
             hasHat: true,
             hasPack: true,
-            armsForward: holdingCart,
-            toolMesh: heldToolKey && !holdingCart ? meshes[heldToolKey] : null
+            armsForward: holdingCart || mounted,
+            toolMesh: heldToolKey && !holdingCart && !mounted ? meshes[heldToolKey] : null
           }
         );
       }
@@ -6897,10 +7098,13 @@
 
       const tipGround = cartGroundY(state, ax - s * G.tipZ, az + c * G.tipZ);
       let pitch = cartPitchFor(CART_TIP_BOTTOM_Y, G.tipZ, tipGround - axleY);
-      const lift = Math.max(0, Math.min(1, (runtime && runtime.cartLift) || 0));
+      const hitchedHorse = state.horse && state.horse.hitched ? state.horse : null;
+      const lift = hitchedHorse ? 1.0 : Math.max(0, Math.min(1, (runtime && runtime.cartLift) || 0));
       if (lift > 0.001) {
-        const handGround = getPlayerWalkHeight(state.player.x + 0.5, state.player.y + 0.5, state.tiles);
-        const handY = handGround + CART_HAND_H + ((runtime && runtime.cartHandBob) || 0);
+        const handGround = hitchedHorse
+          ? cartGroundY(state, hitchedHorse.x + 0.5, hitchedHorse.y + 0.5)
+          : getPlayerWalkHeight(state.player.x + 0.5, state.player.y + 0.5, state.tiles);
+        const handY = handGround + (hitchedHorse ? 0.62 : (CART_HAND_H + ((runtime && runtime.cartHandBob) || 0)));
         const held = cartPitchFor(CART_SHAFT_Y, G.handleZ, handY - axleY);
         pitch += (held - pitch) * lift;
       }
@@ -6930,6 +7134,114 @@
       if (cartCargoMesh && cartCargoMesh.count > 0) {
         parts.push([cartCargoMesh, pose.body[0], pose.body[1], pose.body[2], 1, pose.rotY, pose.pitch]);
       }
+      return parts;
+    }
+
+    // Pose articulada do cavalo (mesma no desenho, sombra e mira)
+    function horsePose(state, animTick, jumpY = 0) {
+      const horse = state && state.horse;
+      if (!horse || !Number.isFinite(horse.x) || !meshes.horse_body) return null;
+      const hx = horse.x + 0.5, hz = horse.y + 0.5;
+      const th = horse.rot || 0;
+      const c = Math.cos(th), s = Math.sin(th);
+      const gy = Math.max(-0.04, getPlayerWalkHeight(hx, hz, state.tiles));
+      const fY = Math.max(-0.04, getPlayerWalkHeight(hx - s * 0.45, hz + c * 0.45, state.tiles));
+      const bY = Math.max(-0.04, getPlayerWalkHeight(hx + s * 0.45, hz - c * 0.45, state.tiles));
+      const slopePitch = Math.max(-0.28, Math.min(0.28, Math.atan2(bY - fY, 0.90)));
+
+      const spd = horse.speed || 0;
+      const moveK = Math.min(1, spd / 5.5);
+      const gallopK = Math.max(0, Math.min(1, (spd - 5.8) / 4.0));
+      const ph = horse.gaitPhase || 0;
+      const bob = moveK > 0.05
+        ? Math.abs(Math.sin(ph)) * (0.045 + gallopK * 0.045) * moveK
+        : Math.sin((animTick || 0) * 0.045) * 0.008;
+      const gallopPitch = Math.sin(ph) * (0.04 + gallopK * 0.08) * moveK;
+      const headNod = moveK > 0.05
+        ? Math.sin(ph - 0.5) * (0.08 + gallopK * 0.11) * moveK
+        : Math.sin((animTick || 0) * 0.032) * 0.045;
+      const tailSway = moveK > 0.05
+        ? 0.24 + gallopK * 0.28 + Math.sin(ph * 1.1) * 0.10 * moveK
+        : 0.06 + Math.sin((animTick || 0) * 0.055) * 0.05;
+
+      // Ciclo das 4 patas: trote diagonal em baixa velocidade, galope assimétrico em alta velocidade
+      const amp = (0.34 + gallopK * 0.24) * moveK;
+      const legFL = Math.sin(ph) * amp;
+      const legFR = Math.sin(ph + (gallopK > 0.35 ? 0.85 : Math.PI)) * amp;
+      const legBL = Math.sin(ph + (gallopK > 0.35 ? Math.PI : Math.PI)) * amp;
+      const legBR = Math.sin(ph + (gallopK > 0.35 ? Math.PI + 0.85 : 0)) * amp;
+
+      const baseY = gy + bob + jumpY;
+      const toW = (lx, ly, lz) => [hx + lx * c - lz * s, baseY + ly, hz + lx * s + lz * c];
+
+      return {
+        body: [hx, baseY, hz],
+        rotY: th,
+        pitch: slopePitch + gallopPitch,
+        headPos: toW(0, 0.90, 0.40),
+        headRotX: slopePitch * 0.5 + headNod,
+        tailPos: toW(0, 0.88, -0.58),
+        tailRotX: tailSway,
+        legs: [
+          { mesh: meshes.horse_leg_f, pos: toW(-0.155, 0.68, 0.40), rotX: legFL },
+          { mesh: meshes.horse_leg_f, pos: toW(0.155, 0.68, 0.40), rotX: legFR },
+          { mesh: meshes.horse_leg_b, pos: toW(-0.160, 0.68, -0.40), rotX: legBL },
+          { mesh: meshes.horse_leg_b, pos: toW(0.160, 0.68, -0.40), rotX: legBR }
+        ],
+        seatX: hx + s * 0.04,
+        seatY: baseY + 0.72,
+        seatZ: hz - c * 0.04,
+        harnessL: toW(-0.24, 0.72, -0.10),
+        harnessR: toW(0.24, 0.72, -0.10)
+      };
+    }
+
+    function drawHorse3D(pose, shadowLoc) {
+      if (!pose || !meshes.horse_body) return;
+      if (shadowLoc) {
+        bindShadowAndDraw(meshes.horse_body, shadowLoc, pose.body, WHITE, pose.rotY, 0, pose.pitch);
+        bindShadowAndDraw(meshes.horse_head, shadowLoc, pose.headPos, WHITE, pose.rotY, 0, pose.headRotX);
+        bindShadowAndDraw(meshes.horse_tail, shadowLoc, pose.tailPos, WHITE, pose.rotY, 0, pose.tailRotX);
+        for (const l of pose.legs) bindShadowAndDraw(l.mesh, shadowLoc, l.pos, WHITE, pose.rotY, 0, l.rotX);
+      } else {
+        bindAttribAndDraw(meshes.horse_body, pose.body, WHITE, pose.rotY, WHITE, { rotX: pose.pitch });
+        bindAttribAndDraw(meshes.horse_head, pose.headPos, WHITE, pose.rotY, WHITE, { rotX: pose.headRotX });
+        bindAttribAndDraw(meshes.horse_tail, pose.tailPos, WHITE, pose.rotY, WHITE, { rotX: pose.tailRotX });
+        for (const l of pose.legs) bindAttribAndDraw(l.mesh, l.pos, WHITE, pose.rotY, WHITE, { rotX: l.rotX });
+      }
+    }
+
+    function drawHorseHarness(hpose, cpose) {
+      if (!meshes.horse_strap || !hpose || !cpose) return;
+      const G = CART_GEOM;
+      const cc = Math.cos(cpose.rotY), cs = Math.sin(cpose.rotY);
+      const cp = Math.cos(cpose.pitch), sp = Math.sin(cpose.pitch);
+      for (const side of [-1, 1]) {
+        const a = side < 0 ? hpose.harnessL : hpose.harnessR;
+        const lx = side * G.shaftX;
+        const ly = CART_SHAFT_Y * cp - G.handleZ * sp;
+        const lz = CART_SHAFT_Y * sp + G.handleZ * cp;
+        const bx = cpose.body[0] + lx * cc - lz * cs;
+        const by = cpose.body[1] + ly;
+        const bz = cpose.body[2] + lx * cs + lz * cc;
+        const dx = bx - a[0], dy = by - a[1], dz = bz - a[2];
+        const len = Math.hypot(dx, dy, dz);
+        if (len < 0.05 || len > 3.5) continue;
+        const mid = [(a[0] + bx) * 0.5, (a[1] + by) * 0.5, (a[2] + bz) * 0.5];
+        const yaw = Math.atan2(-dx, dz);
+        const horiz = Math.hypot(dx, dz) || 1e-4;
+        const pitch = -Math.atan2(dy, horiz);
+        bindAttribAndDraw(meshes.horse_strap, mid, [1, 1, len], yaw, WHITE, { rotX: pitch });
+      }
+    }
+
+    function horsePickParts(pose) {
+      if (!pose) return [];
+      const parts = [
+        [meshes.horse_body, pose.body[0], pose.body[1], pose.body[2], 1, pose.rotY, pose.pitch],
+        [meshes.horse_head, pose.headPos[0], pose.headPos[1], pose.headPos[2], 1, pose.rotY, pose.headRotX]
+      ];
+      for (const l of pose.legs) parts.push([l.mesh, l.pos[0], l.pos[1], l.pos[2], 1, pose.rotY, l.rotX]);
       return parts;
     }
 
@@ -7193,6 +7505,15 @@
           consider(pickParts(ray, parts, bestT), { x: Math.round(ani.x), y: Math.round(ani.y), kind: 'animal', animalId: id }, parts);
         }
         aniIdx++;
+      }
+
+      // Cavalo montável (quando não está montado, mirar nele seleciona para montar)
+      if (!lastCartRuntime.horseMounted && state.horse) {
+        const hpose = horsePose(state, lastAnimTick, 0);
+        if (hpose) {
+          const hparts = horsePickParts(hpose);
+          consider(pickParts(ray, hparts, bestT), { x: Math.round(state.horse.x), y: Math.round(state.horse.y), kind: 'horse' }, hparts);
+        }
       }
 
       // Carroça de mão (carcaça + rodas, na mesma pose do desenho)

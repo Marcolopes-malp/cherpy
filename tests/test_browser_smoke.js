@@ -237,6 +237,7 @@ const scripts = [
   'src/state.js',
   'src/ranch.js',
   'src/cart.js',
+  'src/horse.js',
   'src/audio.js',
   'src/sprites.js',
   'src/assets3d.js',
@@ -905,12 +906,53 @@ assert.ok(bootDrawCalls > drawsBefore, 'Frames within the FPS limit must render'
   dispatch(winListeners, 'keydown', { code: 'KeyH', preventDefault: () => {} });
   assert.ok(elements['modal-title'].textContent.includes('Guia Rápido'), 'Help modal opens with updated cart instructions');
   assert.ok(elements['modal-content'].innerHTML.includes('Caçamba'), 'Help card mentions cart cargo');
+  assert.ok(elements['modal-content'].innerHTML.includes('Alazão'), 'Help card mentions horse riding & hitching');
   dispatch(winListeners, 'keydown', { code: 'KeyH', preventDefault: () => {} });
   dispatch(winListeners, 'keydown', { code: 'KeyV', preventDefault: () => {} });
   dispatch(winListeners, 'keydown', { code: 'KeyV', preventDefault: () => {} });
   simNow += 16;
   sandbox._rafCb(simNow);
   dispatch(winListeners, 'keydown', { code: 'KeyV', preventDefault: () => {} });
+}
+
+// Cavalo (Alazão): render 3D solto, montado e com carroça atrelada + mira raycast no modelo
+{
+  const S = sandbox.ValeDourado.STATE;
+  const CRT = sandbox.ValeDourado.CART;
+  const HRS = sandbox.ValeDourado.HORSE;
+  assert.ok(HRS && typeof HRS.stepMounted === 'function', 'HORSE module missing in browser runtime');
+  const hs = S.createNewGameState();
+  hs.npcStates = {};
+  hs.animalStates = {};
+  CRT.ensureCart(hs);
+  HRS.ensureHorse(hs);
+  HRS.settleHorse(hs, hs.horse);
+  const horse = hs.horse;
+  hs.player.x = horse.x + 1.6;
+  hs.player.y = horse.y;
+  const rt = Object.assign({}, testRuntime, { horseMounted: false, cartHeld: false, cartLift: 0, targetTile3D: null });
+  const base = { mode: 'first', yaw: 0, pitch: 0, dist: 9.5, horseMounted: false };
+  const eye = r3.debugCameraVectors(hs, base).eye;
+  const dx = (horse.x + 0.5) - eye[0];
+  const dy = 1.05 - eye[1];
+  const dz = (horse.y + 0.5) - eye[2];
+  const aimCfg = Object.assign({}, base, { yaw: Math.atan2(dx, -dz), pitch: Math.atan2(dy, Math.hypot(dx, dz)) });
+  r3.renderScene(hs, rt, aimCfg);
+  const hitHorse = r3.raycastTarget(480, 300, hs);
+  assert.ok(hitHorse && hitHorse.kind === 'horse', `Aiming at the horse must select kind='horse' (got ${JSON.stringify(hitHorse && hitHorse.kind)})`);
+
+  // Montado e com carroça atrelada: desenha arreios e cavaleiro na sela (1ª e 3ª pessoa)
+  horse.x = hs.cart.x;
+  horse.y = hs.cart.y + 2.2;
+  horse.rot = 0;
+  assert.strictEqual(HRS.hitchCart(hs, horse, hs.cart).ok, true, 'Horse hitches cart cleanly in smoke runtime');
+  hs.player.x = horse.x;
+  hs.player.y = horse.y;
+  rt.horseMounted = true;
+  const beforeMounted = drawCalls;
+  r3.renderScene(hs, rt, { mode: 'first', yaw: Math.PI, pitch: -0.05, dist: 9.5, horseMounted: true });
+  r3.renderScene(hs, rt, { mode: 'orbit', yaw: 0.4, pitch: -0.45, dist: 9.5, horseMounted: true });
+  assert.ok(drawCalls > beforeMounted + 6, 'Mounted horse with hitched cart renders body, legs, harness and rider');
 }
 
 // Importação e validação de save no jogo (reutilizando STATE.serializeState / deserializeState)

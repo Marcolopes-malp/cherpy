@@ -377,6 +377,43 @@
       this.noiseBurst(0.035, 'bandpass', 720, 1.8, 0.03);
     }
 
+    // Cavalo: relincho caloroso, galope/trote rítmico e trava de couro da atrelagem
+    playHorseNeigh() {
+      const ctx = this.ensureContext();
+      if (!ctx) return;
+      const notes = [
+        [520, 690, 0.09, 0.00],
+        [680, 590, 0.08, 0.08],
+        [610, 490, 0.09, 0.15],
+        [510, 390, 0.11, 0.23],
+        [400, 290, 0.14, 0.33]
+      ];
+      for (const [f0, f1, dur, d] of notes) {
+        this.tone(f0, dur, 'sawtooth', 0.036, f1, d);
+        this.tone(f0 * 1.48, dur * 0.9, 'triangle', 0.022, f1 * 1.42, d);
+      }
+      this.noiseBurst(0.32, 'bandpass', 1250, 3.0, 0.028, 720, 0.04);
+    }
+
+    playHorseHoof(gallop = false) {
+      const ctx = this.ensureContext();
+      if (!ctx) return;
+      const gain = gallop ? 0.085 : 0.055;
+      const f = (gallop ? 150 : 125) + Math.random() * 28;
+      this.tone(f, 0.045, 'triangle', gain, 52);
+      this.noiseBurst(0.038, 'bandpass', gallop ? 920 : 680, 1.6, gain * 0.65, 340);
+    }
+
+    playHorseHitch(attached = true) {
+      if (attached) {
+        this.tone(190, 0.07, 'triangle', 0.08, 280);
+        this.tone(360, 0.08, 'triangle', 0.06, 480, 0.055);
+      } else {
+        this.tone(320, 0.07, 'triangle', 0.07, 170);
+        this.tone(160, 0.09, 'triangle', 0.06, 95, 0.05);
+      }
+    }
+
     playAnimalSound(species, volumeScale = 1.0) {
       const s = Math.max(0.12, Math.min(1.3, Number(volumeScale) || 1.0));
       const spec = SAMPLE_MANIFEST[species];
