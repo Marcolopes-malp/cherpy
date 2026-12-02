@@ -89,6 +89,22 @@
   const elNews = document.getElementById('hud-news');
   const elMail = document.getElementById('hud-mail');
 
+  // Elementos da Tela Inicial animada (Singleplayer / Multijogador)
+  const elTitleScreen = document.getElementById('title-screen');
+  const elTitleInviteBanner = document.getElementById('title-invite-banner');
+  const elTitleSoloMeta = document.getElementById('title-solo-meta');
+  const btnTitleSolo = document.getElementById('title-btn-solo');
+  const btnTitleNewSolo = document.getElementById('title-btn-new-solo');
+  const btnTitleImportSolo = document.getElementById('title-btn-import-solo');
+  const elTitleMpName = document.getElementById('title-mp-name');
+  const elTitleMpColors = document.getElementById('title-mp-colors');
+  const elTitleMpCode = document.getElementById('title-mp-code');
+  const btnTitleMpJoin = document.getElementById('title-btn-mp-join');
+  const btnTitleMpCreate = document.getElementById('title-btn-mp-create');
+  const elTitleMpRecent = document.getElementById('title-mp-recent');
+  const elTitleMpStatus = document.getElementById('title-mp-status');
+  const btnTitleSettings = document.getElementById('title-btn-settings');
+
   // Limites de FPS disponíveis (o navegador nunca passa da taxa de atualização do monitor)
   const FPS_LIMITS = [30, 60, 120, 144, 165, 180];
   const DEFAULT_FPS_LIMIT = 180;
@@ -255,7 +271,10 @@
     // Multijogador Firebase (jogadores remotos interpolados + chat rápido)
     remotePlayers: [],
     mpChatOpen: false,
-    mpPendingInviteCode: ''
+    mpPendingInviteCode: '',
+    // Tela inicial animada (câmera cinematográfica orbitando a fazenda 3D ao vivo)
+    titleScreen: Boolean(elTitleScreen),
+    titleAngle: 2.35
   };
 
   function loadOrInitState() {
@@ -524,7 +543,7 @@
   }
 
   function isUiBlocked() {
-    return Boolean(runtime.activeModal || runtime.activeNpcId || runtime.fishing || runtime.passingOut || runtime.photo || runtime.mpChatOpen);
+    return Boolean(runtime.titleScreen || runtime.activeModal || runtime.activeNpcId || runtime.fishing || runtime.passingOut || runtime.photo || runtime.mpChatOpen);
   }
 
   function isGameplayActive() {
@@ -1214,7 +1233,7 @@
     runtime.studioState = null;
     elModalOverlay.classList.remove('modal-fullscreen-menu');
     elModalOverlay.classList.add('hidden');
-    if (resumeGameplay) {
+    if (resumeGameplay && !runtime.titleScreen) {
       requestGameplayPointerLock();
     }
   }
@@ -1590,7 +1609,8 @@
           ['📖', 'Diário & Relações', 'Tecla Tab', () => openJournalModal()],
           ['📰', 'Jornal do Vale', 'Tecla J', () => openNewsModal()],
           ['🎲', 'Estúdio 3D', 'Tecla G', () => openStudioModal()],
-          ['❓', 'Guia Rápido', 'Tecla H', () => openHelpModal()]
+          ['❓', 'Guia Rápido', 'Tecla H', () => openHelpModal()],
+          ['🏠', 'Tela Inicial', 'Solo / Online', () => returnToTitleScreen()]
         ];
         for (const [ic, name, keyHint, fn] of quickActions) {
           const card = document.createElement('button');
@@ -4582,7 +4602,7 @@
   function closeDialogue(resumeGameplay = false) {
     runtime.activeNpcId = null;
     elDialogueBox.classList.add('hidden');
-    if (resumeGameplay) {
+    if (resumeGameplay && !runtime.titleScreen) {
       requestGameplayPointerLock();
     }
   }
@@ -6612,6 +6632,11 @@
     }
 
     updateAmbientEffects(dt);
+    if (runtime.titleScreen) {
+      // Animação cinematográfica de abertura: câmera orbita suavemente a fazenda 3D ao vivo
+      runtime.titleAngle = (runtime.titleAngle || 2.35) + dt * 0.11;
+      return;
+    }
     updateJumpAndViewmodel(dt);
     updateCameraSmoothing(dt);
 
@@ -6907,7 +6932,7 @@
       ctx.restore();
     }
 
-    if (runtime.photo) return; // Modo Foto: só a cena (sem nomes nem dicas)
+    if (runtime.photo || runtime.titleScreen) return; // Modo Foto / Tela Inicial: só a cena limpa (sem nomes nem dicas)
 
     // Nomes de NPCs próximos projetados do 3D para a tela
     for (const [id, pos] of Object.entries(state.npcStates)) {
@@ -7142,6 +7167,34 @@
   function render() {
     runtime.cam.horseMounted = !!runtime.horseMounted;
     if (renderer3d && runtime.cam.mode !== '2d') {
+      if (runtime.titleScreen) {
+        const ang = runtime.titleAngle || 2.35;
+        const pitch = -0.34 + Math.sin(ang * 1.4) * 0.035;
+        const dist = 15.2 + Math.cos(ang * 0.9) * 1.3;
+        const fx = VX + 11.5;
+        const fz = VY + 10.5;
+        const titleCam = {
+          mode: 'orbit',
+          yaw: ang,
+          pitch,
+          dist,
+          smoothX: fx,
+          smoothZ: fz,
+          smoothYaw: ang,
+          smoothPitch: pitch,
+          smoothDist: dist,
+          fovBoost: 0,
+          jumpY: 0,
+          landDip: 0,
+          swayX: 0,
+          swayY: 0,
+          horseMounted: false
+        };
+        runtime.targetTile3D = null;
+        renderer3d.renderScene(state, runtime, titleCam);
+        render3DOverlay();
+        return;
+      }
       runtime.targetTile3D = !isUiBlocked() && !runtime.cartHeld ? getTargetTileForHighlight() : null;
       updateBuildPreview();
       renderer3d.renderScene(state, runtime, runtime.cam);
@@ -7855,6 +7908,10 @@
       return;
     }
     if (e.code === 'Escape') {
+      if (runtime.titleScreen) {
+        if (runtime.activeModal) closeModal(false);
+        return;
+      }
       if (runtime.fishing) {
         endFishing();
         showToast('Pesca cancelada.');
@@ -7930,6 +7987,8 @@
       openMpChat();
       return;
     }
+
+    if (runtime.titleScreen) return;
 
     if (e.code === 'KeyM') {
       AUDIO.toggleMute();
@@ -8252,32 +8311,269 @@
   renderHud();
   renderHotbar();
 
-  // Convite por link (?sala=VALE-1234): entra automaticamente se já tiver nome, ou abre tela de Multijogador pronta!
-  if (MULTIPLAYER && mp) {
-    const inviteCode = MULTIPLAYER.getInviteCodeFromUrl();
-    if (inviteCode) {
+  // -------------------- TELA INICIAL ANIMADA (SINGLEPLAYER / MULTIJOGADOR) --------------------
+  function hasSavedSoloFarm() {
+    try {
+      return Boolean(localStorage.getItem(STATE.SAVE_KEY));
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function setTitleMpStatus(msg, isOk = false) {
+    if (!elTitleMpStatus) return;
+    if (!msg) {
+      elTitleMpStatus.classList.add('hidden');
+      elTitleMpStatus.textContent = '';
+      return;
+    }
+    elTitleMpStatus.classList.remove('hidden');
+    elTitleMpStatus.classList.toggle('ok', !!isOk);
+    elTitleMpStatus.textContent = msg;
+  }
+
+  function renderTitleMpColors() {
+    if (!elTitleMpColors) return;
+    elTitleMpColors.innerHTML = '';
+    const prof = mp ? mp.getProfile() : { shirtColor: SHIRT_COLORS[0] };
+    const currentShirt = (state.player && state.player.shirtColor) || prof.shirtColor || SHIRT_COLORS[0];
+    for (const col of SHIRT_COLORS) {
+      const sw = document.createElement('button');
+      sw.type = 'button';
+      sw.className = `mp-color-swatch${currentShirt === col ? ' active' : ''}`;
+      sw.style.background = col;
+      sw.title = 'Escolher cor da camisa';
+      sw.addEventListener('click', () => {
+        AUDIO.playClick();
+        STATE.setShirtColor(state, col);
+        if (mp) mp.updateProfile({ shirtColor: col });
+        renderTitleMpColors();
+      });
+      elTitleMpColors.appendChild(sw);
+    }
+  }
+
+  function refreshTitleScreen() {
+    if (!elTitleScreen) return;
+    const savedExists = hasSavedSoloFarm();
+    if (btnTitleSolo) {
+      btnTitleSolo.textContent = savedExists ? '▶ Continuar Fazenda Solo' : '▶ Iniciar Fazenda Solo';
+    }
+    if (elTitleSoloMeta) {
+      elTitleSoloMeta.textContent = savedExists
+        ? `${STATE.getSeasonName(state)}, Dia ${state.dayOfSeason} • Ano ${state.year} • 🪙 ${state.gold}g`
+        : 'Comece sua nova fazenda em Vale Dourado (salva automaticamente neste navegador).';
+    }
+    if (btnTitleNewSolo) {
+      btnTitleNewSolo.dataset.confirm = '';
+      btnTitleNewSolo.textContent = '✨ Novo Mundo';
+    }
+    if (mp) {
       const prof = mp.getProfile();
-      if (prof.name) {
-        mp.joinRoom(inviteCode, { name: prof.name, shirtColor: prof.shirtColor, state }).then((res) => {
-          if (res && res.ok) {
-            renderHud();
-            renderHotbar();
-            showToast(`🌐 Conectado à fazenda compartilhada ${res.roomCode}!`);
-          } else {
-            runtime.mpPendingInviteCode = inviteCode;
-            openPauseMenu('multiplayer');
+      if (elTitleMpName && !elTitleMpName.value && prof.name) {
+        elTitleMpName.value = prof.name;
+      }
+      renderTitleMpColors();
+      if (elTitleMpRecent) {
+        elTitleMpRecent.innerHTML = '';
+        if (prof.recentRooms && prof.recentRooms.length) {
+          elTitleMpRecent.classList.remove('hidden');
+          for (const r of prof.recentRooms.slice(0, 4)) {
+            const rb = document.createElement('button');
+            rb.type = 'button';
+            rb.className = 'game-btn secondary';
+            rb.style.fontSize = '12px';
+            rb.textContent = `🌾 ${r.code}`;
+            rb.addEventListener('click', () => {
+              if (elTitleMpCode) elTitleMpCode.value = r.code;
+              if (btnTitleMpJoin) btnTitleMpJoin.click();
+            });
+            elTitleMpRecent.appendChild(rb);
           }
-        });
-      } else {
-        runtime.mpPendingInviteCode = inviteCode;
-        openPauseMenu('multiplayer');
+        } else {
+          elTitleMpRecent.classList.add('hidden');
+        }
       }
     }
   }
 
-  if (state.dayTotal === 1 && state.timeMinutes === 360) {
-    showToast('Bem-vindo a Vale Dourado! Pressione H para ver o guia.');
+  function enterGameFromTitle(opts = {}) {
+    if (!runtime.titleScreen) return;
+    runtime.titleScreen = false;
+    runtime.cam.smoothX = state.player.x;
+    runtime.cam.smoothZ = state.player.y;
+    if (document.body) document.body.classList.remove('title-active');
+    if (elTitleScreen) {
+      elTitleScreen.classList.add('leaving');
+      setTimeout(() => {
+        if (!runtime.titleScreen && elTitleScreen) {
+          elTitleScreen.classList.add('hidden');
+          elTitleScreen.classList.remove('leaving');
+        }
+      }, 440);
+    }
+    renderHud();
+    renderHotbar();
+    if (opts.welcomeToast) {
+      showToast(opts.welcomeToast);
+    } else if (state.dayTotal === 1 && state.timeMinutes === 360) {
+      showToast('Bem-vindo a Vale Dourado! Pressione H para ver o guia.');
+    }
+    if (opts.lockPointer !== false) {
+      requestGameplayPointerLock();
+    }
   }
+
+  function returnToTitleScreen() {
+    closeModal(false);
+    releasePointerLock();
+    saveGame(true);
+    if (mp && mp.isOnline()) {
+      mp.leaveRoom();
+      runtime.remotePlayers = [];
+    }
+    runtime.titleScreen = true;
+    if (document.body) document.body.classList.add('title-active');
+    if (elTitleScreen) {
+      elTitleScreen.classList.remove('hidden');
+      elTitleScreen.classList.remove('leaving');
+    }
+    setTitleMpStatus('');
+    refreshTitleScreen();
+  }
+
+  if (btnTitleSolo) {
+    btnTitleSolo.addEventListener('click', () => {
+      AUDIO.playClick();
+      enterGameFromTitle({ lockPointer: true });
+    });
+  }
+
+  if (btnTitleNewSolo) {
+    btnTitleNewSolo.addEventListener('click', () => {
+      AUDIO.playClick();
+      if (hasSavedSoloFarm() && btnTitleNewSolo.dataset.confirm !== '1') {
+        btnTitleNewSolo.dataset.confirm = '1';
+        btnTitleNewSolo.textContent = '⚠️ Confirmar Novo Mundo?';
+        return;
+      }
+      dismountHorse(true);
+      releaseCart(true);
+      state = withCart(STATE.createNewGameState());
+      runtime.helperNav = {};
+      saveGame(true);
+      enterGameFromTitle({
+        lockPointer: true,
+        welcomeToast: '✨ Nova fazenda criada em Vale Dourado!'
+      });
+    });
+  }
+
+  if (btnTitleImportSolo) {
+    btnTitleImportSolo.addEventListener('click', () => {
+      AUDIO.playClick();
+      promptImportSaveFile((res) => {
+        if (res && res.ok) {
+          refreshTitleScreen();
+          enterGameFromTitle({ lockPointer: true });
+        }
+      });
+    });
+  }
+
+  if (btnTitleSettings) {
+    btnTitleSettings.addEventListener('click', () => {
+      AUDIO.playClick();
+      openPauseMenu('geral');
+    });
+  }
+
+  if (elTitleMpName) {
+    elTitleMpName.addEventListener('change', () => {
+      if (mp) mp.updateProfile({ name: elTitleMpName.value });
+    });
+  }
+
+  if (btnTitleMpJoin) {
+    btnTitleMpJoin.addEventListener('click', async () => {
+      if (!mp) return;
+      AUDIO.playClick();
+      const code = elTitleMpCode ? elTitleMpCode.value.trim() : '';
+      const nm = (elTitleMpName && elTitleMpName.value.trim()) || 'Fazendeiro';
+      if (!code) {
+        setTitleMpStatus('Digite o código da sala (ex.: VALE-4829) ou clique em "Criar Fazenda na Nuvem".');
+        return;
+      }
+      btnTitleMpJoin.disabled = true;
+      if (btnTitleMpCreate) btnTitleMpCreate.disabled = true;
+      setTitleMpStatus('⏳ Conectando à fazenda na nuvem...', true);
+      const res = await mp.joinRoom(code, {
+        name: nm,
+        shirtColor: (state.player && state.player.shirtColor) || mp.getProfile().shirtColor,
+        state
+      });
+      btnTitleMpJoin.disabled = false;
+      if (btnTitleMpCreate) btnTitleMpCreate.disabled = false;
+      if (res && res.ok) {
+        setTitleMpStatus('');
+        AUDIO.playFishCatch();
+        enterGameFromTitle({
+          lockPointer: true,
+          welcomeToast: `🌐 Conectado à fazenda compartilhada ${res.roomCode}! (Tecla T abre o chat)`
+        });
+      } else {
+        setTitleMpStatus((res && res.message) || 'Não foi possível entrar nessa sala.');
+      }
+    });
+  }
+
+  if (btnTitleMpCreate) {
+    btnTitleMpCreate.addEventListener('click', async () => {
+      if (!mp) return;
+      AUDIO.playClick();
+      const desiredCode = elTitleMpCode ? elTitleMpCode.value.trim() : '';
+      const nm = (elTitleMpName && elTitleMpName.value.trim()) || 'Fazendeiro';
+      btnTitleMpCreate.disabled = true;
+      if (btnTitleMpJoin) btnTitleMpJoin.disabled = true;
+      setTitleMpStatus('⏳ Criando fazenda compartilhada na nuvem...', true);
+      const res = await mp.createRoom({
+        code: desiredCode,
+        name: nm,
+        shirtColor: (state.player && state.player.shirtColor) || mp.getProfile().shirtColor,
+        state
+      });
+      btnTitleMpCreate.disabled = false;
+      if (btnTitleMpJoin) btnTitleMpJoin.disabled = false;
+      if (res && res.ok) {
+        setTitleMpStatus('');
+        AUDIO.playFishCatch();
+        copyTextToClipboard(res.inviteUrl, `🔗 Fazenda ${res.roomCode} criada! Link de convite copiado!`);
+        enterGameFromTitle({
+          lockPointer: true,
+          welcomeToast: `🌱 Fazenda ${res.roomCode} online na nuvem! Mande o link copiado para seus amigos.`
+        });
+      } else {
+        setTitleMpStatus((res && res.message) || 'Erro ao criar fazenda online.');
+      }
+    });
+  }
+
+  // Convite por link (?sala=VALE-1234): destaca o card Multijogador na Tela Inicial já preenchido com o código!
+  if (MULTIPLAYER && mp) {
+    const inviteCode = MULTIPLAYER.getInviteCodeFromUrl();
+    if (inviteCode) {
+      runtime.mpPendingInviteCode = inviteCode;
+      if (elTitleMpCode) elTitleMpCode.value = inviteCode;
+      if (elTitleInviteBanner) {
+        elTitleInviteBanner.textContent = `✨ Você foi convidado para a fazenda "${inviteCode}"! Coloque seu nome e clique em Entrar.`;
+        elTitleInviteBanner.classList.remove('hidden');
+      }
+      const mpCard = document.querySelector && document.querySelector('.title-card-mp');
+      if (mpCard && mpCard.classList) mpCard.classList.add('highlight');
+    }
+  }
+  refreshTitleScreen();
+
   // Avisos da atualização do mundo (itens devolvidos ao baú etc.)
   if (Array.isArray(state.migrationNotes) && state.migrationNotes.length) {
     for (const note of state.migrationNotes) showToast(note);

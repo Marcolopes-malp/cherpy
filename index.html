@@ -5,13 +5,81 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Cherpy</title>
-  <link rel="stylesheet" href="style.css?v=mp1" />
+  <link rel="stylesheet" href="style.css?v=title1" />
 </head>
 
-<body>
+<body class="title-active">
   <div id="game-shell">
     <canvas id="gl-canvas" aria-hidden="true"></canvas>
     <canvas id="game-canvas" tabindex="-1" aria-label="Mapa do jogo Vale Dourado"></canvas>
+
+    <!-- Tela Inicial Animada (Singleplayer / Multijogador sobre o mundo 3D ao vivo) -->
+    <section id="title-screen" class="title-screen" aria-label="Tela inicial do Cherpy">
+      <div class="title-backdrop"></div>
+      <div class="title-inner">
+        <header class="title-hero">
+          <div class="title-badge">🌾 VALE DOURADO • 3D CO-OP</div>
+          <h1 class="title-logo">CHERPY</h1>
+          <p class="title-tagline">Construa sua fazenda, crie animais, contrate fazendeiros e jogue sozinho ou junto na nuvem.</p>
+        </header>
+
+        <div id="title-invite-banner" class="title-invite-banner hidden"></div>
+
+        <div class="title-mode-grid">
+          <!-- Card Singleplayer -->
+          <article class="title-card title-card-solo">
+            <div class="title-card-head">
+              <div class="title-card-icon">🏡</div>
+              <div>
+                <h2 class="title-card-title">Mundo Singleplayer</h2>
+                <p id="title-solo-meta" class="title-card-sub">Sua fazenda particular salva neste navegador.</p>
+              </div>
+            </div>
+            <div class="title-card-body">
+              <button id="title-btn-solo" type="button" class="game-btn green title-cta">▶ Iniciar Fazenda Solo</button>
+              <div class="title-sub-actions">
+                <button id="title-btn-new-solo" type="button" class="game-btn secondary">✨ Novo Mundo</button>
+                <button id="title-btn-import-solo" type="button" class="game-btn secondary">📂 Importar Save</button>
+              </div>
+            </div>
+          </article>
+
+          <!-- Card Multijogador -->
+          <article class="title-card title-card-mp">
+            <div class="title-card-head">
+              <div class="title-card-icon">🌐</div>
+              <div>
+                <h2 class="title-card-title">Mundo Multijogador</h2>
+                <p class="title-card-sub">Fazenda compartilhada na nuvem — joguem juntos ao vivo ou no seu tempo!</p>
+              </div>
+            </div>
+            <div class="title-card-body">
+              <div class="title-mp-profile-row">
+                <input id="title-mp-name" type="text" maxlength="18" class="mp-input title-mp-input" placeholder="Seu nome (ex.: Marco, Ana)" autocomplete="off" />
+                <div id="title-mp-colors" class="mp-color-row" aria-label="Cor da camisa"></div>
+              </div>
+
+              <div class="title-mp-join-row">
+                <input id="title-mp-code" type="text" maxlength="24" class="mp-input title-mp-input" placeholder="Código da sala (ex.: MARCO-ANA)" autocomplete="off" />
+                <button id="title-btn-mp-join" type="button" class="game-btn green">🤝 Entrar</button>
+              </div>
+
+              <div class="title-sub-actions">
+                <button id="title-btn-mp-create" type="button" class="game-btn secondary">🌱 Criar Fazenda na Nuvem</button>
+              </div>
+
+              <div id="title-mp-recent" class="mp-recent-list hidden"></div>
+              <div id="title-mp-status" class="title-mp-status hidden"></div>
+            </div>
+          </article>
+        </div>
+
+        <footer class="title-footer">
+          <button id="title-btn-settings" type="button" class="game-btn secondary title-footer-btn">⚙️ Configurações</button>
+          <span class="title-footer-hint">WASD mover • Mouse 360° • E interagir • T chat online • ESC menu</span>
+        </footer>
+      </div>
+    </section>
 
     <!-- HUD Top Right: Dia, Estação, Hora, Clima e Ouro -->
     <aside id="hud-top-right" class="wood-panel" aria-label="Informações do dia e ouro">
@@ -148,7 +216,7 @@
   <script src="src/models_tripo.js?v=vale7"></script>
   <script src="src/renderer3d.js?v=mp1"></script>
   <script src="src/multiplayer.js?v=mp1"></script>
-  <script src="src/game.js?v=mp1"></script>
+  <script src="src/game.js?v=title1"></script>
 </body>
 
 </html>

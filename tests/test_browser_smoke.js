@@ -72,14 +72,17 @@ function makeMockCanvas() {
 
 function makeMockElement(id) {
   const classes = new Set();
+  const listeners = {};
   return {
     id,
     innerHTML: '',
     textContent: '',
+    value: '',
     title: '',
     style: {},
     dataset: {},
     className: '',
+    disabled: false,
     classList: {
       add: (c) => classes.add(c),
       remove: (c) => classes.delete(c),
@@ -92,7 +95,15 @@ function makeMockElement(id) {
     },
     appendChild: () => {},
     remove: () => {},
-    addEventListener: () => {}
+    focus: () => {},
+    blur: () => {},
+    addEventListener: (t, fn) => {
+      if (!listeners[t]) listeners[t] = [];
+      listeners[t].push(fn);
+    },
+    click: () => {
+      for (const fn of (listeners.click || [])) fn({ preventDefault: () => {}, stopPropagation: () => {} });
+    }
   };
 }
 
@@ -210,6 +221,7 @@ const sandbox = {
     setItem(k, v) { this._data[k] = String(v); }
   },
   document: {
+    body: makeMockElement('body'),
     pointerLockElement: null,
     exitPointerLock: () => {
       if (sandbox.document.pointerLockElement) {
@@ -220,6 +232,7 @@ const sandbox = {
     addEventListener: (t, fn) => addListener(docListeners, t, fn),
     getElementById: (id) => elements[id] || makeMockElement(id),
     createElement: (tag) => (tag === 'canvas' ? makeMockCanvas() : makeMockElement(tag)),
+    querySelector: () => null,
     querySelectorAll: () => []
   },
   innerWidth: 960,
@@ -625,10 +638,23 @@ for (const spec of A3D.ASSET_SPECS) {
   assert.strictEqual(dv.getUint32(8, true), glb.byteLength, `GLB total length mismatch for ${spec.id}`);
 }
 
-// Validar máquina de estados de Pointer Lock estilo Minecraft (Captura, Rotação 360°, Anti-Jump, ESC -> Pausa, Inventário -> Libera e Retoma!)
-assert.strictEqual(sandbox.document.pointerLockElement, null, 'Pointer should start unlocked before user gesture');
+// Validar Tela Inicial animada (câmera 3D cinematográfica + escolha Solo / Multijogador antes do gameplay)
+assert.strictEqual(sandbox.document.pointerLockElement, null, 'Pointer should start unlocked on animated Title Screen');
+assert.strictEqual(elements['title-screen'].classList.contains('hidden'), false, 'Title Screen must be visible on startup');
+// Simular quadros da animação cinematográfica de abertura na Tela Inicial
+const titleDrawsBefore = bootDrawCalls;
+for (let f = 0; f < 4; f++) {
+  simNow += 24;
+  sandbox._rafCb(simNow);
+}
+assert.ok(bootDrawCalls > titleDrawsBefore, 'Title screen must render live animated 3D world');
+// Clicar no canvas enquanto a Tela Inicial está aberta NÃO deve capturar o cursor
 dispatch(canvasListeners, 'mousedown', { button: 0 });
-assert.strictEqual(sandbox.document.pointerLockElement, elements['game-canvas'], 'Clicking canvas should acquire Pointer Lock');
+assert.strictEqual(sandbox.document.pointerLockElement, null, 'Clicking canvas behind Title Screen must not lock pointer');
+// Escolher "Mundo Singleplayer" inicia o jogo e captura o Pointer Lock!
+elements['title-btn-solo'].click();
+assert.strictEqual(elements['title-screen'].classList.contains('leaving'), true, 'Choosing Solo starts Title Screen exit animation');
+assert.strictEqual(sandbox.document.pointerLockElement, elements['game-canvas'], 'Choosing Solo should enter gameplay and acquire Pointer Lock');
 
 // Verificar proteção contra saltos bruscos nos primeiros 55ms após travar o cursor e rotação fluida imediata
 const compassBefore = elements['hud-compass'].textContent;
