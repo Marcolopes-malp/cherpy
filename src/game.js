@@ -2248,7 +2248,7 @@
           } else {
             const gCreate = document.createElement('div');
             gCreate.className = 'vg-group-label';
-            gCreate.textContent = 'CRIAR OU ENTRAR EM UMA FAZENDA NA NUVEM';
+            gCreate.textContent = 'CRIAR OU ENTRAR EM UMA FAZENDA';
             body.appendChild(gCreate);
 
             const createWrap = document.createElement('div');
@@ -2261,7 +2261,7 @@
             const createBtn = document.createElement('button');
             createBtn.type = 'button';
             createBtn.className = 'game-btn green';
-            createBtn.textContent = info.status === 'connecting' ? '⏳ Conectando...' : '🌱 Criar Fazenda na Nuvem';
+            createBtn.textContent = info.status === 'connecting' ? '⏳ Conectando...' : '🌱 Criar Fazenda';
             createBtn.disabled = info.status === 'connecting';
             createBtn.addEventListener('click', async () => {
               AUDIO.playClick();
