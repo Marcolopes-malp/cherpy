@@ -18,6 +18,7 @@
   "build": {
     "appId": "com.cherpy.valedourado",
     "productName": "Cherpy",
+    "afterPack": "scripts/afterPack.js",
     "directories": {
       "output": "dist",
       "buildResources": "build"
