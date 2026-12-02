@@ -1075,36 +1075,36 @@
       name: 'Estábulo',
       kind: 'barn',
       model: 'SmallBarn',
-      scale: 0.62,
+      scale: 0.68,
       size: [4, 4],
       capacity: 4,
       houses: 'barn',
       kitId: 'kit_barn',
       roam: 3.6,
-      wallTop: 1.9,
-      ridge: 3.1,
-      halfDepth: 1.9,
+      wallTop: 1.7,
+      ridge: 3.2,
+      halfDepth: 1.8,
       interactY: 2.0,
       cost: { gold: 700, items: [{ id: 'wood', qty: 90 }, { id: 'stone', qty: 30 }] },
-      desc: 'Celeiro pequeno para vacas, ovelhas e porcos. Cabem 4 animais.'
+      desc: 'Celeiro aconchegante para vacas, ovelhas e porcos. Cabem 4 animais nas baias.'
     },
     big_barn: {
       id: 'big_barn',
       name: 'Celeiro Grande',
       kind: 'barn',
       model: 'BigBarn',
-      scale: 0.70,
+      scale: 1.04,
       size: [6, 6],
       capacity: 10,
       houses: 'barn',
       kitId: 'kit_big_barn',
       roam: 4.4,
-      wallTop: 2.6,
-      ridge: 5.4,
-      halfDepth: 2.8,
+      wallTop: 2.45,
+      ridge: 4.75,
+      halfDepth: 2.7,
       interactY: 2.3,
       cost: { gold: 1600, items: [{ id: 'wood', qty: 160 }, { id: 'stone', qty: 60 }, { id: 'copper_ore', qty: 6 }] },
-      desc: 'Celeirão para o rebanho todo. Cabem 10 animais grandes.'
+      desc: 'Celeirão amplo para o rebanho todo. Cabem 10 animais grandes nas baias.'
     }
   };
 
@@ -1191,12 +1191,12 @@
   // De manhã a Marina pesca no píer, à tarde o Pedro atende no balcão e à noite todos se encontram na praça.
   const NPC_SCHEDULES = {
     pedro: [
-      { from: 360, to: 540, x: 57, y: 31, dir: 'down', label: 'Abrindo o Armazém' },
-      { from: 540, to: 720, x: 58, y: 30, dir: 'down', label: 'Atendendo no Balcão' },
-      { from: 720, to: 810, x: 45, y: 34, dir: 'right', label: 'Almoçando perto da Ponte' },
-      { from: 810, to: 1080, x: 58, y: 30, dir: 'down', label: 'Atendendo no Balcão' },
-      { from: 1080, to: 1320, x: 56, y: 35, dir: 'right', label: 'Conversando na Praça' },
-      { from: 1320, to: 1600, x: 57, y: 31, dir: 'down', label: 'Fechando o Armazém' }
+      { from: 360, to: 540, x: 56, y: 25, dir: 'up', label: 'Organizando as Gavetas de Sementes' },
+      { from: 540, to: 720, x: 58, y: 26, dir: 'up', label: 'Atendendo no Balcão da Vendinha' },
+      { from: 720, to: 840, x: 56, y: 27, dir: 'left', label: 'Arrumando as Prateleiras' },
+      { from: 840, to: 1080, x: 59, y: 26, dir: 'up', label: 'Atendendo no Balcão da Vendinha' },
+      { from: 1080, to: 1320, x: 57, y: 28, dir: 'down', label: 'Cuidando da Vitrine da Vendinha' },
+      { from: 1320, to: 1600, x: 59, y: 27, dir: 'down', label: 'Conferindo o Estoque da Vendinha' }
     ],
     marina: [
       { from: 360, to: 720, x: 48, y: 39, dir: 'right', label: 'Pescando na ponta do Píer' },
@@ -1242,9 +1242,9 @@
     pedro: {
       id: 'pedro',
       name: 'Pedro',
-      role: 'Comerciante do Armazém',
-      homeX: 57,
-      homeY: 31,
+      role: 'Atendente da Vendinha',
+      homeX: 58,
+      homeY: 26,
       shirtColor: '#2d6fa3',
       hairColor: '#5c381c',
       skinColor: '#f3c196',
@@ -1518,6 +1518,52 @@
     { id: 'chicken_4', species: 'chicken', name: 'Canela',     x: 62, y: 38, radius: 3.0 }
   ];
 
+  // Fazendeiros contratáveis na Vendinha do Pedro: colhem plantas maduras e replantam canteiros vazios em ritmo calmo
+  const FARM_HELPERS = [
+    {
+      id: 'ze',
+      name: 'Zé da Roça',
+      role: 'Ajudante de Lavoura',
+      cost: 650,
+      shirtColor: '#4b8646',
+      hairColor: '#5c3b1e',
+      skinColor: '#e8b88a',
+      walkSpeed: 1.15,
+      harvestTime: 3.4,
+      plantTime: 3.8,
+      restTime: 2.2,
+      bio: 'Trabalha em ritmo calmo, colhendo o que amadurece e plantando sementes do Baú ou Mochila nos canteiros vazios.'
+    },
+    {
+      id: 'rosa',
+      name: 'Rosa do Campo',
+      role: 'Ajudante de Lavoura',
+      cost: 1200,
+      shirtColor: '#3f76ad',
+      hairColor: '#7a3520',
+      skinColor: '#f3c69f',
+      walkSpeed: 1.24,
+      harvestTime: 3.0,
+      plantTime: 3.4,
+      restTime: 2.0,
+      bio: 'Dedicada na lavoura: divide as tarefas com a equipe para colher e replantar mais canteiros ao longo do dia.'
+    },
+    {
+      id: 'bento',
+      name: 'Bento da Colheita',
+      role: 'Mestre da Roça',
+      cost: 2000,
+      shirtColor: '#c98f30',
+      hairColor: '#3b2b20',
+      skinColor: '#d9a476',
+      walkSpeed: 1.32,
+      harvestTime: 2.7,
+      plantTime: 3.1,
+      restTime: 1.8,
+      bio: 'Veterano do vale: reforça o time para manter grandes plantações sempre colhidas e semeadas.'
+    }
+  ];
+
   const exportsObj = {
     TILE_SIZE,
     RENDER_SCALE,
@@ -1547,6 +1593,7 @@
     ANIMALS,
     ANIMAL_NAMES,
     FARM_ANIMALS_SPAWNS,
+    FARM_HELPERS,
     RANCH_BUILDINGS,
     SILO_CAPACITY,
     SHOP_STOCK,

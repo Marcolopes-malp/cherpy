@@ -146,8 +146,45 @@ function components(m, sample) {
 }
 
 // -------------------- Saída (mesmo formato de parte do models_nature.js) --------------------
+function encodeRawPart(pos, nrm, uv, col, idx) {
+  if (pos.length / 3 > 65535) throw new Error('Parte grande demais para índices de 16 bits');
+  let maxAbs = 0;
+  for (const v of pos) maxAbs = Math.max(maxAbs, Math.abs(v));
+  const scale = (maxAbs || 1) / 32767;
+  const P = Buffer.alloc(pos.length * 2),
+    N = Buffer.alloc(nrm.length),
+    U = Buffer.alloc(uv.length * 2),
+    C = Buffer.alloc(col.length),
+    I = Buffer.alloc(idx.length * 2);
+  pos.forEach((v, q) => P.writeInt16LE(Math.round(v / scale), q * 2));
+  nrm.forEach((v, q) => {
+    const s = Math.max(-127, Math.min(127, Math.round(v * 127)));
+    N[q] = s < 0 ? s + 256 : s;
+  });
+  uv.forEach((v, q) =>
+    U.writeUInt16LE(Math.round(Math.max(0, Math.min(1, v)) * 65535), q * 2)
+  );
+  col.forEach((v, q) => {
+    C[q] = Math.round(Math.max(0, Math.min(1, v)) * 255);
+  });
+  idx.forEach((v, q) => I.writeUInt16LE(v, q * 2));
+  return {
+    scale,
+    pos: P.toString('base64'),
+    nrm: N.toString('base64'),
+    uv: U.toString('base64'),
+    col: C.toString('base64'),
+    idx: I.toString('base64')
+  };
+}
+
 function encodePart(m, tris, colorOf, uvOverride) {
-  const map = new Map(), pos = [], nrm = [], uv = [], col = [], idx = [];
+  const map = new Map(),
+    pos = [],
+    nrm = [],
+    uv = [],
+    col = [],
+    idx = [];
   for (const t of tris) {
     for (let k = 0; k < 3; k++) {
       const i = m.idx[t + k];
@@ -155,24 +192,362 @@ function encodePart(m, tris, colorOf, uvOverride) {
         map.set(i, pos.length / 3);
         pos.push(m.pos[i * 3], m.pos[i * 3 + 1], m.pos[i * 3 + 2]);
         nrm.push(m.nrm[i * 3], m.nrm[i * 3 + 1], m.nrm[i * 3 + 2]);
-        uv.push(uvOverride ? uvOverride[0] : m.uv[i * 2], uvOverride ? uvOverride[1] : m.uv[i * 2 + 1]);
+        uv.push(
+          uvOverride ? uvOverride[0] : m.uv[i * 2],
+          uvOverride ? uvOverride[1] : m.uv[i * 2 + 1]
+        );
         const c = colorOf(i);
         col.push(c[0], c[1], c[2]);
       }
       idx.push(map.get(i));
     }
   }
-  if (pos.length / 3 > 65535) throw new Error('Parte grande demais para índices de 16 bits');
-  let maxAbs = 0;
-  for (const v of pos) maxAbs = Math.max(maxAbs, Math.abs(v));
-  const scale = (maxAbs || 1) / 32767;
-  const P = Buffer.alloc(pos.length * 2), N = Buffer.alloc(nrm.length), U = Buffer.alloc(uv.length * 2), C = Buffer.alloc(col.length), I = Buffer.alloc(idx.length * 2);
-  pos.forEach((v, q) => P.writeInt16LE(Math.round(v / scale), q * 2));
-  nrm.forEach((v, q) => { const s = Math.max(-127, Math.min(127, Math.round(v * 127))); N[q] = s < 0 ? s + 256 : s; });
-  uv.forEach((v, q) => U.writeUInt16LE(Math.round(Math.max(0, Math.min(1, v)) * 65535), q * 2));
-  col.forEach((v, q) => { C[q] = Math.round(Math.max(0, Math.min(1, v)) * 255); });
-  idx.forEach((v, q) => I.writeUInt16LE(v, q * 2));
-  return { scale, pos: P.toString('base64'), nrm: N.toString('base64'), uv: U.toString('base64'), col: C.toString('base64'), idx: I.toString('base64') };
+  return encodeRawPart(pos, nrm, uv, col, idx);
+}
+
+// Simplifica caixas chanfradas de 108 triângulos na caixa orientada exata de 12 triângulos
+function debevel108(pos, nrm, idx) {
+  if (idx.length !== 324) return null;
+  const dirs = [];
+  for (let t = 0; t < idx.length; t += 3) {
+    const i0 = idx[t] * 3,
+      i1 = idx[t + 1] * 3,
+      i2 = idx[t + 2] * 3;
+    const ax = pos[i1] - pos[i0],
+      ay = pos[i1 + 1] - pos[i0 + 1],
+      az = pos[i1 + 2] - pos[i0 + 2];
+    const bx = pos[i2] - pos[i0],
+      by = pos[i2 + 1] - pos[i0 + 1],
+      bz = pos[i2 + 2] - pos[i0 + 2];
+    const cx = ay * bz - az * by,
+      cy = az * bx - ax * bz,
+      cz = ax * by - ay * bx;
+    const area2 = Math.hypot(cx, cy, cz);
+    if (area2 < 1e-12) continue;
+    const nx = cx / area2,
+      ny = cy / area2,
+      nz = cz / area2;
+    let found = null;
+    for (const d of dirs) {
+      if (Math.abs(d.nx * nx + d.ny * ny + d.nz * nz) > 0.995) {
+        found = d;
+        break;
+      }
+    }
+    if (!found) {
+      found = { nx, ny, nz, area: 0 };
+      dirs.push(found);
+    }
+    found.area += area2;
+  }
+  dirs.sort((a, b) => b.area - a.area);
+  const axes = [];
+  for (const d of dirs) {
+    if (
+      axes.every(
+        (a) => Math.abs(a[0] * d.nx + a[1] * d.ny + a[2] * d.nz) < 0.15
+      )
+    ) {
+      axes.push([d.nx, d.ny, d.nz]);
+      if (axes.length === 3) break;
+    }
+  }
+  if (axes.length < 3) return null;
+  const u = axes[0];
+  let vx =
+      axes[1][0] -
+      (axes[1][0] * u[0] + axes[1][1] * u[1] + axes[1][2] * u[2]) * u[0],
+    vy =
+      axes[1][1] -
+      (axes[1][0] * u[0] + axes[1][1] * u[1] + axes[1][2] * u[2]) * u[1],
+    vz =
+      axes[1][2] -
+      (axes[1][0] * u[0] + axes[1][1] * u[1] + axes[1][2] * u[2]) * u[2];
+  const vl = Math.hypot(vx, vy, vz) || 1;
+  const v = [vx / vl, vy / vl, vz / vl];
+  const w = [
+    u[1] * v[2] - u[2] * v[1],
+    u[2] * v[0] - u[0] * v[2],
+    u[0] * v[1] - u[1] * v[0]
+  ];
+  const B = [u, v, w];
+  const min = [Infinity, Infinity, Infinity],
+    max = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < pos.length; i += 3) {
+    const px = pos[i],
+      py = pos[i + 1],
+      pz = pos[i + 2];
+    for (let k = 0; k < 3; k++) {
+      const p = px * B[k][0] + py * B[k][1] + pz * B[k][2];
+      if (p < min[k]) min[k] = p;
+      if (p > max[k]) max[k] = p;
+    }
+  }
+  const faces = [
+    {
+      n: [-u[0], -u[1], -u[2]],
+      c: [
+        [min[0], min[1], min[2]],
+        [min[0], min[1], max[2]],
+        [min[0], max[1], max[2]],
+        [min[0], max[1], min[2]]
+      ]
+    },
+    {
+      n: [u[0], u[1], u[2]],
+      c: [
+        [max[0], min[1], max[2]],
+        [max[0], min[1], min[2]],
+        [max[0], max[1], min[2]],
+        [max[0], max[1], max[2]]
+      ]
+    },
+    {
+      n: [-v[0], -v[1], -v[2]],
+      c: [
+        [min[0], min[1], min[2]],
+        [max[0], min[1], min[2]],
+        [max[0], min[1], max[2]],
+        [min[0], min[1], max[2]]
+      ]
+    },
+    {
+      n: [v[0], v[1], v[2]],
+      c: [
+        [min[0], max[1], max[2]],
+        [max[0], max[1], max[2]],
+        [max[0], max[1], min[2]],
+        [min[0], max[1], min[2]]
+      ]
+    },
+    {
+      n: [-w[0], -w[1], -w[2]],
+      c: [
+        [max[0], min[1], min[2]],
+        [min[0], min[1], min[2]],
+        [min[0], max[1], min[2]],
+        [max[0], max[1], min[2]]
+      ]
+    },
+    {
+      n: [w[0], w[1], w[2]],
+      c: [
+        [min[0], min[1], max[2]],
+        [max[0], min[1], max[2]],
+        [max[0], max[1], max[2]],
+        [min[0], max[1], max[2]]
+      ]
+    }
+  ];
+  const outPos = [],
+    outNrm = [],
+    outIdx = [];
+  for (const f of faces) {
+    const base = outPos.length / 3;
+    for (const lc of f.c) {
+      outPos.push(
+        lc[0] * u[0] + lc[1] * v[0] + lc[2] * w[0],
+        lc[0] * u[1] + lc[1] * v[1] + lc[2] * w[1],
+        lc[0] * u[2] + lc[1] * v[2] + lc[2] * w[2]
+      );
+      outNrm.push(f.n[0], f.n[1], f.n[2]);
+    }
+    outIdx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+  }
+  return { pos: outPos, nrm: outNrm, idx: outIdx };
+}
+
+const VENDINHA_ROOF_RE =
+  /^(Overlapping_green_shingle|Full_roof_interior_slope|Roof_ridge|Gable_oak_rake|Plaster_gable|Interior_ceiling|Interior_ceiling_beam)/;
+const VENDINHA_COLLIDER_RE =
+  /^(Front_wall_pier|Wall_below_window|Back_double_faced_wall|Left_double_faced_wall|Right_double_faced_wall|Facade_oak_post|Side_oak_post|Open_wooden_door|Trading_counter_cabinet|Trading_counter_top|Counter_inset|Low_left_shelf|Shelf_upright|Seed_drawer_cabinet)/;
+
+function convertVendinha(file) {
+  const b = fs.readFileSync(file);
+  if (b.readUInt32LE(0) !== 0x46546c67) throw new Error(`${file}: não é GLB`);
+  const jl = b.readUInt32LE(12);
+  const j = JSON.parse(b.subarray(20, 20 + jl).toString());
+  const bin = b.subarray(20 + jl + 8);
+  const acc = (i) => {
+    const a = j.accessors[i],
+      bv = j.bufferViews[a.bufferView];
+    const n = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4 }[a.type];
+    const T = {
+      5126: Float32Array,
+      5123: Uint16Array,
+      5125: Uint32Array,
+      5121: Uint8Array
+    }[a.componentType];
+    const o = (bv.byteOffset || 0) + (a.byteOffset || 0);
+    return new T(
+      bin.buffer.slice(
+        bin.byteOffset + o,
+        bin.byteOffset + o + a.count * n * T.BYTES_PER_ELEMENT
+      )
+    );
+  };
+  let oakSample = null;
+  if (j.images && j.images[0]) {
+    const bv = j.bufferViews[j.images[0].bufferView];
+    const imgBytes = bin.subarray(
+      bv.byteOffset || 0,
+      (bv.byteOffset || 0) + bv.byteLength
+    );
+    oakSample = sampler(decodePng(imgBytes));
+  }
+  const linToSrgb = (c) => Math.min(1, Math.pow(Math.max(0, c), 1 / 2.2) * 1.08);
+  const matColors = (j.materials || []).map((mat) => {
+    const pbr = mat.pbrMetallicRoughness || {};
+    if (pbr.baseColorTexture && oakSample) return { textured: true };
+    if (
+      mat.emissiveFactor &&
+      mat.emissiveFactor.some((v) => v > 0.1)
+    ) {
+      return {
+        rgb: mat.emissiveFactor.map((v) => Math.min(1, linToSrgb(v) * 1.12))
+      };
+    }
+    const bc = pbr.baseColorFactor || [0.8, 0.8, 0.8, 1];
+    return {
+      rgb: [linToSrgb(bc[0]), linToSrgb(bc[1]), linToSrgb(bc[2])],
+      alpha: bc[3] !== undefined ? bc[3] : 1,
+      blend: mat.alphaMode === 'BLEND'
+    };
+  });
+
+  // Posicionamento na vila: frente (+X original -> +Z do mundo via rotação +90° em Y)
+  // centrada em (VX + 30.85, VY + 5.18) com escala 6.15 para encaixar em SHOP (lx=28..33, ly=2..7, porta em 32,7)
+  const S = 6.15;
+  const CX = 30.85;
+  const CZ = 5.18;
+  const buckets = {
+    base: { pos: [], nrm: [], uv: [], col: [], idx: [] },
+    roof: { pos: [], nrm: [], uv: [], col: [], idx: [] },
+    collider: { pos: [], nrm: [], uv: [], col: [], idx: [] }
+  };
+
+  const pushToBucket = (bucket, posArr, nrmArr, idxArr, colorFn) => {
+    const base = bucket.pos.length / 3;
+    const nV = posArr.length / 3;
+    for (let i = 0; i < nV; i++) {
+      const xr = posArr[i * 3],
+        yr = posArr[i * 3 + 1],
+        zr = posArr[i * 3 + 2];
+      const nxr = nrmArr[i * 3],
+        nyr = nrmArr[i * 3 + 1],
+        nzr = nrmArr[i * 3 + 2];
+      bucket.pos.push(CX + zr * S, yr * S, CZ - xr * S);
+      bucket.nrm.push(nzr, nyr, -nxr);
+      bucket.uv.push(0.5, 0.5);
+      const c = colorFn(i);
+      bucket.col.push(c[0], c[1], c[2]);
+    }
+    for (let k = 0; k < idxArr.length; k++) {
+      bucket.idx.push(base + idxArr[k]);
+    }
+  };
+
+  for (const node of j.nodes) {
+    if (node.mesh === undefined) continue;
+    const mesh = j.meshes[node.mesh];
+    const name = node.name || mesh.name || '';
+    const isRoof = VENDINHA_ROOF_RE.test(name);
+    const isCollider = VENDINHA_COLLIDER_RE.test(name);
+    for (const p of mesh.primitives) {
+      const mc = matColors[p.material] || { rgb: [0.8, 0.8, 0.8] };
+      if (mc.blend && mc.alpha < 0.2) continue; // Vidro transparente da vitrine
+      const pos = acc(p.attributes.POSITION);
+      const nrm = acc(p.attributes.NORMAL);
+      const uv = p.attributes.TEXCOORD_0 !== undefined ? acc(p.attributes.TEXCOORD_0) : null;
+      const idx = acc(p.indices);
+
+      let avgCol = mc.rgb || [0.62, 0.42, 0.22];
+      if (mc.textured && oakSample && uv) {
+        let r = 0,
+          g = 0,
+          bl = 0;
+        const nV = pos.length / 3;
+        for (let i = 0; i < nV; i++) {
+          const s = oakSample(uv[i * 2], uv[i * 2 + 1]);
+          r += s[0];
+          g += s[1];
+          bl += s[2];
+        }
+        avgCol = [
+          linToSrgb(r / nV),
+          linToSrgb(g / nV),
+          linToSrgb(bl / nV)
+        ];
+      }
+
+      const simplified = idx.length === 324 ? debevel108(pos, nrm, idx) : null;
+      const targetBucket = isRoof ? buckets.roof : buckets.base;
+      if (simplified) {
+        pushToBucket(
+          targetBucket,
+          simplified.pos,
+          simplified.nrm,
+          simplified.idx,
+          () => avgCol
+        );
+      } else {
+        pushToBucket(targetBucket, pos, nrm, idx, (i) => {
+          if (mc.textured && oakSample && uv) {
+            const s = oakSample(uv[i * 2], uv[i * 2 + 1]);
+            return [linToSrgb(s[0]), linToSrgb(s[1]), linToSrgb(s[2])];
+          }
+          return avgCol;
+        });
+      }
+
+      if (isCollider) {
+        const colBox = simplified || debevel108(pos, nrm, idx);
+        if (colBox) {
+          pushToBucket(
+            buckets.collider,
+            colBox.pos,
+            colBox.nrm,
+            colBox.idx,
+            () => avgCol
+          );
+        } else {
+          pushToBucket(buckets.collider, pos, nrm, idx, () => avgCol);
+        }
+      }
+    }
+  }
+
+  console.log(
+    `vendinha     base ${buckets.base.idx.length / 3} tri • telhado ${buckets.roof.idx.length / 3} tri • colisor ${buckets.collider.idx.length / 3} tri`
+  );
+  return {
+    scale: S,
+    cx: CX,
+    cz: CZ,
+    parts: {
+      base: encodeRawPart(
+        buckets.base.pos,
+        buckets.base.nrm,
+        buckets.base.uv,
+        buckets.base.col,
+        buckets.base.idx
+      ),
+      roof: encodeRawPart(
+        buckets.roof.pos,
+        buckets.roof.nrm,
+        buckets.roof.uv,
+        buckets.roof.col,
+        buckets.roof.idx
+      ),
+      collider: encodeRawPart(
+        buckets.collider.pos,
+        buckets.collider.nrm,
+        buckets.collider.uv,
+        buckets.collider.col,
+        buckets.collider.idx
+      )
+    }
+  };
 }
 
 function convert(name, cfg, analyze) {
@@ -228,8 +603,18 @@ function main() {
   const analyze = process.argv.includes('--analisar');
   const models = {};
   for (const [name, cfg] of Object.entries(MODELS)) {
-    if (!fs.existsSync(path.join(SRC_DIR, name, 'model.glb'))) { console.log(`${name}: sem model.glb (pulei)`); continue; }
+    if (!fs.existsSync(path.join(SRC_DIR, name, 'model.glb'))) {
+      console.log(`${name}: sem model.glb (pulei)`);
+      continue;
+    }
     models[name] = convert(name, cfg, analyze);
+  }
+  const vendinhaPath = [
+    path.join(ROOT, 'Pacotes', 'vendinha.glb'),
+    path.join(SRC_DIR, 'vendinha', 'model.glb')
+  ].find((p) => fs.existsSync(p));
+  if (vendinhaPath) {
+    models.vendinha = convertVendinha(vendinhaPath);
   }
   const js = `// GERADO por scripts/build_tripo_models.js a partir de Pacotes/Tripo (modelos gerados na Tripo AI). Não editar à mão.
 // Partes no mesmo formato do models_nature.js; a textura de cada modelo fica em assets/tripo/<nome>.png

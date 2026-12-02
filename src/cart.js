@@ -67,6 +67,10 @@
   const GRAB_DIST = 1.0;     // distância máxima até o lugar de segurar os varais
   const STEP_LEN = 0.1;      // passo da varredura de colisão
   const PLAYER_BODY_R = 0.2; // o jogador como obstáculo da carroça solta
+  const CARGO_SLOTS = 6;     // 6 espaços na caçamba (2 colunas × 3 fileiras)
+  const SHIP_RANGE = 2.6;    // alcance da caçamba até a Caixa de Entregas
+  const ITEMS = DATA.ITEMS || {};
+  const TILES = DATA.TILES || {};
 
   // Na frente da casa da fazenda, logo abaixo da caixa de entregas, com os varais para o caminho
   const DEFAULT_POSE = { x: VX + 10.6, y: VY + 8.75, rot: Math.PI / 2 };
@@ -104,11 +108,26 @@
     return [dx * c + dy * s, -dx * s + dy * c];
   }
 
-  function createCart(pose = DEFAULT_POSE) {
-    return { x: pose.x, y: pose.y, rot: pose.rot, vx: 0, vy: 0, w: 0, spinL: 0, spinR: 0, odo: 0 };
+  function createCargoArray() {
+    return new Array(CARGO_SLOTS).fill(null);
   }
 
-  // Saves antigos ganham a carroça; números estragados voltam ao padrão
+  function createCart(pose = DEFAULT_POSE) {
+    return {
+      x: pose.x,
+      y: pose.y,
+      rot: pose.rot,
+      vx: 0,
+      vy: 0,
+      w: 0,
+      spinL: 0,
+      spinR: 0,
+      odo: 0,
+      cargo: createCargoArray()
+    };
+  }
+
+  // Saves antigos ganham a carroça; números estragados e slots inválidos voltam ao padrão
   function ensureCart(state) {
     let c = state.cart;
     if (!c || typeof c !== 'object' || !Number.isFinite(c.x) || !Number.isFinite(c.y)) {
@@ -118,6 +137,18 @@
     for (const k of ['vx', 'vy', 'w', 'spinL', 'spinR', 'odo']) {
       if (!Number.isFinite(c[k])) c[k] = 0;
     }
+    const cargo = createCargoArray();
+    if (Array.isArray(c.cargo)) {
+      for (let i = 0; i < CARGO_SLOTS && i < c.cargo.length; i++) {
+        const entry = c.cargo[i];
+        if (!entry || typeof entry !== 'object') continue;
+        const def = ITEMS[entry.id];
+        const qty = Math.floor(entry.qty);
+        if (!def || def.category === 'tool' || !Number.isFinite(qty) || qty <= 0) continue;
+        cargo[i] = { id: def.id, qty, quality: entry.quality > 0 ? 1 : 0 };
+      }
+    }
+    c.cargo = cargo;
     return c;
   }
 
@@ -312,13 +343,16 @@
     const df = dirX * f[0] + dirY * f[1];
     const dl = dirX * r[0] + dirY * r[1];
     const rCross = rx * dirY - ry * dirX;
-    const k = (df * df) / MASS_FWD + (dl * dl) / MASS_SIDE + (rCross * rCross) / INERTIA;
+    const loadW = cargoWeightFactor(cart);
+    const massFwd = MASS_FWD * (1 + loadW * 0.45);
+    const inertia = INERTIA * (1 + loadW * 0.35);
+    const k = (df * df) / massFwd + (dl * dl) / MASS_SIDE + (rCross * rCross) / inertia;
     const J = Math.min((target - vRel) / k, PUSH_FORCE * dt);
-    const dvf = (J * df) / MASS_FWD;
+    const dvf = (J * df) / massFwd;
     const dvl = (J * dl) / MASS_SIDE;
     cart.vx += f[0] * dvf + r[0] * dvl;
     cart.vy += f[1] * dvf + r[1] * dvl;
-    cart.w += (J * rCross) / INERTIA;
+    cart.w += (J * rCross) / inertia;
     return { impulse: J, x: cx, y: cy };
   }
 
@@ -362,8 +396,9 @@
   // Devolve a posição final do jogador e a força da batida (0 = nada).
   function stepHeld(state, cart, px, py, yaw, dt) {
     const prev = { x: cart.x, y: cart.y, rot: cart.rot };
+    const turnRate = getHeldTurnRate(cart);
     const diff = wrapAngle(rotForYaw(yaw) - cart.rot);
-    let dr = clamp(diff * TURN_GAIN, -TURN_RATE, TURN_RATE) * dt;
+    let dr = clamp(diff * TURN_GAIN, -turnRate, turnRate) * dt;
     if (Math.abs(dr) > Math.abs(diff)) dr = diff;
     const nrot = cart.rot + dr;
     const [tx, ty] = axleForHolder(px, py, nrot);
@@ -468,6 +503,194 @@
     return false;
   }
 
+  // -------------------- CARGA NA CAÇAMBA & ENTREGA --------------------
+
+  function cargoWeightFactor(cart) {
+    const cargo = cart && Array.isArray(cart.cargo) ? cart.cargo : null;
+    if (!cargo) return 0;
+    let slotsUsed = 0;
+    let totalQty = 0;
+    for (const slot of cargo) {
+      if (slot && slot.qty > 0) {
+        slotsUsed++;
+        totalQty += slot.qty;
+      }
+    }
+    if (!slotsUsed) return 0;
+    return clamp((slotsUsed / CARGO_SLOTS) * 0.7 + Math.min(1, totalQty / 24) * 0.3, 0, 1);
+  }
+
+  function getHeldSpeedMul(cart) {
+    return HELD_SPEED_MUL * (1 - cargoWeightFactor(cart) * 0.11);
+  }
+
+  function getHeldTurnRate(cart) {
+    return TURN_RATE * (1 - cargoWeightFactor(cart) * 0.14);
+  }
+
+  function canCarryItem(itemId) {
+    const def = ITEMS[itemId];
+    return !!(def && def.category !== 'tool');
+  }
+
+  function getCargoStats(state, cart = state && state.cart) {
+    const cargo = cart && Array.isArray(cart.cargo) ? cart.cargo : [];
+    let slotsUsed = 0;
+    let totalQty = 0;
+    let shippableSlots = 0;
+    let shippableQty = 0;
+    let totalGold = 0;
+    for (const slot of cargo) {
+      if (!slot || slot.qty <= 0 || !ITEMS[slot.id]) continue;
+      slotsUsed++;
+      totalQty += slot.qty;
+      if (STATE.isShippableItem(slot.id)) {
+        shippableSlots++;
+        shippableQty += slot.qty;
+        if (state) {
+          totalGold += STATE.getEffectiveSellPrice(state, slot.id, slot.quality || 0) * slot.qty;
+        }
+      }
+    }
+    return { slotsUsed, capacity: CARGO_SLOTS, totalQty, shippableSlots, shippableQty, totalGold };
+  }
+
+  function addCargoItem(state, itemId, qty = 1, quality = 0) {
+    const cart = ensureCart(state);
+    if (!canCarryItem(itemId) || !Number.isFinite(qty) || qty <= 0) {
+      return { ok: false, reason: 'invalid', message: 'Este item não pode ir na caçamba.' };
+    }
+    const q = quality > 0 ? 1 : 0;
+    const n = Math.floor(qty);
+    let target = cart.cargo.findIndex((s) => s && s.id === itemId && (s.quality || 0) === q);
+    if (target < 0) target = cart.cargo.findIndex((s) => !s);
+    if (target < 0) {
+      return { ok: false, reason: 'full', message: 'A caçamba da carroça está cheia!' };
+    }
+    if (cart.cargo[target]) cart.cargo[target].qty += n;
+    else cart.cargo[target] = { id: itemId, qty: n, quality: q };
+    return { ok: true, slotIndex: target, itemId, qty: n, quality: q };
+  }
+
+  function loadFromInventorySlot(state, invIndex, qty = null) {
+    const slot = state && Array.isArray(state.inventory) ? state.inventory[invIndex] : null;
+    if (!slot || slot.qty <= 0) return { ok: false, reason: 'empty', message: 'Nada selecionado para carregar.' };
+    if (!canCarryItem(slot.id)) {
+      return { ok: false, reason: 'tool', message: 'Ferramentas ficam com você!' };
+    }
+    const takeQty = qty === null ? slot.qty : Math.min(slot.qty, Math.max(1, Math.floor(qty)));
+    const quality = slot.quality || 0;
+    const added = addCargoItem(state, slot.id, takeQty, quality);
+    if (!added.ok) return added;
+    STATE.removeItemFromSlot(state, invIndex, takeQty);
+    return { ok: true, itemId: slot.id, qty: takeQty, quality, slotIndex: added.slotIndex };
+  }
+
+  function unloadToInventorySlot(state, cargoIndex, qty = null) {
+    const cart = ensureCart(state);
+    const slot = cart.cargo[cargoIndex];
+    if (!slot || slot.qty <= 0) return { ok: false, reason: 'empty' };
+    const takeQty = qty === null ? slot.qty : Math.min(slot.qty, Math.max(1, Math.floor(qty)));
+    const quality = slot.quality || 0;
+    if (!STATE.addItem(state, slot.id, takeQty, quality)) {
+      return { ok: false, reason: 'inventory_full', message: 'Mochila cheia!' };
+    }
+    slot.qty -= takeQty;
+    if (slot.qty <= 0) cart.cargo[cargoIndex] = null;
+    return { ok: true, itemId: slot.id, qty: takeQty, quality };
+  }
+
+  function unloadAllCargo(state) {
+    const cart = ensureCart(state);
+    let movedSlots = 0;
+    let movedItems = 0;
+    let blocked = false;
+    for (let i = 0; i < cart.cargo.length; i++) {
+      const slot = cart.cargo[i];
+      if (!slot) continue;
+      const res = unloadToInventorySlot(state, i);
+      if (res.ok) {
+        movedSlots++;
+        movedItems += res.qty;
+      } else if (res.reason === 'inventory_full') {
+        blocked = true;
+      }
+    }
+    if (!movedSlots) {
+      return {
+        ok: false,
+        reason: blocked ? 'inventory_full' : 'empty',
+        message: blocked ? 'Mochila cheia!' : 'A caçamba está vazia.'
+      };
+    }
+    return { ok: true, movedSlots, movedItems, partial: blocked };
+  }
+
+  function isCartNearShippingBin(state, cart = state && state.cart, maxDist = SHIP_RANGE) {
+    if (!state || !state.tiles || !cart) return null;
+    const bedMid = toWorld(cart.x, cart.y, cart.rot, 0, (GEOM.bedZ0 + GEOM.bedZ1) * 0.5);
+    const bedRear = toWorld(cart.x, cart.y, cart.rot, 0, GEOM.bedZ0);
+    const cx = Math.round(cart.x), cy = Math.round(cart.y);
+    const r = Math.ceil(maxDist) + 2;
+    let best = null;
+    for (let ty = Math.max(0, cy - r); ty <= Math.min(state.tiles.length - 1, cy + r); ty++) {
+      const row = state.tiles[ty];
+      for (let tx = Math.max(0, cx - r); tx <= Math.min(row.length - 1, cx + r); tx++) {
+        if (row[tx] !== TILES.SHIPPING_BIN) continue;
+        const d = Math.min(
+          Math.hypot(cart.x - tx, cart.y - ty),
+          Math.hypot(bedMid[0] - tx, bedMid[1] - ty),
+          Math.hypot(bedRear[0] - tx, bedRear[1] - ty)
+        );
+        if (d <= maxDist && (!best || d < best.dist)) best = { tx, ty, dist: d };
+      }
+    }
+    return best;
+  }
+
+  function shipCargo(state, opts = {}) {
+    const cart = ensureCart(state);
+    const nearBin = opts.skipRangeCheck ? isCartNearShippingBin(state, cart, 999) : isCartNearShippingBin(state, cart, opts.maxDist || SHIP_RANGE);
+    if (!opts.skipRangeCheck && !nearBin) {
+      return {
+        ok: false,
+        reason: 'far',
+        message: 'Leve a carroça para perto da Caixa de Entregas para descarregar.'
+      };
+    }
+    let slotsShipped = 0;
+    let itemCount = 0;
+    let totalGold = 0;
+    let nonEmpty = 0;
+    let keptCount = 0;
+    const shipped = [];
+    for (let i = 0; i < cart.cargo.length; i++) {
+      const entry = cart.cargo[i];
+      if (!entry || entry.qty <= 0) continue;
+      nonEmpty++;
+      const res = STATE.shipItemEntry(state, entry);
+      if (res.ok) {
+        slotsShipped++;
+        itemCount += res.qty;
+        totalGold += res.total;
+        shipped.push(res);
+        cart.cargo[i] = null;
+      } else {
+        keptCount++;
+      }
+    }
+    if (!slotsShipped) {
+      return {
+        ok: false,
+        reason: nonEmpty ? 'non_shippable' : 'empty',
+        message: nonEmpty
+          ? 'Os itens na caçamba não podem ser vendidos na Caixa de Entregas.'
+          : 'A caçamba da carroça está vazia.'
+      };
+    }
+    return { ok: true, slotsShipped, itemCount, totalGold, bin: nearBin, keptCount, shipped };
+  }
+
   const exportsObj = {
     GEOM,
     BODY_CIRCLES,
@@ -476,6 +699,8 @@
     HELD_SPEED_MUL,
     TURN_RATE,
     GRAB_DIST,
+    CARGO_SLOTS,
+    SHIP_RANGE,
     wrapAngle,
     forward,
     rightOf,
@@ -499,7 +724,18 @@
     release,
     findFreeSpot,
     settleCart,
-    isPointInCart
+    isPointInCart,
+    cargoWeightFactor,
+    getHeldSpeedMul,
+    getHeldTurnRate,
+    canCarryItem,
+    getCargoStats,
+    addCargoItem,
+    loadFromInventorySlot,
+    unloadToInventorySlot,
+    unloadAllCargo,
+    isCartNearShippingBin,
+    shipCargo
   };
 
   if (isNode) {

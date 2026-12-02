@@ -4,6 +4,7 @@
   const { DATA, WORLD, STATE, AUDIO, SPRITES } = root.ValeDourado;
   const RANCH = root.ValeDourado.RANCH;
   const CART = root.ValeDourado.CART;
+  const HORSE = root.ValeDourado.HORSE;
   const {
     TILE_SIZE,
     RENDER_SCALE,
@@ -26,6 +27,7 @@
     RANCH_BUILDINGS,
     SHOP_STOCK,
     SILO_CAPACITY,
+    FARM_HELPERS,
     getShopSeedIdsForSeason
   } = DATA;
 
@@ -97,10 +99,27 @@
   const INTERACT_REACH = 3.5;
 
   const SETTINGS_KEY = 'vale_dourado_settings_v1';
+  const elHudTip = document.getElementById('hud-tip');
+
+  function getDefaultSettings() {
+    return {
+      mouseSensitivity: 1.0,
+      invertY: false,
+      fpsLimit: DEFAULT_FPS_LIMIT,
+      showFps: true,
+      showHudTip: true,
+      renderScale: 1,
+      renderDistance: DEFAULT_RENDER_DISTANCE,
+      masterVolume: 1.0,
+      sfxVolume: 1.0,
+      ambienceVolume: 0.85
+    };
+  }
+
   const settings = loadSettings();
 
   function loadSettings() {
-    const defaults = { mouseSensitivity: 1.0, fpsLimit: DEFAULT_FPS_LIMIT, showFps: true, renderScale: 1, renderDistance: DEFAULT_RENDER_DISTANCE };
+    const defaults = getDefaultSettings();
     try {
       const raw = localStorage.getItem(SETTINGS_KEY);
       if (!raw) return defaults;
@@ -108,13 +127,32 @@
       if (parsed && typeof parsed.mouseSensitivity === 'number') {
         defaults.mouseSensitivity = Math.max(0.15, Math.min(2.5, parsed.mouseSensitivity));
       }
+      if (parsed && typeof parsed.invertY === 'boolean') defaults.invertY = parsed.invertY;
       if (parsed && FPS_LIMITS.includes(parsed.fpsLimit)) defaults.fpsLimit = parsed.fpsLimit;
       if (parsed && typeof parsed.showFps === 'boolean') defaults.showFps = parsed.showFps;
+      if (parsed && typeof parsed.showHudTip === 'boolean') defaults.showHudTip = parsed.showHudTip;
       if (parsed && RENDER_SCALES.includes(parsed.renderScale)) defaults.renderScale = parsed.renderScale;
       if (parsed && RENDER_DISTANCES.some((d) => d.value === parsed.renderDistance)) defaults.renderDistance = parsed.renderDistance;
+      if (parsed && typeof parsed.masterVolume === 'number') defaults.masterVolume = Math.max(0, Math.min(1, parsed.masterVolume));
+      if (parsed && typeof parsed.sfxVolume === 'number') defaults.sfxVolume = Math.max(0, Math.min(1, parsed.sfxVolume));
+      if (parsed && typeof parsed.ambienceVolume === 'number') defaults.ambienceVolume = Math.max(0, Math.min(1, parsed.ambienceVolume));
     } catch (_) {}
     return defaults;
   }
+
+  function applyAudioAndHudSettings() {
+    if (AUDIO && typeof AUDIO.setVolumes === 'function') {
+      AUDIO.setVolumes({
+        master: settings.masterVolume,
+        sfx: settings.sfxVolume,
+        ambience: settings.ambienceVolume
+      });
+    }
+    if (elHudTip) {
+      elHudTip.classList.toggle('hidden', !settings.showHudTip);
+    }
+  }
+  applyAudioAndHudSettings();
 
   function saveSettings() {
     try {
@@ -178,13 +216,16 @@
     particles3D: [],
     floatingTexts: [],
     ambientFlakes: [],
-    activeModal: null, // null | 'pause' | 'bag' | 'shop' | 'craft' | 'journal' | 'shipping' | 'sleep' | 'summary' | 'help' | 'studio'
+    activeModal: null, // null | 'pause' | 'bag' | 'shop' | 'craft' | 'journal' | 'shipping' | 'cart' | 'helper' | 'sleep' | 'summary' | 'help' | 'studio'
+    pauseTab: 'geral',
     shopTab: 'buy',
+    shopCategory: 'all',
     bagSelectedIdx: null,
     activeNpcId: null,
     fishing: null,
     passingOut: false,
     npcTimers: { pedro: 2, marina: 3, luna: 1.5 },
+    helperNav: {},
     // Carroça de mão (o renderer lê cartHeld / cartLift / cartHandBob / cartEffort)
     cartHeld: false,
     cartLift: 0,        // 0 = varais no chão, 1 = nas mãos
@@ -198,7 +239,12 @@
     cartRattle: 0,
     cartDropPending: false,
     cartSettleTimer: 0,
-    cartSteerYaw: 0     // direção da carroça no modo 2D (sem mouse)
+    cartSteerYaw: 0,    // direção da carroça no modo 2D (sem mouse)
+    // Cavalo (montaria + atrelagem da carroça)
+    horseMounted: false,
+    horseStepped: false,
+    horseHoofAcc: 0,
+    horseSettleTimer: 0
   };
 
   function loadOrInitState() {
@@ -210,26 +256,159 @@
     return withCart(loaded || STATE.createNewGameState());
   }
 
-  // Todo jogo tem a carroça de mão (saves antigos ganham uma na frente da casa)
+  // Todo jogo tem a carroça de mão e o cavalo (saves antigos ganham ambos perto da casa)
   function withCart(st) {
+    if (STATE.ensureHelpers) STATE.ensureHelpers(st);
     if (CART) {
       CART.ensureCart(st);
       CART.settleCart(st, st.cart);
     }
+    if (HORSE) {
+      HORSE.ensureHorse(st);
+      if (st.horse.hitched && (!CART || !st.cart)) st.horse.hitched = false;
+      HORSE.settleHorse(st, st.horse);
+      if (st.horse.hitched && CART && st.cart) {
+        HORSE.stepHitchedCart(st, st.horse, st.cart, 0);
+      }
+    }
     return st;
+  }
+
+  function serializeCurrentState(opts) {
+    const previewTime = runtime && runtime.photo ? state.timeMinutes : null;
+    if (previewTime !== null) state.timeMinutes = runtime.photo.realTime;
+    const raw = STATE.serializeState(state, opts);
+    if (previewTime !== null) state.timeMinutes = previewTime;
+    return raw;
   }
 
   function saveGame(silent = true) {
     try {
-      const previewTime = runtime && runtime.photo ? state.timeMinutes : null;
-      if (previewTime !== null) state.timeMinutes = runtime.photo.realTime;
-      localStorage.setItem(STATE.SAVE_KEY, STATE.serializeState(state));
-      if (previewTime !== null) state.timeMinutes = previewTime;
+      const compact = serializeCurrentState({ compact: true });
+      localStorage.setItem(STATE.SAVE_KEY, compact);
       if (!silent) showToast('Progresso salvo no navegador!');
-    } catch (_) {
-      if (!silent) showToast('Não foi possível salvar no armazenamento local.');
+      return { ok: true };
+    } catch (err) {
+      try {
+        localStorage.removeItem(STATE.SAVE_KEY);
+        localStorage.setItem(STATE.SAVE_KEY, serializeCurrentState({ compact: true }));
+        if (!silent) showToast('Progresso salvo no navegador!');
+        return { ok: true };
+      } catch (err2) {
+        const reason = (err2 && err2.name) || (err && err.name) || 'Erro';
+        if (typeof console !== 'undefined' && console.warn) console.warn('Falha ao salvar no localStorage:', err2 || err);
+        if (!silent) showToast(`Não foi possível salvar no navegador (${reason}). Use "Exportar Save".`);
+        return { ok: false, reason };
+      }
     }
   }
+
+  function exportSaveToFile() {
+    try {
+      const raw = serializeCurrentState({ compact: true });
+      const blob = new Blob([raw], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `cherpy-save-ano${state.year || 1}-dia${state.dayTotal || 1}.json`;
+      a.style.display = 'none';
+      if (document.body) document.body.appendChild(a);
+      a.click();
+      setTimeout(() => {
+        if (a.parentNode) a.parentNode.removeChild(a);
+        URL.revokeObjectURL(url);
+      }, 1500);
+      AUDIO.playCoin();
+      showToast('💾 Save exportado (.json)!');
+      return true;
+    } catch (_) {
+      showToast('Não foi possível exportar o arquivo de save.');
+      return false;
+    }
+  }
+
+  function applyImportedSave(raw) {
+    const text = typeof raw === 'string' ? raw.replace(/^\uFEFF/, '').trim() : '';
+    const loaded = STATE.deserializeState(text);
+    if (!loaded) {
+      return { ok: false, message: 'Arquivo de save inválido ou formato não reconhecido.' };
+    }
+    dismountHorse(true);
+    releaseCart(true);
+    state = withCart(loaded);
+    if (WORLD.syncPlacedBuildings) WORLD.syncPlacedBuildings(state);
+    runtime.npcNav = {};
+    runtime.helperNav = {};
+    runtime.fishing = null;
+    runtime.buildPreview = null;
+    runtime.targetTile3D = null;
+    runtime.cam.smoothX = state.player.x;
+    runtime.cam.smoothZ = state.player.y;
+    const saved = saveGame(true);
+    renderHud();
+    renderHotbar();
+    AUDIO.playHarvest();
+    const season = STATE.getSeasonName(state);
+    if (saved.ok) {
+      showToast(`📂 Save importado e salvo! ${season}, Dia ${state.dayOfSeason} (Ano ${state.year}) • ${state.gold}g`);
+    } else {
+      showToast(`📂 Save carregado (${season}, Dia ${state.dayOfSeason}), mas o navegador bloqueou o armazenamento local (${saved.reason}).`);
+    }
+    if (Array.isArray(state.migrationNotes) && state.migrationNotes.length) {
+      for (const note of state.migrationNotes) showToast(note);
+      delete state.migrationNotes;
+    }
+    return { ok: true, persisted: saved.ok, reason: saved.reason };
+  }
+
+  function promptImportSaveFile(onDone) {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.json,.txt,application/json,text/plain';
+    input.style.display = 'none';
+    const cleanup = () => {
+      if (input.parentNode) input.parentNode.removeChild(input);
+    };
+    input.addEventListener('cancel', cleanup);
+    input.addEventListener('change', () => {
+      const file = input.files && input.files[0];
+      cleanup();
+      if (!file) return;
+      const finish = (text) => {
+        const res = applyImportedSave(text);
+        if (!res.ok) {
+          showToast(`✖ ${res.message}`);
+          if (onDone) onDone(res);
+          return;
+        }
+        if (onDone) onDone(res);
+      };
+      if (typeof file.text === 'function') {
+        file.text().then(finish).catch(() => {
+          const errRes = { ok: false, message: 'Não foi possível ler o arquivo selecionado.' };
+          showToast(`✖ ${errRes.message}`);
+          if (onDone) onDone(errRes);
+        });
+      } else if (typeof FileReader !== 'undefined') {
+        const reader = new FileReader();
+        reader.onload = () => finish(String(reader.result || ''));
+        reader.onerror = () => {
+          const errRes = { ok: false, message: 'Não foi possível ler o arquivo selecionado.' };
+          showToast(`✖ ${errRes.message}`);
+          if (onDone) onDone(errRes);
+        };
+        reader.readAsText(file);
+      }
+    });
+    if (document.body) document.body.appendChild(input);
+    input.click();
+  }
+
+  root.ValeDourado.GAME_SAVE = {
+    saveGame,
+    exportSave: exportSaveToFile,
+    importSaveText: applyImportedSave
+  };
 
   function showToast(msg) {
     const div = document.createElement('div');
@@ -486,16 +665,21 @@
     }
   }
 
-  function cycleCameraMode() {
-    if (!renderer3d) return;
-    runtime.cam.mode = runtime.cam.mode === 'first' ? 'orbit' : 'first';
-    if (runtime.cam.mode === 'first') {
+  function setCameraMode(mode) {
+    if (mode !== '2d' && !renderer3d) return;
+    runtime.cam.mode = mode;
+    if (mode === 'first') {
       runtime.cam.pitch = Math.max(-1.52, Math.min(1.52, runtime.cam.pitch));
-    } else {
+    } else if (mode === 'orbit') {
       runtime.cam.pitch = -0.46;
     }
     syncCameraAngles();
     updateCameraHud();
+  }
+
+  function cycleCameraMode() {
+    if (!renderer3d) return;
+    setCameraMode(runtime.cam.mode === 'first' ? 'orbit' : 'first');
     showToast(runtime.cam.mode === 'first' ? 'Perspectiva: 1ª Pessoa' : 'Perspectiva: 3ª Pessoa (F5)');
   }
 
@@ -1008,6 +1192,7 @@
     elModalContent.innerHTML = '';
     elModalFooter.innerHTML = '';
     elModalFooter.classList.add('hidden');
+    elModalOverlay.classList.toggle('modal-fullscreen-menu', type === 'pause' || type === 'shop');
     elModalOverlay.classList.remove('hidden');
   }
 
@@ -1015,328 +1200,746 @@
     runtime.activeModal = null;
     runtime.bagSelectedIdx = null;
     runtime.studioState = null;
+    elModalOverlay.classList.remove('modal-fullscreen-menu');
     elModalOverlay.classList.add('hidden');
     if (resumeGameplay) {
       requestGameplayPointerLock();
     }
   }
 
-  function openPauseMenu() {
-    openModal('pause', '⏸️ Jogo Pausado');
+  const PAUSE_TABS = [
+    { id: 'geral',     icon: '⚙️', label: 'Geral',            desc: 'Câmera, interface e atalhos rápidos do jogo' },
+    { id: 'controles', icon: '🎮', label: 'Controles',        desc: 'Sensibilidade do mouse, eixo vertical e mapa de teclas' },
+    { id: 'som',       icon: '🔊', label: 'Som',              desc: 'Volume geral, efeitos sonoros e ambiente do vale' },
+    { id: 'graficos',  icon: '🖥️', label: 'Gráficos',         desc: 'Taxa de quadros, resolução 3D e distância de visão' },
+    { id: 'save',      icon: '💾', label: 'Save & Progresso', desc: 'Salvar no navegador, exportar/importar backup .json' }
+  ];
 
-    const wrap = document.createElement('div');
-    wrap.className = 'pause-menu-stack';
+  function openPauseMenu(tabId) {
+    const activeTab = PAUSE_TABS.some((t) => t.id === tabId)
+      ? tabId
+      : (PAUSE_TABS.some((t) => t.id === runtime.pauseTab) ? runtime.pauseTab : 'geral');
+    runtime.pauseTab = activeTab;
+    openModal('pause', '⏸️ Jogo Pausado — Configurações');
+
+    const shell = document.createElement('div');
+    shell.className = 'vg-menu-shell';
+
+    // -------- BARRA LATERAL (MENU DE VIDEOGAME) --------
+    const sidebar = document.createElement('aside');
+    sidebar.className = 'vg-sidebar';
+
+    const brand = document.createElement('div');
+    brand.className = 'vg-brand';
+    brand.innerHTML = `
+      <div class="vg-brand-title">🌾 CHERPY</div>
+      <div class="vg-brand-sub">Vale Dourado • Menu Principal</div>
+    `;
+    sidebar.appendChild(brand);
 
     const resumeBtn = document.createElement('button');
     resumeBtn.type = 'button';
-    resumeBtn.className = 'game-btn green pause-resume-btn';
-    resumeBtn.textContent = '▶️ Voltar ao Jogo (Capturar Mouse)';
+    resumeBtn.className = 'game-btn green vg-resume-btn';
+    resumeBtn.textContent = '▶ Continuar Jogo';
     resumeBtn.addEventListener('click', () => {
       AUDIO.playClick();
       closeModal(true);
     });
-    wrap.appendChild(resumeBtn);
+    sidebar.appendChild(resumeBtn);
 
-    const sensCard = document.createElement('div');
-    sensCard.className = 'sensitivity-card';
+    const navLabel = document.createElement('div');
+    navLabel.className = 'vg-section-eyebrow';
+    navLabel.textContent = 'CONFIGURAÇÕES';
+    sidebar.appendChild(navLabel);
 
-    const sensHeader = document.createElement('div');
-    sensHeader.className = 'sensitivity-header';
-    const sensLabel = document.createElement('span');
-    sensLabel.textContent = '🎯 Sensibilidade do Mouse';
-    const sensVal = document.createElement('span');
-    sensVal.textContent = `${Math.round(settings.mouseSensitivity * 100)}%`;
-    sensHeader.appendChild(sensLabel);
-    sensHeader.appendChild(sensVal);
-    sensCard.appendChild(sensHeader);
-
-    const sliderRow = document.createElement('div');
-    sliderRow.className = 'sensitivity-slider-row';
-    const slider = document.createElement('input');
-    slider.type = 'range';
-    slider.min = '15';
-    slider.max = '250';
-    slider.step = '5';
-    slider.value = String(Math.round(settings.mouseSensitivity * 100));
-    slider.addEventListener('input', () => {
-      settings.mouseSensitivity = Number(slider.value) / 100;
-      sensVal.textContent = `${Math.round(settings.mouseSensitivity * 100)}%`;
-      saveSettings();
-    });
-
-    const resetSensBtn = document.createElement('button');
-    resetSensBtn.type = 'button';
-    resetSensBtn.className = 'game-btn secondary';
-    resetSensBtn.style.padding = '4px 8px';
-    resetSensBtn.style.fontSize = '11px';
-    resetSensBtn.textContent = 'Padrão (100%)';
-    resetSensBtn.addEventListener('click', () => {
-      AUDIO.playClick();
-      settings.mouseSensitivity = 1.0;
-      slider.value = '100';
-      sensVal.textContent = '100%';
-      saveSettings();
-    });
-
-    sliderRow.appendChild(slider);
-    sliderRow.appendChild(resetSensBtn);
-    sensCard.appendChild(sliderRow);
-    wrap.appendChild(sensCard);
-
-    // Limite de FPS + contador
-    const fpsCard = document.createElement('div');
-    fpsCard.className = 'sensitivity-card';
-    const fpsHeader = document.createElement('div');
-    fpsHeader.className = 'sensitivity-header';
-    const fpsLabel = document.createElement('span');
-    fpsLabel.textContent = '⚡ Limite de FPS';
-    const fpsVal = document.createElement('span');
-    fpsVal.textContent = `${settings.fpsLimit} FPS`;
-    fpsHeader.appendChild(fpsLabel);
-    fpsHeader.appendChild(fpsVal);
-    fpsCard.appendChild(fpsHeader);
-
-    const fpsRow = document.createElement('div');
-    fpsRow.className = 'fps-option-row';
-    const fpsButtons = [];
-    for (const limit of FPS_LIMITS) {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = `game-btn secondary${settings.fpsLimit === limit ? ' active' : ''}`;
-      b.textContent = String(limit);
-      b.addEventListener('click', () => {
+    const navList = document.createElement('nav');
+    navList.className = 'vg-nav-list';
+    const navButtons = {};
+    for (let i = 0; i < PAUSE_TABS.length; i++) {
+      const tab = PAUSE_TABS[i];
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `vg-nav-item${tab.id === activeTab ? ' active' : ''}`;
+      btn.innerHTML = `<span class="vg-nav-icon">${tab.icon}</span><span class="vg-nav-text">${tab.label}</span><span class="vg-nav-key">${i + 1}</span>`;
+      btn.addEventListener('click', () => {
         AUDIO.playClick();
-        settings.fpsLimit = limit;
-        fpsVal.textContent = `${limit} FPS`;
-        for (const other of fpsButtons) other.classList.toggle('active', other === b);
-        saveSettings();
+        if (runtime.pauseTab !== tab.id) {
+          runtime.pauseTab = tab.id;
+          renderStage(tab.id);
+        }
       });
-      fpsButtons.push(b);
-      fpsRow.appendChild(b);
+      navButtons[tab.id] = btn;
+      navList.appendChild(btn);
     }
-    const fpsToggle = document.createElement('button');
-    fpsToggle.type = 'button';
-    fpsToggle.className = 'game-btn secondary';
-    const fpsToggleLabel = () => (settings.showFps ? '👁️ Esconder contador (F3)' : '👁️ Mostrar contador (F3)');
-    fpsToggle.textContent = fpsToggleLabel();
-    fpsToggle.addEventListener('click', () => {
-      AUDIO.playClick();
-      toggleFpsCounter();
-      fpsToggle.textContent = fpsToggleLabel();
-    });
-    fpsRow.appendChild(fpsToggle);
-    fpsCard.appendChild(fpsRow);
+    sidebar.appendChild(navList);
 
-    const resHeader = document.createElement('div');
-    resHeader.className = 'sensitivity-header';
-    resHeader.textContent = '🖥️ Resolução 3D (menor = mais FPS)';
-    fpsCard.appendChild(resHeader);
-    const resRow = document.createElement('div');
-    resRow.className = 'fps-option-row';
-    const resButtons = [];
-    for (const scale of RENDER_SCALES) {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = `game-btn secondary${settings.renderScale === scale ? ' active' : ''}`;
-      b.textContent = `${Math.round(scale * 100)}%`;
-      b.addEventListener('click', () => {
-        AUDIO.playClick();
-        settings.renderScale = scale;
-        for (const other of resButtons) other.classList.toggle('active', other === b);
-        saveSettings();
-        resizeCanvas();
-      });
-      resButtons.push(b);
-      resRow.appendChild(b);
-    }
-    fpsCard.appendChild(resRow);
-
-    // Distância de renderização: o que fica além dela some na névoa e nem vai para a GPU
-    const distHeader = document.createElement('div');
-    distHeader.className = 'sensitivity-header';
-    distHeader.textContent = '🌲 Distância de renderização (menor = mais FPS)';
-    fpsCard.appendChild(distHeader);
-    const distRow = document.createElement('div');
-    distRow.className = 'fps-option-row';
-    const distButtons = [];
-    for (const opt of RENDER_DISTANCES) {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = `game-btn secondary${settings.renderDistance === opt.value ? ' active' : ''}`;
-      b.textContent = opt.label;
-      b.title = `${opt.value} blocos`;
-      b.addEventListener('click', () => {
-        AUDIO.playClick();
-        settings.renderDistance = opt.value;
-        runtime.renderDistance = opt.value;
-        for (const other of distButtons) other.classList.toggle('active', other === b);
-        saveSettings();
-      });
-      distButtons.push(b);
-      distRow.appendChild(b);
-    }
-    fpsCard.appendChild(distRow);
-    const fpsNote = document.createElement('div');
-    fpsNote.style.fontSize = '11px';
-    fpsNote.style.opacity = '0.8';
-    fpsNote.textContent = 'O navegador não passa da taxa de atualização do seu monitor (ex.: 60Hz = 60 FPS).';
-    fpsCard.appendChild(fpsNote);
-    wrap.appendChild(fpsCard);
-
-    const quickGrid = document.createElement('div');
-    quickGrid.className = 'pause-quick-grid';
-
-    const quickItems = [
-      ['🎒 Mochila (I)', () => openBagModal()],
-      ['🔨 Fabricar (C)', () => openCraftModal()],
-      ['📖 Diário (Tab)', () => openJournalModal()],
-      ['🎲 Estúdio 3D (G)', () => openStudioModal()],
-      [AUDIO.muted ? '🔇 Ativar Som (M)' : '🔊 Silenciar Som (M)', (btnEl) => {
-        AUDIO.toggleMute();
-        btnEl.textContent = AUDIO.muted ? '🔇 Ativar Som (M)' : '🔊 Silenciar Som (M)';
-        renderHud();
-      }],
-      ['❓ Controles e Guia (H)', () => openHelpModal()]
-    ];
-
-    for (const [label, fn] of quickItems) {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'game-btn secondary';
-      b.textContent = label;
-      b.addEventListener('click', () => {
-        AUDIO.playClick();
-        fn(b);
-      });
-      quickGrid.appendChild(b);
-    }
-    wrap.appendChild(quickGrid);
-    wrap.appendChild(buildSaveTransferCard());
-
-    elModalContent.appendChild(wrap);
-  }
-
-  // -------------------- LEVAR O SAVE PARA OUTRO PC (exportar/importar .json) --------------------
-  // O save mora no localStorage do navegador. Exportar baixa o último save gravado (escrivaninha/cama),
-  // importar valida e migra o arquivo como um load normal e só então substitui o jogo atual.
-  function saveLabel(st) {
-    const season = (DATA.SEASONS || [])[st.seasonIndex] || 'Estação';
-    return `Ano ${st.year || 1}, ${season} dia ${st.dayOfSeason || 1}`;
-  }
-
-  // Só lê o cabeçalho do save gravado (sem migrar o mundo inteiro)
-  function peekStoredSave() {
-    try {
-      const raw = localStorage.getItem(STATE.SAVE_KEY);
-      const parsed = raw ? JSON.parse(raw) : null;
-      return parsed && Array.isArray(parsed.inventory) ? { raw, saved: parsed } : null;
-    } catch (_) {
-      return null;
-    }
-  }
-
-  function exportSaveFile() {
-    const { raw, saved } = peekStoredSave() || {};
-    if (!saved) {
-      showToast('Ainda não há save: use a escrivaninha ou durma na cama primeiro.');
-      return;
-    }
-    const slug = `ano${saved.year || 1}-${(DATA.SEASONS || [])[saved.seasonIndex] || 'estacao'}-dia${saved.dayOfSeason || 1}`
-      .toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
-    const url = URL.createObjectURL(new Blob([raw], { type: 'application/json' }));
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `vale-dourado-${slug}.json`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    showToast(`Save exportado (${saveLabel(saved)}).`);
-  }
-
-  function importSaveFile(file) {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const loaded = STATE.deserializeState(String(reader.result || ''));
-      if (!loaded) {
-        showToast('Esse arquivo não é um save válido do Vale Dourado.');
-        return;
-      }
-      releaseCart(true);
-      state = withCart(loaded);
-      saveGame(true);
-      closeModal();
-      renderHud();
-      renderHotbar();
-      AUDIO.playCoin();
-      showToast(`Save importado: ${saveLabel(state)}. Bem-vindo de volta!`);
+    const statusCard = document.createElement('div');
+    statusCard.className = 'vg-status-card';
+    const updateStatusCard = () => {
+      const loc = getLocationName(Math.round(state.player.x), Math.round(state.player.y));
+      statusCard.innerHTML = `
+        <div class="vg-status-loc">📍 ${loc}</div>
+        <div class="vg-status-meta">${STATE.getSeasonName(state)}, Dia ${state.dayOfSeason} • Ano ${state.year}</div>
+        <div class="vg-status-stats">
+          <span>🪙 ${state.gold}g</span>
+          <span>⚡ ${Math.round(state.player.energy)}/${state.player.maxEnergy}</span>
+        </div>
+      `;
     };
-    reader.onerror = () => showToast('Não foi possível ler o arquivo.');
-    reader.readAsText(file);
-  }
+    updateStatusCard();
+    sidebar.appendChild(statusCard);
 
-  function buildSaveTransferCard() {
-    const card = document.createElement('div');
-    card.className = 'sensitivity-card';
-    const header = document.createElement('div');
-    header.className = 'sensitivity-header';
-    header.textContent = '💾 Levar o save para outro PC';
-    card.appendChild(header);
+    const sideFooter = document.createElement('div');
+    sideFooter.className = 'vg-side-hint';
+    sideFooter.textContent = 'ESC voltar ao jogo • 1–5 trocar aba';
+    sidebar.appendChild(sideFooter);
 
-    const row = document.createElement('div');
-    row.className = 'save-transfer-row';
+    // -------- ÁREA PRINCIPAL (CONTEÚDO DA ABA) --------
+    const stage = document.createElement('section');
+    stage.className = 'vg-stage';
 
-    const exportBtn = document.createElement('button');
-    exportBtn.type = 'button';
-    exportBtn.className = 'game-btn secondary';
-    exportBtn.textContent = '⬇️ Exportar save (.json)';
-    exportBtn.addEventListener('click', () => {
-      AUDIO.playClick();
-      exportSaveFile();
-    });
+    // Helpers de linha de configuração estilo videogame
+    function makeSettingRow(title, desc, controlEl) {
+      const row = document.createElement('div');
+      row.className = 'vg-setting-row';
+      const info = document.createElement('div');
+      info.className = 'vg-setting-info';
+      const t = document.createElement('div');
+      t.className = 'vg-setting-title';
+      t.textContent = title;
+      info.appendChild(t);
+      if (desc) {
+        const d = document.createElement('div');
+        d.className = 'vg-setting-desc';
+        d.textContent = desc;
+        info.appendChild(d);
+      }
+      const ctrl = document.createElement('div');
+      ctrl.className = 'vg-setting-control';
+      ctrl.appendChild(controlEl);
+      row.appendChild(info);
+      row.appendChild(ctrl);
+      return row;
+    }
 
-    const fileInput = document.createElement('input');
-    fileInput.type = 'file';
-    fileInput.accept = '.json,application/json';
-    fileInput.style.display = 'none';
-    fileInput.addEventListener('change', () => {
-      const file = fileInput.files && fileInput.files[0];
-      if (file) importSaveFile(file);
-      fileInput.value = '';
-    });
+    function makeToggleControl(isOn, onLabel, offLabel, onToggle) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      const sync = (val) => {
+        btn.className = `vg-toggle-btn${val ? ' on' : ''}`;
+        btn.textContent = val ? onLabel : offLabel;
+      };
+      let current = !!isOn;
+      sync(current);
+      btn.addEventListener('click', () => {
+        AUDIO.playClick();
+        current = !current;
+        sync(current);
+        onToggle(current, btn, sync);
+      });
+      return { el: btn, sync };
+    }
 
-    // Importar substitui o jogo atual: o primeiro clique pede confirmação, o segundo abre o arquivo
-    const importBtn = document.createElement('button');
-    importBtn.type = 'button';
-    importBtn.className = 'game-btn secondary';
-    importBtn.textContent = '⬆️ Importar save';
-    importBtn.addEventListener('click', () => {
-      AUDIO.playClick();
-      if (importBtn.dataset.confirm !== '1') {
-        importBtn.dataset.confirm = '1';
-        importBtn.classList.replace('secondary', 'danger');
-        importBtn.textContent = '⚠️ Substituir o jogo atual? Clique de novo';
+    function makeSliderControl({ min, max, step, value, format, onInput, resetValue, resetLabel }) {
+      const box = document.createElement('div');
+      box.className = 'vg-slider-box';
+      const range = document.createElement('input');
+      range.type = 'range';
+      range.min = String(min);
+      range.max = String(max);
+      range.step = String(step);
+      range.value = String(value);
+      const badge = document.createElement('span');
+      badge.className = 'vg-value-badge';
+      badge.textContent = format(value);
+      range.addEventListener('input', () => {
+        const v = Number(range.value);
+        badge.textContent = format(v);
+        onInput(v);
+      });
+      box.appendChild(range);
+      box.appendChild(badge);
+      if (resetValue !== undefined) {
+        const resetBtn = document.createElement('button');
+        resetBtn.type = 'button';
+        resetBtn.className = 'vg-mini-reset';
+        resetBtn.textContent = resetLabel || 'Padrão';
+        resetBtn.addEventListener('click', () => {
+          AUDIO.playClick();
+          range.value = String(resetValue);
+          badge.textContent = format(resetValue);
+          onInput(resetValue);
+        });
+        box.appendChild(resetBtn);
+      }
+      return { el: box, range, badge };
+    }
+
+    function makeSegmentedControl(options, currentVal, onChange) {
+      const group = document.createElement('div');
+      group.className = 'vg-segment-group';
+      const btns = [];
+      for (const opt of options) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = `vg-segment-btn${opt.value === currentVal ? ' active' : ''}`;
+        b.textContent = opt.label;
+        if (opt.title) b.title = opt.title;
+        if (opt.disabled) b.disabled = true;
+        b.addEventListener('click', () => {
+          AUDIO.playClick();
+          for (const other of btns) other.classList.toggle('active', other === b);
+          onChange(opt.value);
+        });
+        btns.push(b);
+        group.appendChild(b);
+      }
+      return group;
+    }
+
+    function renderStage(id) {
+      for (const [key, b] of Object.entries(navButtons)) {
+        b.classList.toggle('active', key === id);
+      }
+      const tabDef = PAUSE_TABS.find((t) => t.id === id) || PAUSE_TABS[0];
+      stage.innerHTML = '';
+
+      const header = document.createElement('div');
+      header.className = 'vg-stage-header';
+      header.innerHTML = `
+        <div class="vg-stage-title">${tabDef.icon} ${tabDef.label}</div>
+        <div class="vg-stage-desc">${tabDef.desc}</div>
+      `;
+      stage.appendChild(header);
+
+      const body = document.createElement('div');
+      body.className = 'vg-stage-body';
+      stage.appendChild(body);
+
+      // ==================== ABA: GERAL ====================
+      if (id === 'geral') {
+        const camModes = [
+          { value: 'first', label: '1ª Pessoa', disabled: !renderer3d },
+          { value: 'orbit', label: '3ª Pessoa', disabled: !renderer3d },
+          { value: '2d',    label: 'Mapa 2D' }
+        ];
+        body.appendChild(makeSettingRow(
+          '🎥 Perspectiva da Câmera',
+          'Alterne entre imersão em 1ª pessoa, câmera orbital em 3ª pessoa ou visão clássica 2D (atalho F5).',
+          makeSegmentedControl(camModes, runtime.cam.mode, (mode) => {
+            setCameraMode(mode);
+          })
+        ));
+
+        const tipToggle = makeToggleControl(settings.showHudTip, 'Visível', 'Oculto', (on) => {
+          settings.showHudTip = on;
+          applyAudioAndHudSettings();
+          saveSettings();
+        });
+        body.appendChild(makeSettingRow(
+          '💡 Barra de Dicas na HUD',
+          'Exibe os controles básicos no canto superior esquerdo durante o jogo.',
+          tipToggle.el
+        ));
+
+        const fpsHudToggle = makeToggleControl(settings.showFps, 'Visível', 'Oculto', () => {
+          toggleFpsCounter();
+        });
+        body.appendChild(makeSettingRow(
+          '📊 Contador de FPS (F3)',
+          'Mostra a taxa de quadros em tempo real no topo da tela.',
+          fpsHudToggle.el
+        ));
+
+        const quickTitle = document.createElement('div');
+        quickTitle.className = 'vg-group-label';
+        quickTitle.textContent = 'ATALHOS RÁPIDOS DO JOGO';
+        body.appendChild(quickTitle);
+
+        const quickGrid = document.createElement('div');
+        quickGrid.className = 'vg-quick-grid';
+        const quickActions = [
+          ['🎒', 'Mochila', 'Tecla I', () => openBagModal()],
+          ['🔨', 'Fabricação', 'Tecla C', () => openCraftModal()],
+          ['📖', 'Diário & Relações', 'Tecla Tab', () => openJournalModal()],
+          ['📰', 'Jornal do Vale', 'Tecla J', () => openNewsModal()],
+          ['🎲', 'Estúdio 3D', 'Tecla G', () => openStudioModal()],
+          ['❓', 'Guia Rápido', 'Tecla H', () => openHelpModal()]
+        ];
+        for (const [ic, name, keyHint, fn] of quickActions) {
+          const card = document.createElement('button');
+          card.type = 'button';
+          card.className = 'vg-quick-card';
+          card.innerHTML = `<span class="vg-quick-icon">${ic}</span><span class="vg-quick-name">${name}</span><span class="vg-quick-key">${keyHint}</span>`;
+          card.addEventListener('click', () => {
+            AUDIO.playClick();
+            fn();
+          });
+          quickGrid.appendChild(card);
+        }
+        body.appendChild(quickGrid);
+
+        const resetDefaultsBtn = document.createElement('button');
+        resetDefaultsBtn.type = 'button';
+        resetDefaultsBtn.className = 'game-btn secondary';
+        resetDefaultsBtn.textContent = '↺ Restaurar Padrões';
+        resetDefaultsBtn.addEventListener('click', () => {
+          AUDIO.playClick();
+          Object.assign(settings, getDefaultSettings());
+          runtime.renderDistance = settings.renderDistance;
+          applyAudioAndHudSettings();
+          applyFpsCounterVisibility();
+          saveSettings();
+          resizeCanvas();
+          showToast('Configurações restauradas para o padrão.');
+          renderStage('geral');
+        });
+        body.appendChild(makeSettingRow(
+          '↺ Redefinir Configurações',
+          'Volta sensibilidade, áudio, gráficos e interface para os valores recomendados.',
+          resetDefaultsBtn
+        ));
         return;
       }
-      importBtn.dataset.confirm = '';
-      importBtn.classList.replace('danger', 'secondary');
-      importBtn.textContent = '⬆️ Importar save';
-      fileInput.click();
-    });
 
-    row.appendChild(exportBtn);
-    row.appendChild(importBtn);
-    card.appendChild(row);
-    card.appendChild(fileInput);
+      // ==================== ABA: CONTROLES ====================
+      if (id === 'controles') {
+        const sensCtrl = makeSliderControl({
+          min: 15,
+          max: 250,
+          step: 5,
+          value: Math.round(settings.mouseSensitivity * 100),
+          format: (v) => `${v}%`,
+          resetValue: 100,
+          resetLabel: '100%',
+          onInput: (v) => {
+            settings.mouseSensitivity = v / 100;
+            saveSettings();
+          }
+        });
+        body.appendChild(makeSettingRow(
+          '🎯 Sensibilidade do Mouse',
+          'Velocidade de giro da câmera em 1ª e 3ª pessoa.',
+          sensCtrl.el
+        ));
 
-    const note = document.createElement('div');
-    note.style.fontSize = '11px';
-    note.style.opacity = '0.8';
-    const stored = peekStoredSave();
-    const savedLabel = stored ? saveLabel(stored.saved) : 'nenhum ainda';
-    note.textContent = `O save fica neste navegador. Exportar baixa o último save gravado (${savedLabel}); no outro PC, use Importar.`;
-    card.appendChild(note);
-    return card;
+        const invToggle = makeToggleControl(settings.invertY, 'Invertido', 'Normal', (on) => {
+          settings.invertY = on;
+          saveSettings();
+        });
+        body.appendChild(makeSettingRow(
+          '↕️ Inverter Eixo Vertical (Y)',
+          'Inverte o movimento de olhar para cima e para baixo com o mouse.',
+          invToggle.el
+        ));
+
+        const mapTitle = document.createElement('div');
+        mapTitle.className = 'vg-group-label';
+        mapTitle.textContent = 'MAPA DE COMANDOS';
+        body.appendChild(mapTitle);
+
+        const keybindGroups = [
+          {
+            title: '🏃 Movimentação',
+            rows: [
+              ['W A S D / Setas', 'Andar ou cavalgar'],
+              ['Shift', 'Correr / Galopar no cavalo'],
+              ['Espaço', 'Pular'],
+              ['Mouse', 'Olhar livre 360°']
+            ]
+          },
+          {
+            title: '🪓 Fazenda & Ações',
+            rows: [
+              ['Clique Esquerdo', 'Usar ferramenta / Cortar / Minerar'],
+              ['Clique Direito / E', 'Interagir / Colher / Plantar / Falar'],
+              ['1–0 / Scroll', 'Selecionar item na barra inferior'],
+              ['P', 'Modo Foto (cartão-postal)']
+            ]
+          },
+          {
+            title: '🐎 Cavalo & 🛒 Carroça',
+            rows: [
+              ['E (no cavalo)', 'Montar / Desmontar do Alazão'],
+              ['R', 'Atrelar / Desatrelar carroça ao cavalo'],
+              ['E (nos varais)', 'Segurar / Soltar carroça a pé'],
+              ['F', 'Abrir caçamba / Descarregar na Caixa']
+            ]
+          },
+          {
+            title: '🧭 Câmera & Menus',
+            rows: [
+              ['F5 / V', 'Alternar 1ª e 3ª pessoa'],
+              ['I / C / Tab', 'Mochila / Fabricar / Diário'],
+              ['J / G / H', 'Jornal / Estúdio 3D / Guia'],
+              ['M / F3 / ESC', 'Silenciar / FPS / Pausa']
+            ]
+          }
+        ];
+
+        const kbGrid = document.createElement('div');
+        kbGrid.className = 'vg-keybind-grid';
+        for (const grp of keybindGroups) {
+          const card = document.createElement('div');
+          card.className = 'vg-keybind-card';
+          const h = document.createElement('div');
+          h.className = 'vg-keybind-title';
+          h.textContent = grp.title;
+          card.appendChild(h);
+          for (const [keyTxt, descTxt] of grp.rows) {
+            const line = document.createElement('div');
+            line.className = 'vg-keybind-line';
+            line.innerHTML = `<span class="vg-keycap">${keyTxt}</span><span class="vg-keydesc">${descTxt}</span>`;
+            card.appendChild(line);
+          }
+          kbGrid.appendChild(card);
+        }
+        body.appendChild(kbGrid);
+        return;
+      }
+
+      // ==================== ABA: SOM ====================
+      if (id === 'som') {
+        const audioToggle = makeToggleControl(!AUDIO.muted, '🔊 Ativado', '🔇 Silenciado', (on) => {
+          if (typeof AUDIO.setMuted === 'function') AUDIO.setMuted(!on);
+          else AUDIO.toggleMute();
+          renderHud();
+        });
+        body.appendChild(makeSettingRow(
+          '🔊 Áudio Geral (Tecla M)',
+          'Ativa ou silencia imediatamente todos os sons do jogo.',
+          audioToggle.el
+        ));
+
+        const masterCtrl = makeSliderControl({
+          min: 0,
+          max: 100,
+          step: 5,
+          value: Math.round(settings.masterVolume * 100),
+          format: (v) => `${v}%`,
+          resetValue: 100,
+          resetLabel: '100%',
+          onInput: (v) => {
+            settings.masterVolume = v / 100;
+            applyAudioAndHudSettings();
+            saveSettings();
+          }
+        });
+        body.appendChild(makeSettingRow(
+          '🎚️ Volume Geral',
+          'Controla o volume mestre de toda a saída de áudio.',
+          masterCtrl.el
+        ));
+
+        const sfxCtrl = makeSliderControl({
+          min: 0,
+          max: 100,
+          step: 5,
+          value: Math.round(settings.sfxVolume * 100),
+          format: (v) => `${v}%`,
+          resetValue: 100,
+          resetLabel: '100%',
+          onInput: (v) => {
+            settings.sfxVolume = v / 100;
+            applyAudioAndHudSettings();
+            saveSettings();
+          }
+        });
+        body.appendChild(makeSettingRow(
+          '⚒️ Efeitos Sonoros (SFX)',
+          'Ferramentas, colheita, animais, cascos do cavalo, carroça e interface.',
+          sfxCtrl.el
+        ));
+
+        const ambCtrl = makeSliderControl({
+          min: 0,
+          max: 100,
+          step: 5,
+          value: Math.round(settings.ambienceVolume * 100),
+          format: (v) => `${v}%`,
+          resetValue: 85,
+          resetLabel: '85%',
+          onInput: (v) => {
+            settings.ambienceVolume = v / 100;
+            applyAudioAndHudSettings();
+            saveSettings();
+          }
+        });
+        body.appendChild(makeSettingRow(
+          '🍃 Ambiente & Natureza',
+          'Canto dos passarinhos e brisa suave nas árvores do vale.',
+          ambCtrl.el
+        ));
+
+        const testWrap = document.createElement('div');
+        testWrap.className = 'vg-inline-actions';
+        const btnCoin = document.createElement('button');
+        btnCoin.type = 'button';
+        btnCoin.className = 'game-btn secondary';
+        btnCoin.textContent = '🔔 Testar Efeito';
+        btnCoin.addEventListener('click', () => {
+          AUDIO.ensureContext();
+          AUDIO.playCoin();
+        });
+        const btnHorse = document.createElement('button');
+        btnHorse.type = 'button';
+        btnHorse.className = 'game-btn secondary';
+        btnHorse.textContent = '🐎 Relincho';
+        btnHorse.addEventListener('click', () => {
+          AUDIO.ensureContext();
+          if (AUDIO.playHorseNeigh) AUDIO.playHorseNeigh();
+        });
+        const btnBird = document.createElement('button');
+        btnBird.type = 'button';
+        btnBird.className = 'game-btn secondary';
+        btnBird.textContent = '🐦 Ambiente';
+        btnBird.addEventListener('click', () => {
+          AUDIO.ensureContext();
+          if (AUDIO.playBirdChirp) AUDIO.playBirdChirp();
+        });
+        testWrap.appendChild(btnCoin);
+        testWrap.appendChild(btnHorse);
+        testWrap.appendChild(btnBird);
+        body.appendChild(makeSettingRow(
+          '🎧 Teste de Áudio',
+          'Ouça os canais de áudio em tempo real após ajustar os volumes.',
+          testWrap
+        ));
+        return;
+      }
+
+      // ==================== ABA: GRÁFICOS ====================
+      if (id === 'graficos') {
+        const presetWrap = document.createElement('div');
+        presetWrap.className = 'vg-inline-actions';
+        const presets = [
+          { label: '⚡ Desempenho', scale: 0.5, dist: 45, fps: 60 },
+          { label: '⚖️ Equilibrado', scale: 0.75, dist: 65, fps: 120 },
+          { label: '✨ Qualidade Máxima', scale: 1, dist: 104, fps: 180 }
+        ];
+        for (const p of presets) {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'game-btn secondary';
+          b.textContent = p.label;
+          b.addEventListener('click', () => {
+            AUDIO.playClick();
+            settings.renderScale = p.scale;
+            settings.renderDistance = p.dist;
+            runtime.renderDistance = p.dist;
+            settings.fpsLimit = p.fps;
+            saveSettings();
+            resizeCanvas();
+            showToast(`Preset gráfico aplicado: ${p.label}`);
+            renderStage('graficos');
+          });
+          presetWrap.appendChild(b);
+        }
+        body.appendChild(makeSettingRow(
+          '🎛️ Predefinições Rápidas',
+          'Aplica um perfil completo de resolução, alcance visual e taxa de quadros.',
+          presetWrap
+        ));
+
+        body.appendChild(makeSettingRow(
+          '⚡ Limite de FPS',
+          'O navegador respeita o teto de atualização do seu monitor (ex.: 60Hz = 60 FPS).',
+          makeSegmentedControl(
+            FPS_LIMITS.map((limit) => ({ value: limit, label: `${limit}` })),
+            settings.fpsLimit,
+            (limit) => {
+              settings.fpsLimit = limit;
+              saveSettings();
+            }
+          )
+        ));
+
+        body.appendChild(makeSettingRow(
+          '🖥️ Escala de Resolução 3D',
+          'Reduz a resolução interna do WebGL mantendo a interface 100% nítida (ótimo em telas Retina/4K).',
+          makeSegmentedControl(
+            RENDER_SCALES.map((scale) => ({ value: scale, label: `${Math.round(scale * 100)}%` })),
+            settings.renderScale,
+            (scale) => {
+              settings.renderScale = scale;
+              saveSettings();
+              resizeCanvas();
+            }
+          )
+        ));
+
+        body.appendChild(makeSettingRow(
+          '🌲 Distância de Renderização',
+          'Define até onde árvores, construções e relevo são desenhados antes da névoa do horizonte.',
+          makeSegmentedControl(
+            RENDER_DISTANCES.map((d) => ({ value: d.value, label: d.label, title: `${d.value} blocos` })),
+            settings.renderDistance,
+            (dist) => {
+              settings.renderDistance = dist;
+              runtime.renderDistance = dist;
+              saveSettings();
+            }
+          )
+        ));
+
+        const fpsToggle = makeToggleControl(settings.showFps, 'Ligado', 'Desligado', () => {
+          toggleFpsCounter();
+        });
+        body.appendChild(makeSettingRow(
+          '👁️ Contador de FPS na Tela (F3)',
+          'Exibe os quadros por segundo e tempo de CPU no canto superior esquerdo.',
+          fpsToggle.el
+        ));
+        return;
+      }
+
+      // ==================== ABA: SAVE & PROGRESSO ====================
+      if (id === 'save') {
+        const saveStatus = document.createElement('div');
+        saveStatus.className = 'vg-save-status';
+        saveStatus.textContent = 'Seu progresso também é salvo automaticamente ao dormir ou fechar a aba.';
+
+        const saveNowBtn = document.createElement('button');
+        saveNowBtn.type = 'button';
+        saveNowBtn.className = 'game-btn green';
+        saveNowBtn.textContent = '💾 Salvar Agora';
+        saveNowBtn.addEventListener('click', () => {
+          const res = saveGame(false);
+          if (res.ok) {
+            AUDIO.playCoin();
+            saveNowBtn.textContent = '✔ Salvo!';
+            saveStatus.textContent = `✔ Progresso salvo no navegador (${state.gold}g • ${STATE.getSeasonName(state)}, Dia ${state.dayOfSeason}).`;
+            updateStatusCard();
+          } else {
+            saveNowBtn.textContent = '✖ Erro ao salvar';
+            saveStatus.textContent = `✖ Navegador bloqueou o salvamento local (${res.reason}). Use "Exportar Save".`;
+          }
+        });
+        body.appendChild(makeSettingRow(
+          '💾 Salvar no Navegador',
+          'Grava imediatamente o estado atual da fazenda, carroça e cavalo no armazenamento local.',
+          saveNowBtn
+        ));
+
+        const backupActions = document.createElement('div');
+        backupActions.className = 'vg-inline-actions';
+
+        const exportBtn = document.createElement('button');
+        exportBtn.type = 'button';
+        exportBtn.className = 'game-btn secondary';
+        exportBtn.textContent = '⬇️ Exportar Save (.json)';
+        exportBtn.addEventListener('click', () => {
+          AUDIO.playClick();
+          const ok = exportSaveToFile();
+          saveStatus.textContent = ok
+            ? '✔ Arquivo .json baixado com o estado atual.'
+            : '✖ Falha ao baixar o arquivo .json.';
+        });
+
+        const importBtn = document.createElement('button');
+        importBtn.type = 'button';
+        importBtn.className = 'game-btn secondary';
+        importBtn.textContent = '📂 Importar Save (.json)';
+        importBtn.addEventListener('click', () => {
+          AUDIO.playClick();
+          promptImportSaveFile((res) => {
+            if (!res.ok) {
+              saveStatus.textContent = `✖ ${res.message}`;
+              return;
+            }
+            updateStatusCard();
+            if (res.persisted) {
+              closeModal(false);
+            } else {
+              saveStatus.textContent = `⚠️ Save carregado (${state.gold}g), mas o navegador bloqueou o salvamento local (${res.reason}).`;
+            }
+          });
+        });
+
+        const pasteToggleBtn = document.createElement('button');
+        pasteToggleBtn.type = 'button';
+        pasteToggleBtn.className = 'game-btn secondary';
+        pasteToggleBtn.textContent = '📋 Colar JSON';
+
+        backupActions.appendChild(exportBtn);
+        backupActions.appendChild(importBtn);
+        backupActions.appendChild(pasteToggleBtn);
+
+        body.appendChild(makeSettingRow(
+          '📦 Backup em Arquivo (.json)',
+          'Exporte seu progresso para levar a outro computador ou importe um arquivo salvo.',
+          backupActions
+        ));
+
+        const pasteBox = document.createElement('div');
+        pasteBox.className = 'vg-paste-box';
+        pasteBox.style.display = 'none';
+
+        const pasteArea = document.createElement('textarea');
+        pasteArea.rows = 4;
+        pasteArea.className = 'vg-paste-area';
+        pasteArea.placeholder = 'Cole aqui o conteúdo JSON do save...';
+
+        const pasteApplyBtn = document.createElement('button');
+        pasteApplyBtn.type = 'button';
+        pasteApplyBtn.className = 'game-btn green';
+        pasteApplyBtn.textContent = 'Carregar JSON colado';
+        pasteApplyBtn.addEventListener('click', () => {
+          const res = applyImportedSave(pasteArea.value);
+          if (!res.ok) {
+            saveStatus.textContent = `✖ ${res.message}`;
+            showToast(`✖ ${res.message}`);
+            return;
+          }
+          updateStatusCard();
+          if (res.persisted) closeModal(false);
+          else saveStatus.textContent = `⚠️ Save carregado (${state.gold}g), mas o navegador bloqueou o salvamento local (${res.reason}).`;
+        });
+
+        pasteToggleBtn.addEventListener('click', () => {
+          AUDIO.playClick();
+          pasteBox.style.display = pasteBox.style.display === 'none' ? 'flex' : 'none';
+        });
+
+        pasteBox.appendChild(pasteArea);
+        pasteBox.appendChild(pasteApplyBtn);
+        body.appendChild(pasteBox);
+        body.appendChild(saveStatus);
+
+        const resetFarmBtn = document.createElement('button');
+        resetFarmBtn.type = 'button';
+        resetFarmBtn.className = 'game-btn danger';
+        resetFarmBtn.textContent = '🗑️ Reiniciar Fazenda';
+        resetFarmBtn.addEventListener('click', () => {
+          AUDIO.playClick();
+          if (resetFarmBtn.dataset.confirm !== '1') {
+            resetFarmBtn.dataset.confirm = '1';
+            resetFarmBtn.textContent = '⚠️ Confirmar Novo Jogo?';
+            return;
+          }
+          dismountHorse(true);
+          releaseCart(true);
+          state = withCart(STATE.createNewGameState());
+          runtime.helperNav = {};
+          saveGame(true);
+          closeModal(false);
+          renderHud();
+          renderHotbar();
+          showToast('Nova jornada iniciada em Vale Dourado!');
+        });
+        body.appendChild(makeSettingRow(
+          '⚠️ Novo Jogo (Reiniciar Fazenda)',
+          'Apaga o progresso atual e começa novamente no Dia 1 da Primavera (pede confirmação).',
+          resetFarmBtn
+        ));
+      }
+    }
+
+    renderStage(activeTab);
+
+    shell.appendChild(sidebar);
+    shell.appendChild(stage);
+    elModalContent.appendChild(shell);
   }
 
   function openBagModal() {
@@ -1462,26 +2065,46 @@
     return 0;
   }
 
-  function makeShopBuyRow(itemId) {
+  function makeShopBuyCard(itemId) {
     const def = ITEMS[itemId];
-    const row = document.createElement('div');
-    row.className = 'shop-row';
+    const card = document.createElement('div');
+    card.className = 'shop-product-card';
 
-    const info = document.createElement('div');
-    info.className = 'shop-row-info';
+    const top = document.createElement('div');
+    top.className = 'shop-card-top';
+
     const iconBox = document.createElement('div');
-    iconBox.className = 'shop-icon-box';
-    SPRITES.renderItemToElement(itemId, iconBox, 30);
-    info.appendChild(iconBox);
-    const textWrap = document.createElement('div');
-    const have = STATE.getItemCount(state, itemId);
-    textWrap.innerHTML = `<div class="shop-name">${def.name}${have > 0 ? ` <span class="shop-have">(tem ${have})</span>` : ''}</div><div class="shop-desc">${def.description}</div>`;
-    info.appendChild(textWrap);
-    row.appendChild(info);
+    iconBox.className = 'shop-card-icon';
+    SPRITES.renderItemToElement(itemId, iconBox, 36);
+    top.appendChild(iconBox);
 
-    const btnGroup = document.createElement('div');
-    btnGroup.style.display = 'flex';
-    btnGroup.style.gap = '4px';
+    const head = document.createElement('div');
+    head.className = 'shop-card-head';
+    const have = STATE.getItemCount(state, itemId);
+    const titleRow = document.createElement('div');
+    titleRow.className = 'shop-card-title-row';
+    titleRow.innerHTML = `<span class="shop-card-name">${def.name}</span>${have > 0 ? `<span class="shop-owned-pill">Tem ${have}</span>` : ''}`;
+    head.appendChild(titleRow);
+
+    const descEl = document.createElement('div');
+    descEl.className = 'shop-card-desc';
+    descEl.textContent = def.description;
+    head.appendChild(descEl);
+
+    top.appendChild(head);
+    card.appendChild(top);
+
+    const foot = document.createElement('div');
+    foot.className = 'shop-card-foot';
+
+    const priceTag = document.createElement('div');
+    priceTag.className = 'shop-price-pill';
+    priceTag.innerHTML = `🪙 <span>${def.buyPrice}g</span>`;
+    foot.appendChild(priceTag);
+
+    const actions = document.createElement('div');
+    actions.className = 'shop-card-actions';
+
     const buy = (qty) => {
       const res = STATE.buyItem(state, itemId, qty);
       if (res.ok) {
@@ -1495,31 +2118,35 @@
     };
 
     if (def.category === 'tool' && ownsTool(itemId)) {
-      const owned = document.createElement('button');
-      owned.className = 'game-btn';
-      owned.textContent = 'Já tem';
-      owned.disabled = true;
-      btnGroup.appendChild(owned);
+      const owned = document.createElement('span');
+      owned.className = 'shop-done-badge';
+      owned.textContent = '✔ Já possui';
+      actions.appendChild(owned);
     } else {
       const btn1 = document.createElement('button');
-      btn1.className = 'game-btn green';
-      btn1.textContent = `${def.buyPrice}g`;
+      btn1.type = 'button';
+      btn1.className = 'game-btn green shop-buy-btn';
+      btn1.textContent = 'Comprar';
       btn1.disabled = state.gold < def.buyPrice;
       btn1.addEventListener('click', () => buy(1));
-      btnGroup.appendChild(btn1);
+      actions.appendChild(btn1);
+
       const bulk = bulkQtyFor(def);
       if (bulk > 1) {
         const btnN = document.createElement('button');
-        btnN.className = 'game-btn';
-        btnN.textContent = `${bulk}x`;
+        btnN.type = 'button';
+        btnN.className = 'game-btn secondary shop-buy-btn';
+        btnN.textContent = `${bulk}x (${def.buyPrice * bulk}g)`;
         btnN.disabled = state.gold < def.buyPrice * bulk;
-        btnN.title = `Comprar ${bulk} por ${def.buyPrice * bulk}g`;
+        btnN.title = `Comprar ${bulk} unidades por ${def.buyPrice * bulk}g`;
         btnN.addEventListener('click', () => buy(bulk));
-        btnGroup.appendChild(btnN);
+        actions.appendChild(btnN);
       }
     }
-    row.appendChild(btnGroup);
-    return row;
+
+    foot.appendChild(actions);
+    card.appendChild(foot);
+    return card;
   }
 
   // Vagas livres para a espécie em todos os abrigos do jogador
@@ -1536,65 +2163,262 @@
     return { free, houses };
   }
 
-  function openShopModal(tab = runtime.shopTab || 'buy') {
-    runtime.shopTab = tab;
+  const SHOP_TABS = [
+    { id: 'buy',      icon: '🛒', label: 'Comprar',    desc: 'Sementes da estação, ferramentas, insumos do rancho e presentes' },
+    { id: 'animals',  icon: '🐄', label: 'Animais',    desc: 'Aves e gado para os seus abrigos construídos na fazenda' },
+    { id: 'upgrades', icon: '⚒️', label: 'Melhorias',  desc: 'Aprimore suas ferramentas e amplie a capacidade da fazenda' },
+    { id: 'sell',     icon: '💰', label: 'Vender',     desc: 'Venda colheitas, peixes e produtos na hora com ouro imediato' },
+    { id: 'helpers',  icon: '🧑‍🌾', label: 'Fazendeiros', desc: 'Contrate ajudantes para colher plantas prontas e replantar em ritmo calmo' }
+  ];
+
+  function countSeasonalSeeds() {
     const season = STATE.getSeasonName(state);
-    openModal('shop', `Armazém do Pedro — ${season}`);
+    let storageQty = 0;
+    let bagQty = 0;
+    const isSeasonSeed = (slot) => {
+      if (!slot || slot.qty <= 0) return false;
+      const def = ITEMS[slot.id];
+      if (!def || def.category !== 'seed') return false;
+      if (def.cropId === 'mixed') return season !== 'Inverno';
+      const crop = CROPS[def.cropId];
+      return !!(crop && crop.seasons.includes(season));
+    };
+    const storage = Array.isArray(state.storage) ? state.storage : [];
+    for (let i = 0; i < storage.length; i++) {
+      if (isSeasonSeed(storage[i])) storageQty += storage[i].qty;
+    }
+    for (let i = 0; i < state.inventory.length; i++) {
+      if (isSeasonSeed(state.inventory[i])) bagQty += state.inventory[i].qty;
+    }
+    return { season, storageQty, bagQty, total: storageQty + bagQty };
+  }
 
-    elModalContent.appendChild(makeTabs([
-      ['buy', 'Comprar'],
-      ['animals', 'Animais'],
-      ['upgrades', 'Melhorias'],
-      ['sell', 'Vender']
-    ], tab, (id) => openShopModal(id)));
+  function countSellableSlots() {
+    let slots = 0;
+    let totalGold = 0;
+    for (let i = 0; i < state.inventory.length; i++) {
+      const slot = state.inventory[i];
+      if (!slot) continue;
+      const def = ITEMS[slot.id];
+      if (!def || !def.sellPrice || def.category === 'tool') continue;
+      slots++;
+      totalGold += STATE.getEffectiveSellPrice(state, slot.id, slot.quality || 0) * slot.qty;
+    }
+    return { slots, totalGold };
+  }
 
-    const list = document.createElement('div');
-    list.className = 'shop-list';
+  function openShopModal(tab = runtime.shopTab || 'buy') {
+    const activeTab = SHOP_TABS.some((t) => t.id === tab) ? tab : 'buy';
+    runtime.shopTab = activeTab;
+    const season = STATE.getSeasonName(state);
+    openModal('shop', `🏪 Vendinha do Pedro — ${season}`);
 
-    if (tab === 'buy') {
-      const sections = [{ title: `🌱 Sementes de ${season}`, items: getShopSeedIdsForSeason(season) }];
+    const freeBagSlots = state.inventory.filter((s) => !s).length;
+    const sellSummary = countSellableSlots();
+    const marketEv = STATE.getActiveMarketEvent ? STATE.getActiveMarketEvent(state) : null;
+
+    const shell = document.createElement('div');
+    shell.className = 'vg-menu-shell';
+
+    // -------- BARRA LATERAL DA VENDINHA --------
+    const sidebar = document.createElement('aside');
+    sidebar.className = 'vg-sidebar';
+
+    const brand = document.createElement('div');
+    brand.className = 'vg-brand';
+    brand.innerHTML = `
+      <div class="vg-brand-title">🏪 VENDINHA</div>
+      <div class="vg-brand-sub">Armazém do Pedro • ${season}, Dia ${state.dayOfSeason}</div>
+    `;
+    sidebar.appendChild(brand);
+
+    // Carteira em destaque
+    const wallet = document.createElement('div');
+    wallet.className = 'shop-wallet-card';
+    wallet.innerHTML = `
+      <div class="shop-wallet-label">SEU OURO</div>
+      <div class="shop-wallet-gold">🪙 ${state.gold}g</div>
+      <div class="shop-wallet-sub">🎒 Espaços livres na mochila: <b>${freeBagSlots}/${INVENTORY_SIZE}</b></div>
+    `;
+    sidebar.appendChild(wallet);
+
+    const navLabel = document.createElement('div');
+    navLabel.className = 'vg-section-eyebrow';
+    navLabel.textContent = 'SEÇÕES DA LOJA';
+    sidebar.appendChild(navLabel);
+
+    const navList = document.createElement('nav');
+    navList.className = 'vg-nav-list';
+    for (let i = 0; i < SHOP_TABS.length; i++) {
+      const t = SHOP_TABS[i];
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `vg-nav-item${t.id === activeTab ? ' active' : ''}`;
+      const hiredCount = (state.helpers || []).length;
+      const badge = t.id === 'sell' && sellSummary.slots > 0
+        ? `<span class="shop-nav-badge">${sellSummary.slots}</span>`
+        : (t.id === 'helpers' && hiredCount > 0 ? `<span class="shop-nav-badge">${hiredCount}</span>` : '');
+      btn.innerHTML = `<span class="vg-nav-icon">${t.icon}</span><span class="vg-nav-text">${t.label}</span>${badge}<span class="vg-nav-key">${i + 1}</span>`;
+      btn.addEventListener('click', () => {
+        AUDIO.playClick();
+        if (runtime.shopTab !== t.id) openShopModal(t.id);
+      });
+      navList.appendChild(btn);
+    }
+    sidebar.appendChild(navList);
+
+    // Recado do Pedro + dica do Jornal do Vale
+    const pedroCard = document.createElement('div');
+    pedroCard.className = 'vg-status-card shop-pedro-note';
+    const marketTip = marketEv && marketEv.headline
+      ? `📰 <b>Hoje no Vale:</b> ${marketEv.headline}`
+      : '🌾 Sementes fresquinhas da estação e compra na hora no balcão!';
+    pedroCard.innerHTML = `
+      <div class="vg-status-loc">🧑‍🌾 Pedro, o Comerciante</div>
+      <div class="vg-status-meta">${marketTip}</div>
+    `;
+    sidebar.appendChild(pedroCard);
+
+    const closeShopBtn = document.createElement('button');
+    closeShopBtn.type = 'button';
+    closeShopBtn.className = 'game-btn secondary vg-resume-btn';
+    closeShopBtn.textContent = '← Voltar à Vendinha (ESC)';
+    closeShopBtn.addEventListener('click', () => {
+      AUDIO.playClick();
+      closeModal(true);
+    });
+    sidebar.appendChild(closeShopBtn);
+
+    const sideHint = document.createElement('div');
+    sideHint.className = 'vg-side-hint';
+    sideHint.textContent = 'ESC sair • 1–5 trocar seção';
+    sidebar.appendChild(sideHint);
+
+    // -------- ÁREA PRINCIPAL DA VENDINHA --------
+    const stage = document.createElement('section');
+    stage.className = 'vg-stage';
+
+    const tabDef = SHOP_TABS.find((t) => t.id === activeTab) || SHOP_TABS[0];
+    const header = document.createElement('div');
+    header.className = 'vg-stage-header';
+    header.innerHTML = `
+      <div class="vg-stage-title">${tabDef.icon} ${tabDef.label}</div>
+      <div class="vg-stage-desc">${tabDef.desc}</div>
+    `;
+    stage.appendChild(header);
+
+    const body = document.createElement('div');
+    body.className = 'vg-stage-body';
+    stage.appendChild(body);
+
+    // ==================== ABA: COMPRAR ====================
+    if (activeTab === 'buy') {
       const icons = { Rancho: '🐄', Despensa: '🧺', Fazenda: '🧑‍🌾', Presentes: '🎁' };
-      for (const sec of SHOP_STOCK || []) sections.push({ title: `${icons[sec.title] || '•'} ${sec.title}`, items: sec.items });
-      for (const sec of sections) {
+      const allSections = [
+        { id: 'seeds', icon: '🌱', short: `Sementes (${season})`, title: `🌱 Sementes de ${season}`, items: getShopSeedIdsForSeason(season) }
+      ];
+      for (const sec of SHOP_STOCK || []) {
         const items = sec.items.filter((id) => ITEMS[id] && ITEMS[id].buyPrice);
         if (!items.length) continue;
-        list.appendChild(makeSectionTitle(sec.title));
-        for (const itemId of items) list.appendChild(makeShopBuyRow(itemId));
+        const ic = icons[sec.title] || '📦';
+        allSections.push({ id: sec.title.toLowerCase(), icon: ic, short: sec.title, title: `${ic} ${sec.title}`, items });
       }
-    } else if (tab === 'animals') {
-      const intro = document.createElement('div');
-      intro.className = 'help-card';
+
+      const validCat = runtime.shopCategory === 'all' || allSections.some((s) => s.id === runtime.shopCategory);
+      const selectedCat = validCat ? runtime.shopCategory : 'all';
+      runtime.shopCategory = selectedCat;
+
+      const filterBar = document.createElement('div');
+      filterBar.className = 'vg-segment-group shop-filter-bar';
+      const filterOpts = [{ id: 'all', label: '✨ Todos' }].concat(allSections.map((s) => ({ id: s.id, label: `${s.icon} ${s.short}` })));
+      for (const opt of filterOpts) {
+        const fb = document.createElement('button');
+        fb.type = 'button';
+        fb.className = `vg-segment-btn${selectedCat === opt.id ? ' active' : ''}`;
+        fb.textContent = opt.label;
+        fb.addEventListener('click', () => {
+          AUDIO.playClick();
+          runtime.shopCategory = opt.id;
+          openShopModal('buy');
+        });
+        filterBar.appendChild(fb);
+      }
+      body.appendChild(filterBar);
+
+      const visibleSections = selectedCat === 'all' ? allSections : allSections.filter((s) => s.id === selectedCat);
+      for (const sec of visibleSections) {
+        const items = sec.items.filter((id) => ITEMS[id] && ITEMS[id].buyPrice);
+        if (!items.length) continue;
+        const secLabel = document.createElement('div');
+        secLabel.className = 'vg-group-label shop-cat-heading';
+        secLabel.textContent = sec.title.toUpperCase();
+        body.appendChild(secLabel);
+
+        const grid = document.createElement('div');
+        grid.className = 'shop-card-grid';
+        for (const itemId of items) grid.appendChild(makeShopBuyCard(itemId));
+        body.appendChild(grid);
+      }
+    }
+
+    // ==================== ABA: ANIMAIS ====================
+    else if (activeTab === 'animals') {
       const coop = ranchVacancy('chicken');
       const barn = ranchVacancy('cow');
-      intro.innerHTML = `Galinhas e patos moram no <b>Galinheiro</b>; vacas, ovelhas e porcos no <b>Estábulo</b> ou <b>Celeiro Grande</b>.<br>
-        Construa na <b>Mesa de Fabricação (C) → Construções</b>. Vagas agora: aves <b>${coop.free}</b> • gado <b>${barn.free}</b>.<br>
-        💞 Casal (macho + fêmea) no mesmo abrigo, bem alimentado e com <b>3 corações</b> tem filhotes!`;
-      elModalContent.appendChild(intro);
+      const banner = document.createElement('div');
+      banner.className = 'shop-info-banner';
+      banner.innerHTML = `
+        <div class="shop-banner-pills">
+          <span class="shop-vac-pill${coop.free > 0 ? ' ok' : ' warn'}">🐔 Galinheiro: <b>${coop.free} vaga${coop.free === 1 ? '' : 's'}</b></span>
+          <span class="shop-vac-pill${barn.free > 0 ? ' ok' : ' warn'}">🐄 Estábulo / Celeiro: <b>${barn.free} vaga${barn.free === 1 ? '' : 's'}</b></span>
+        </div>
+        <div class="shop-banner-tip">
+          Construa abrigos na <b>Mesa de Fabricação (C) → Construções</b>. 💞 Casal (macho + fêmea) no mesmo abrigo com <b>3 corações</b> gera filhotes!
+        </div>
+      `;
+      body.appendChild(banner);
+
+      const grid = document.createElement('div');
+      grid.className = 'shop-animal-grid';
       for (const species of ['chicken', 'duck', 'cow', 'sheep', 'pig']) {
         const def = ANIMALS[species];
         if (!def || !def.buyPrice) continue;
         const vac = ranchVacancy(species);
-        const row = document.createElement('div');
-        row.className = 'shop-row';
-        const info = document.createElement('div');
-        info.className = 'shop-row-info';
-        const iconBox = document.createElement('div');
-        iconBox.className = 'shop-icon-box shop-emoji';
-        iconBox.textContent = def.emoji || '🐾';
-        info.appendChild(iconBox);
         const houseName = def.house === 'coop' ? 'Galinheiro' : 'Estábulo / Celeiro';
-        const vacText = vac.houses ? `${vac.free} vaga${vac.free === 1 ? '' : 's'}` : `<span class="shop-warn">construa um ${houseName}</span>`;
-        const textWrap = document.createElement('div');
-        textWrap.innerHTML = `<div class="shop-name">${def.femaleLabel} / ${def.maleLabel}</div><div class="shop-desc">${def.shopDesc}<br>Produz: <b>${ITEMS[def.product].name}</b> • Mora no ${houseName} (${vacText})</div>`;
-        info.appendChild(textWrap);
-        row.appendChild(info);
-        const btnGroup = document.createElement('div');
-        btnGroup.style.display = 'flex';
-        btnGroup.style.gap = '4px';
-        for (const [sex, label] of [['F', `♀ ${def.femaleLabel}`], ['M', `♂ ${def.maleLabel}`]]) {
+
+        const card = document.createElement('div');
+        card.className = 'shop-product-card shop-animal-card';
+
+        const top = document.createElement('div');
+        top.className = 'shop-card-top';
+        const iconBox = document.createElement('div');
+        iconBox.className = 'shop-card-icon shop-animal-emoji';
+        iconBox.textContent = def.emoji || '🐾';
+        top.appendChild(iconBox);
+
+        const head = document.createElement('div');
+        head.className = 'shop-card-head';
+        head.innerHTML = `
+          <div class="shop-card-title-row">
+            <span class="shop-card-name">${def.femaleLabel} / ${def.maleLabel}</span>
+            <span class="shop-price-pill">🪙 <span>${def.buyPrice}g</span></span>
+          </div>
+          <div class="shop-card-desc">${def.shopDesc}</div>
+          <div class="shop-meta-chips">
+            <span class="shop-meta-chip">📦 Produz: <b>${ITEMS[def.product].name}</b></span>
+            <span class="shop-meta-chip${vac.free > 0 ? ' ok' : ' warn'}">${vac.houses ? `🏠 ${houseName}: ${vac.free} vaga${vac.free === 1 ? '' : 's'}` : `⚠️ Construa ${houseName}`}</span>
+          </div>
+        `;
+        top.appendChild(head);
+        card.appendChild(top);
+
+        const foot = document.createElement('div');
+        foot.className = 'shop-animal-actions';
+        for (const [sex, label] of [['F', `♀ Comprar ${def.femaleLabel}`], ['M', `♂ Comprar ${def.maleLabel}`]]) {
           const b = document.createElement('button');
-          b.className = `game-btn${sex === 'F' ? ' green' : ''}`;
-          b.textContent = `${label} ${def.buyPrice}g`;
+          b.type = 'button';
+          b.className = `game-btn${sex === 'F' ? ' green' : ' secondary'} shop-buy-btn`;
+          b.textContent = `${label} (${def.buyPrice}g)`;
           b.disabled = state.gold < def.buyPrice || vac.free <= 0;
           b.addEventListener('click', () => {
             const res = RANCH.buyAnimal(state, species, sex);
@@ -1608,33 +2432,68 @@
               showToast(res.message);
             }
           });
-          btnGroup.appendChild(b);
+          foot.appendChild(b);
         }
-        row.appendChild(btnGroup);
-        list.appendChild(row);
+        card.appendChild(foot);
+        grid.appendChild(card);
       }
-    } else if (tab === 'upgrades') {
+      body.appendChild(grid);
+    }
+
+    // ==================== ABA: MELHORIAS ====================
+    else if (activeTab === 'upgrades') {
+      const grid = document.createElement('div');
+      grid.className = 'shop-upgrade-grid';
       for (const upg of SHOP_UPGRADES) {
         const check = STATE.canPurchaseUpgrade(state, upg.id);
-        const row = document.createElement('div');
-        row.className = 'shop-row';
+        const owned = check.reason === 'already_owned' || check.reason === 'max_reached';
 
-        const reqParts = [`${upg.costGold}g`];
+        const card = document.createElement('div');
+        card.className = `shop-product-card shop-upgrade-card${owned ? ' owned' : ''}`;
+
+        const top = document.createElement('div');
+        top.className = 'shop-card-top';
+        const iconBox = document.createElement('div');
+        iconBox.className = 'shop-card-icon shop-animal-emoji';
+        iconBox.textContent = upg.id.includes('water') ? '🚿' : upg.id.includes('hoe') ? '⛏️' : upg.id.includes('axe') ? '🪓' : upg.id.includes('pick') ? '⛏️' : '✨';
+        top.appendChild(iconBox);
+
+        const head = document.createElement('div');
+        head.className = 'shop-card-head';
+        const goldOk = state.gold >= upg.costGold;
+        const reqChips = [`<span class="shop-meta-chip${goldOk ? ' ok' : ' warn'}">🪙 ${upg.costGold}g</span>`];
         for (const r of upg.costItems) {
-          reqParts.push(`${r.qty}x ${ITEMS[r.id].name} (você tem ${STATE.getItemCount(state, r.id)})`);
+          const have = STATE.getItemCount(state, r.id);
+          const ok = have >= r.qty;
+          reqChips.push(`<span class="shop-meta-chip${ok ? ' ok' : ' warn'}">${ITEMS[r.id].name}: ${have}/${r.qty}</span>`);
         }
+        head.innerHTML = `
+          <div class="shop-card-title-row">
+            <span class="shop-card-name">${upg.name}</span>
+          </div>
+          <div class="shop-card-desc">${upg.description}</div>
+          <div class="shop-meta-chips">${reqChips.join('')}</div>
+        `;
+        top.appendChild(head);
+        card.appendChild(top);
 
-        const textWrap = document.createElement('div');
-        textWrap.innerHTML = `<div class="shop-name">${upg.name}</div><div class="shop-desc">${upg.description}<br><b>Custo:</b> ${reqParts.join(' + ')}</div>`;
-        row.appendChild(textWrap);
+        const foot = document.createElement('div');
+        foot.className = 'shop-card-foot';
+        const statusTxt = document.createElement('span');
+        statusTxt.className = 'shop-card-desc';
+        statusTxt.textContent = owned ? 'Melhoria permanente ativa' : (check.ok ? 'Requisitos atendidos!' : 'Faltam ouro ou materiais');
+        foot.appendChild(statusTxt);
 
-        const btn = document.createElement('button');
-        btn.className = 'game-btn green';
-        if (check.reason === 'already_owned' || check.reason === 'max_reached') {
-          btn.textContent = 'Adquirido';
-          btn.disabled = true;
+        if (owned) {
+          const done = document.createElement('span');
+          done.className = 'shop-done-badge';
+          done.textContent = '✔ Adquirido';
+          foot.appendChild(done);
         } else {
-          btn.textContent = 'Melhorar';
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'game-btn green shop-buy-btn';
+          btn.textContent = '⚒️ Melhorar';
           btn.disabled = !check.ok;
           btn.addEventListener('click', () => {
             const res = STATE.purchaseUpgrade(state, upg.id);
@@ -1646,57 +2505,346 @@
               openShopModal('upgrades');
             }
           });
+          foot.appendChild(btn);
         }
-        row.appendChild(btn);
-        list.appendChild(row);
+        card.appendChild(foot);
+        grid.appendChild(card);
       }
-    } else if (tab === 'sell') {
-      let hasSellable = false;
+      body.appendChild(grid);
+    }
+
+    // ==================== ABA: VENDER ====================
+    else if (activeTab === 'sell') {
+      const sellableIndices = [];
       for (let i = 0; i < state.inventory.length; i++) {
         const slot = state.inventory[i];
         if (!slot) continue;
         const def = ITEMS[slot.id];
         if (!def || !def.sellPrice || def.category === 'tool') continue;
-        hasSellable = true;
+        sellableIndices.push(i);
+      }
 
-        const unitPrice = STATE.getEffectiveSellPrice(state, slot.id, slot.quality || 0);
-        const row = document.createElement('div');
-        row.className = 'shop-row';
-
-        const info = document.createElement('div');
-        info.className = 'shop-row-info';
-        const iconBox = document.createElement('div');
-        iconBox.className = 'shop-icon-box';
-        SPRITES.renderItemToElement(slot.id, iconBox, 30);
-        info.appendChild(iconBox);
-        const textWrap = document.createElement('div');
-        textWrap.innerHTML = `<div class="shop-name">${def.name}${slot.quality > 0 ? ' ★' : ''} (x${slot.qty})</div><div class="shop-desc">${unitPrice}g cada${marketBoostTag(slot.id)}</div>`;
-        info.appendChild(textWrap);
-        row.appendChild(info);
-
-        const btnAll = document.createElement('button');
-        btnAll.className = 'game-btn';
-        btnAll.textContent = `Vender (${unitPrice * slot.qty}g)`;
-        btnAll.addEventListener('click', () => {
-          const res = STATE.sellSlotDirect(state, i, slot.qty);
-          if (res.ok) {
+      if (!sellableIndices.length) {
+        const empty = document.createElement('div');
+        empty.className = 'shop-empty-state';
+        empty.innerHTML = `
+          <div class="shop-empty-icon">🧺</div>
+          <div class="shop-empty-title">Nenhum item vendável na mochila</div>
+          <div class="shop-empty-desc">Traga colheitas, ovos, leite, lã, peixes ou cristais na mochila para vender na hora ao Pedro.</div>
+        `;
+        body.appendChild(empty);
+      } else {
+        const bar = document.createElement('div');
+        bar.className = 'shop-sell-bar';
+        const infoTxt = document.createElement('div');
+        infoTxt.innerHTML = `<div class="vg-setting-title">💰 ${sellSummary.slots} lote${sellSummary.slots === 1 ? '' : 's'} pronto${sellSummary.slots === 1 ? '' : 's'} para venda</div><div class="vg-setting-desc">Valor total imediato no balcão: <b>${sellSummary.totalGold}g</b></div>`;
+        const sellAllBtn = document.createElement('button');
+        sellAllBtn.type = 'button';
+        sellAllBtn.className = 'game-btn green';
+        sellAllBtn.textContent = `💰 Vender Tudo (+${sellSummary.totalGold}g)`;
+        sellAllBtn.addEventListener('click', () => {
+          let earned = 0;
+          let soldCount = 0;
+          for (let i = 0; i < state.inventory.length; i++) {
+            const sl = state.inventory[i];
+            if (!sl) continue;
+            const d = ITEMS[sl.id];
+            if (!d || !d.sellPrice || d.category === 'tool') continue;
+            const res = STATE.sellSlotDirect(state, i, sl.qty);
+            if (res.ok) {
+              earned += res.total || 0;
+              soldCount++;
+            }
+          }
+          if (soldCount > 0) {
             AUDIO.playCoin();
+            showToast(`💰 Vendidos ${soldCount} lote(s) por +${earned}g!`);
             renderHud();
             renderHotbar();
             openShopModal('sell');
           }
         });
-        row.appendChild(btnAll);
-        list.appendChild(row);
-      }
-      if (!hasSellable) {
-        const empty = document.createElement('p');
-        empty.textContent = 'Você não tem colheitas, peixes ou recursos vendáveis no inventário.';
-        elModalContent.appendChild(empty);
+        bar.appendChild(infoTxt);
+        bar.appendChild(sellAllBtn);
+        body.appendChild(bar);
+
+        const grid = document.createElement('div');
+        grid.className = 'shop-card-grid';
+        for (const i of sellableIndices) {
+          const slot = state.inventory[i];
+          const def = ITEMS[slot.id];
+          const unitPrice = STATE.getEffectiveSellPrice(state, slot.id, slot.quality || 0);
+          const totalPrice = unitPrice * slot.qty;
+
+          const card = document.createElement('div');
+          card.className = 'shop-product-card';
+
+          const top = document.createElement('div');
+          top.className = 'shop-card-top';
+          const iconBox = document.createElement('div');
+          iconBox.className = 'shop-card-icon';
+          SPRITES.renderItemToElement(slot.id, iconBox, 36);
+          top.appendChild(iconBox);
+
+          const head = document.createElement('div');
+          head.className = 'shop-card-head';
+          head.innerHTML = `
+            <div class="shop-card-title-row">
+              <span class="shop-card-name">${def.name}${slot.quality > 0 ? ' ★' : ''}</span>
+              <span class="shop-owned-pill">x${slot.qty}</span>
+            </div>
+            <div class="shop-card-desc">${unitPrice}g por unidade${marketBoostTag(slot.id)}</div>
+          `;
+          top.appendChild(head);
+          card.appendChild(top);
+
+          const foot = document.createElement('div');
+          foot.className = 'shop-card-foot';
+          const priceTag = document.createElement('div');
+          priceTag.className = 'shop-price-pill';
+          priceTag.innerHTML = `🪙 <span>+${totalPrice}g</span>`;
+          foot.appendChild(priceTag);
+
+          const actions = document.createElement('div');
+          actions.className = 'shop-card-actions';
+
+          if (slot.qty > 1) {
+            const btnOne = document.createElement('button');
+            btnOne.type = 'button';
+            btnOne.className = 'game-btn secondary shop-buy-btn';
+            btnOne.textContent = `1x (${unitPrice}g)`;
+            btnOne.addEventListener('click', () => {
+              const res = STATE.sellSlotDirect(state, i, 1);
+              if (res.ok) {
+                AUDIO.playCoin();
+                renderHud();
+                renderHotbar();
+                openShopModal('sell');
+              }
+            });
+            actions.appendChild(btnOne);
+          }
+
+          const btnAll = document.createElement('button');
+          btnAll.type = 'button';
+          btnAll.className = 'game-btn green shop-buy-btn';
+          btnAll.textContent = slot.qty > 1 ? `Tudo (${totalPrice}g)` : `Vender (${totalPrice}g)`;
+          btnAll.addEventListener('click', () => {
+            const res = STATE.sellSlotDirect(state, i, slot.qty);
+            if (res.ok) {
+              AUDIO.playCoin();
+              renderHud();
+              renderHotbar();
+              openShopModal('sell');
+            }
+          });
+          actions.appendChild(btnAll);
+
+          foot.appendChild(actions);
+          card.appendChild(foot);
+          grid.appendChild(card);
+        }
+        body.appendChild(grid);
       }
     }
 
-    elModalContent.appendChild(list);
+    // ==================== ABA: FAZENDEIROS ====================
+    else if (activeTab === 'helpers') {
+      const helpersList = STATE.ensureHelpers ? STATE.ensureHelpers(state) : (state.helpers || []);
+      const seedsInfo = countSeasonalSeeds();
+      const banner = document.createElement('div');
+      banner.className = 'shop-info-banner';
+      banner.innerHTML = `
+        <div class="shop-banner-pills">
+          <span class="shop-vac-pill ok">🧑‍🌾 Equipe ativa: <b>${helpersList.length}/${(FARM_HELPERS || []).length}</b></span>
+          <span class="shop-vac-pill${seedsInfo.total > 0 ? ' ok' : ' warn'}">🌱 Sementes de ${seedsInfo.season}: <b>${seedsInfo.total}</b> (Baú: ${seedsInfo.storageQty} • Mochila: ${seedsInfo.bagQty})</span>
+        </div>
+        <div class="shop-banner-tip">
+          Fazendeiros caminham pela lavoura em <b>ritmo calmo</b>: colhem automaticamente plantas prontas e plantam sementes da estação nos canteiros vazios (buscam primeiro no <b>Baú da Casa</b>, depois na <b>Mochila</b>). Fale com eles na fazenda com <b>E</b> para pausar ou trocar o destino da colheita!
+        </div>
+      `;
+      body.appendChild(banner);
+
+      const grid = document.createElement('div');
+      grid.className = 'shop-upgrade-grid';
+      for (const def of (FARM_HELPERS || [])) {
+        const hired = helpersList.find((h) => h.id === def.id);
+        const card = document.createElement('div');
+        card.className = `shop-product-card shop-upgrade-card${hired ? ' owned' : ''}`;
+
+        const top = document.createElement('div');
+        top.className = 'shop-card-top';
+        const iconBox = document.createElement('div');
+        iconBox.className = 'shop-card-icon shop-animal-emoji';
+        iconBox.textContent = '🧑‍🌾';
+        iconBox.style.borderColor = def.shirtColor;
+        top.appendChild(iconBox);
+
+        const head = document.createElement('div');
+        head.className = 'shop-card-head';
+        const paceLabel = def.harvestTime >= 3.3 ? 'Ritmo bem calmo' : def.harvestTime >= 2.9 ? 'Ritmo tranquilo' : 'Ritmo firme';
+        const chips = hired
+          ? [
+              `<span class="shop-meta-chip ok">${hired.active ? '🟢 Trabalhando' : '⏸️ Pausado'}</span>`,
+              `<span class="shop-meta-chip">🌾 Colheu hoje: <b>${hired.harvestedToday || 0}</b></span>`,
+              `<span class="shop-meta-chip">🌱 Plantou hoje: <b>${hired.plantedToday || 0}</b></span>`,
+              `<span class="shop-meta-chip">${hired.delivery === 'storage' ? '🏠 Entrega: Baú' : '📦 Entrega: Caixa'}</span>`
+            ]
+          : [
+              `<span class="shop-meta-chip${state.gold >= def.cost ? ' ok' : ' warn'}">🪙 ${def.cost}g (pagamento único)</span>`,
+              `<span class="shop-meta-chip">🚶 ${paceLabel}</span>`,
+              `<span class="shop-meta-chip">🌾 Colhe e 🌱 Planta</span>`
+            ];
+        head.innerHTML = `
+          <div class="shop-card-title-row">
+            <span class="shop-card-name">${def.name}</span>
+            ${hired ? '<span class="shop-done-badge">✔ Contratado</span>' : `<span class="shop-price-pill">🪙 <span>${def.cost}g</span></span>`}
+          </div>
+          <div class="shop-card-desc">${def.bio}</div>
+          <div class="shop-meta-chips">${chips.join('')}</div>
+        `;
+        top.appendChild(head);
+        card.appendChild(top);
+
+        const foot = document.createElement('div');
+        foot.className = 'shop-card-foot';
+        if (!hired) {
+          const statusTxt = document.createElement('span');
+          statusTxt.className = 'shop-card-desc';
+          statusTxt.textContent = state.gold >= def.cost ? 'Pronto para começar hoje!' : `Faltam ${def.cost - state.gold}g`;
+          foot.appendChild(statusTxt);
+
+          const hireBtn = document.createElement('button');
+          hireBtn.type = 'button';
+          hireBtn.className = 'game-btn green shop-buy-btn';
+          hireBtn.textContent = `🤝 Contratar (${def.cost}g)`;
+          hireBtn.disabled = state.gold < def.cost;
+          hireBtn.addEventListener('click', () => {
+            const res = STATE.hireHelper(state, def.id);
+            if (res.ok) {
+              AUDIO.playFishCatch();
+              showToast(`🧑‍🌾 ${def.name} foi contratado e já está indo para a lavoura!`);
+              saveGame(true);
+              renderHud();
+              openShopModal('helpers');
+            } else {
+              showToast(res.message || 'Não foi possível contratar.');
+            }
+          });
+          foot.appendChild(hireBtn);
+        } else {
+          const actions = document.createElement('div');
+          actions.className = 'shop-card-actions';
+
+          const pauseBtn = document.createElement('button');
+          pauseBtn.type = 'button';
+          pauseBtn.className = `game-btn ${hired.active ? 'secondary' : 'green'} shop-buy-btn`;
+          pauseBtn.textContent = hired.active ? '⏸️ Pausar' : '▶️ Trabalhar';
+          pauseBtn.addEventListener('click', () => {
+            AUDIO.playClick();
+            STATE.toggleHelperActive(state, hired.id);
+            if (runtime.helperNav) delete runtime.helperNav[hired.id];
+            openShopModal('helpers');
+          });
+          actions.appendChild(pauseBtn);
+
+          const delivBtn = document.createElement('button');
+          delivBtn.type = 'button';
+          delivBtn.className = 'game-btn secondary shop-buy-btn';
+          delivBtn.textContent = hired.delivery === 'storage' ? '🏠 Entrega: Baú' : '📦 Entrega: Caixa';
+          delivBtn.addEventListener('click', () => {
+            AUDIO.playClick();
+            STATE.setHelperDelivery(state, hired.id, hired.delivery === 'storage' ? 'shipping' : 'storage');
+            openShopModal('helpers');
+          });
+          actions.appendChild(delivBtn);
+
+          foot.appendChild(actions);
+        }
+        card.appendChild(foot);
+        grid.appendChild(card);
+      }
+      body.appendChild(grid);
+    }
+
+    shell.appendChild(sidebar);
+    shell.appendChild(stage);
+    elModalContent.appendChild(shell);
+  }
+
+  function openHelperModal(helperId) {
+    const list = STATE.ensureHelpers ? STATE.ensureHelpers(state) : (state.helpers || []);
+    const h = list.find((it) => it.id === helperId);
+    if (!h) return;
+    const def = (FARM_HELPERS || []).find((d) => d.id === h.id) || { role: 'Ajudante de Lavoura', bio: '' };
+    const seedsInfo = countSeasonalSeeds();
+
+    openModal('helper', `🧑‍🌾 ${h.name} — ${def.role}`);
+
+    const card = document.createElement('div');
+    card.className = 'shop-info-banner';
+    card.innerHTML = `
+      <div class="shop-banner-pills">
+        <span class="shop-vac-pill${h.active ? ' ok' : ' warn'}">${h.active ? '🟢 Trabalhando' : '⏸️ Pausado'}</span>
+        <span class="shop-vac-pill ok">📋 ${h.activity || 'Aguardando lavoura'}</span>
+        <span class="shop-vac-pill${seedsInfo.total > 0 ? ' ok' : ' warn'}">🌱 Sementes (${seedsInfo.season}): <b>${seedsInfo.total}</b></span>
+      </div>
+      <div class="shop-banner-tip">${def.bio}</div>
+    `;
+    elModalContent.appendChild(card);
+
+    const stats = document.createElement('div');
+    stats.className = 'help-card';
+    stats.innerHTML = `
+      <h3>📊 Produção de ${h.name}</h3>
+      • <b>Colheita hoje:</b> ${h.harvestedToday || 0} item(ns) (total: ${h.totalHarvested || 0})<br>
+      • <b>Plantio hoje:</b> ${h.plantedToday || 0} semente(s) (total: ${h.totalPlanted || 0})<br>
+      • <b>Destino das colheitas:</b> ${h.delivery === 'storage' ? '🏠 Baú da Casa (se encher, vai para a Caixa de Entregas)' : '📦 Caixa de Entregas (vende ao amanhecer)'}<br>
+      • <b>Sementes para plantar:</b> busca automaticamente no <b>Baú da Casa</b> (${seedsInfo.storageQty}) e depois na <b>Mochila</b> (${seedsInfo.bagQty}).
+    `;
+    elModalContent.appendChild(stats);
+
+    const controls = document.createElement('div');
+    controls.className = 'shop-card-actions';
+    controls.style.marginTop = '12px';
+
+    const toggleBtn = document.createElement('button');
+    toggleBtn.type = 'button';
+    toggleBtn.className = `game-btn ${h.active ? 'secondary' : 'green'}`;
+    toggleBtn.textContent = h.active ? '⏸️ Pausar Trabalho' : '▶️ Retomar Trabalho';
+    toggleBtn.addEventListener('click', () => {
+      AUDIO.playClick();
+      STATE.toggleHelperActive(state, h.id);
+      if (runtime.helperNav) delete runtime.helperNav[h.id];
+      showToast(h.active ? `🧑‍🌾 ${h.name} voltou para a lavoura!` : `🧑‍🌾 ${h.name} está descansando.`);
+      openHelperModal(h.id);
+    });
+    controls.appendChild(toggleBtn);
+
+    const deliveryBtn = document.createElement('button');
+    deliveryBtn.type = 'button';
+    deliveryBtn.className = 'game-btn secondary';
+    deliveryBtn.textContent = h.delivery === 'storage' ? '📦 Mudar entrega para Caixa de Entregas' : '🏠 Mudar entrega para Baú da Casa';
+    deliveryBtn.addEventListener('click', () => {
+      AUDIO.playClick();
+      const nextMode = h.delivery === 'storage' ? 'shipping' : 'storage';
+      STATE.setHelperDelivery(state, h.id, nextMode);
+      showToast(nextMode === 'storage'
+        ? `🏠 ${h.name} agora guarda as colheitas no Baú da Casa.`
+        : `📦 ${h.name} agora leva as colheitas para a Caixa de Entregas.`);
+      openHelperModal(h.id);
+    });
+    controls.appendChild(deliveryBtn);
+
+    elModalContent.appendChild(controls);
+
+    elModalFooter.classList.remove('hidden');
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'game-btn green';
+    closeBtn.textContent = 'Fechar';
+    closeBtn.addEventListener('click', () => closeModal(true));
+    elModalFooter.appendChild(closeBtn);
   }
 
   function materialsText(items) {
@@ -1818,6 +2966,41 @@
     intro.textContent = 'Itens colocados aqui são vendidos automaticamente ao dormir e rendem ouro na manhã seguinte.';
     elModalContent.appendChild(intro);
 
+    if (CART && state.cart) {
+      const cStats = CART.getCargoStats(state);
+      if (cStats.totalQty > 0) {
+        const nearBin = CART.isCartNearShippingBin(state);
+        const cartRow = document.createElement('div');
+        cartRow.className = 'shop-row';
+        const info = document.createElement('div');
+        info.className = 'shop-row-info';
+        const icon = document.createElement('div');
+        icon.className = 'shop-icon-box shop-emoji';
+        icon.textContent = '🛒';
+        info.appendChild(icon);
+        const textWrap = document.createElement('div');
+        const valueNote = cStats.shippableQty > 0 ? `${cStats.shippableQty} vendável(is) (${cStats.totalGold}g ao amanhecer)` : 'nenhum item vendável';
+        textWrap.innerHTML = `<div class="shop-name">Carga na Carroça (${cStats.slotsUsed}/${CART.CARGO_SLOTS} espaços)</div>
+          <div class="shop-desc">${cStats.totalQty} item(ns) na caçamba • ${valueNote}${nearBin ? '' : '<br>Leve a carroça para perto da Caixa de Entregas para descarregar.'}</div>`;
+        info.appendChild(textWrap);
+        cartRow.appendChild(info);
+        if (cStats.shippableQty > 0) {
+          const shipBtn = document.createElement('button');
+          shipBtn.className = 'game-btn green';
+          shipBtn.textContent = `Descarregar (+${cStats.totalGold}g)`;
+          shipBtn.disabled = !nearBin;
+          shipBtn.title = nearBin ? '' : 'Aproxime a carroça da Caixa de Entregas';
+          shipBtn.addEventListener('click', () => {
+            const res = deliverCartToShippingBin(VX + 10, VY + 7);
+            if (res.ok) openShippingModal();
+            else if (res.message) showToast(res.message);
+          });
+          cartRow.appendChild(shipBtn);
+        }
+        elModalContent.appendChild(cartRow);
+      }
+    }
+
     if (state.shippingBin.length > 0) {
       let total = 0;
       const box = document.createElement('div');
@@ -1919,8 +3102,10 @@
         resetBtn.textContent = 'Confirmar Novo Jogo?';
         return;
       }
+      dismountHorse(true);
       releaseCart(true);
       state = withCart(STATE.createNewGameState());
+      runtime.helperNav = {};
       saveGame(true);
       closeModal();
       renderHud();
@@ -2124,11 +3309,20 @@
           <kbd>J</kbd>: Jornal do Vale • <kbd>P</kbd>: Modo Foto (cartão-postal)
         </div>
         <div class="help-card">
-          <h3>🛒 Carroça de Mão</h3>
+          <h3>🛒 Carroça de Mão &amp; Carga</h3>
           Fica na frente da casa, ao lado da <b>Caixa de Entregas</b>.<br>
-          Mire nos <b>varais</b> (a frente dela) e aperte <kbd>E</kbd> para segurar.<br>
-          <kbd>W</kbd>: Empurrar • <kbd>S</kbd>: Puxar • <kbd>Mouse</kbd>: Virar • <kbd>E</kbd>: Soltar<br>
-          Solta, ela rola no embalo — dá para empurrar com o corpo (de lado as rodas travam; pela ponta dos varais ela gira).
+          <kbd>E</kbd> nos <b>varais</b> (frente): Segurar / soltar • <kbd>W</kbd>/<kbd>S</kbd>: Empurrar/Puxar • <kbd>Mouse</kbd>: Virar.<br>
+          <kbd>Clique Esquerdo</kbd> com item na mão na carroça: Guardar direto na caçamba.<br>
+          <kbd>F</kbd> (ou <kbd>E</kbd> na lateral/traseira): Abrir <b>Caçamba (6 espaços)</b>.<br>
+          Leve a carroça carregada até a <b>Caixa de Entregas</b> e aperte <kbd>F</kbd> ou <kbd>E</kbd> para descarregar tudo de uma vez!
+        </div>
+        <div class="help-card">
+          <h3>🐎 Cavalo (Alazão)</h3>
+          Fica esperando na fazenda, pronto para cavalgar e puxar a carroça!<br>
+          <kbd>E</kbd> perto do cavalo: <b>Montar / Desmontar</b>.<br>
+          <kbd>W A S D</kbd>: Cavalgar • <kbd>Shift</kbd>: <b>Galopar</b> • <kbd>Espaço</kbd>: Pular.<br>
+          <kbd>R</kbd> (ou <kbd>E</kbd> na carroça montado): <b>Atrelar / Desatrelar</b> a carroça ao cavalo.<br>
+          Com a carroça atrelada, encoste na <b>Caixa de Entregas</b> e aperte <kbd>F</kbd> para descarregar sem descer!
         </div>
         <div class="help-card">
           <h3>Como Começar</h3>
@@ -2144,6 +3338,7 @@
           • Pesque mirando na água com a <b>Vara de Pesca (6)</b>.<br>
           • Cada estação dura <b>10 dias</b> — fique atento às sementes da estação!<br>
           • <b>Aspersores</b> regam automaticamente a área 3x3 em volta (8 blocos) toda manhã.<br>
+          • 🧑‍🌾 Contrate <b>Fazendeiros</b> na Vendinha do Pedro (aba <b>Fazendeiros</b>) para colher plantas prontas e replantar sementes do Baú/Mochila em ritmo calmo.<br>
           • 📰 O <b>Jornal do Vale</b> chega toda manhã: alguns produtos valem bem mais naquele dia.<br>
           • 📬 A <b>caixa de correio</b> ao lado da porta recebe cartas dos moradores (presentes e receitas secretas).<br>
           • ✨ Dizem que existe uma <b>caverna de cristais</b> atrás da Cachoeira do Vale, ao norte...
@@ -2219,7 +3414,7 @@
       <div class="help-card" style="margin-bottom:10px;">
         <h3>${building.name}</h3>
         <p style="margin:6px 0 8px 0;">${building.desc || ''}</p>
-        <p style="margin:0;color:#5a3b1e;">${statusLine}</p>
+        <p style="margin:0;color:#ffe394;">${statusLine}</p>
       </div>
     `;
     if (building.kind === 'barn' && RANCH) {
@@ -2483,15 +3678,37 @@
     journalBtn.className = 'game-btn secondary';
     journalBtn.textContent = '📖 Abrir Diário';
     journalBtn.addEventListener('click', () => openJournalModal());
+    const exportDeskBtn = document.createElement('button');
+    exportDeskBtn.className = 'game-btn secondary';
+    exportDeskBtn.textContent = '⬇️ Exportar (.json)';
+    exportDeskBtn.addEventListener('click', () => {
+      AUDIO.playClick();
+      exportSaveToFile();
+    });
+    const importDeskBtn = document.createElement('button');
+    importDeskBtn.className = 'game-btn secondary';
+    importDeskBtn.textContent = '📂 Importar (.json)';
+    importDeskBtn.addEventListener('click', () => {
+      AUDIO.playClick();
+      promptImportSaveFile((res) => {
+        if (res && res.ok) closeModal(false);
+      });
+    });
     const saveBtn = document.createElement('button');
     saveBtn.className = 'game-btn green';
     saveBtn.textContent = '💾 Salvar o Jogo';
     saveBtn.addEventListener('click', () => {
-      saveGame(false);
-      AUDIO.playCoin();
-      saveBtn.textContent = '✔ Jogo salvo!';
+      const res = saveGame(false);
+      if (res.ok) {
+        AUDIO.playCoin();
+        saveBtn.textContent = '✔ Jogo salvo!';
+      } else {
+        saveBtn.textContent = '✖ Erro ao salvar';
+      }
     });
     elModalFooter.appendChild(journalBtn);
+    elModalFooter.appendChild(exportDeskBtn);
+    elModalFooter.appendChild(importDeskBtn);
     elModalFooter.appendChild(saveBtn);
   }
 
@@ -2502,6 +3719,12 @@
       const iconWrap = document.createElement('div');
       SPRITES.renderItemToElement(slot.id, iconWrap, 36);
       cell.appendChild(iconWrap);
+      if (slot.quality > 0) {
+        const q = document.createElement('span');
+        q.className = 'slot-quality';
+        q.textContent = '★';
+        cell.appendChild(q);
+      }
       if (slot.qty > 1) {
         const qtySpan = document.createElement('span');
         qtySpan.className = 'slot-qty';
@@ -2514,6 +3737,15 @@
     return cell;
   }
 
+  function makeSlotGrid(cols) {
+    const g = document.createElement('div');
+    g.style.display = 'grid';
+    g.style.gridTemplateColumns = `repeat(${cols}, 56px)`;
+    g.style.gap = '6px';
+    g.style.justifyContent = 'center';
+    return g;
+  }
+
   function openStorageModal() {
     openModal('storage', '📦 Baú da Casa');
     const info = document.createElement('p');
@@ -2522,19 +3754,11 @@
     info.textContent = 'Clique num item da mochila para guardar, ou num item do baú para pegar de volta.';
     elModalContent.appendChild(info);
 
-    const makeGrid = (cols) => {
-      const g = document.createElement('div');
-      g.style.display = 'grid';
-      g.style.gridTemplateColumns = `repeat(${cols}, 56px)`;
-      g.style.gap = '6px';
-      g.style.justifyContent = 'center';
-      return g;
-    };
     const t1 = document.createElement('div');
     t1.className = 'shop-name';
     t1.textContent = 'Baú';
     elModalContent.appendChild(t1);
-    const chestGrid = makeGrid(9);
+    const chestGrid = makeSlotGrid(9);
     const storage = state.storage || [];
     storage.forEach((slot, i) => {
       chestGrid.appendChild(makeSlotCell(slot, () => {
@@ -2552,7 +3776,7 @@
     t2.style.marginTop = '8px';
     t2.textContent = 'Mochila';
     elModalContent.appendChild(t2);
-    const invGrid = makeGrid(12);
+    const invGrid = makeSlotGrid(12);
     state.inventory.forEach((slot, i) => {
       invGrid.appendChild(makeSlotCell(slot, () => {
         if (!slot) return;
@@ -2561,6 +3785,100 @@
         renderHotbar();
         openStorageModal();
       }, slot ? `${ITEMS[slot.id].name} — clique para guardar` : ''));
+    });
+    elModalContent.appendChild(invGrid);
+  }
+
+  function openCartModal() {
+    if (!CART) return;
+    const cart = CART.ensureCart(state);
+    const stats = CART.getCargoStats(state, cart);
+    const nearBin = CART.isCartNearShippingBin(state, cart);
+    openModal('cart', '🛒 Caçamba da Carroça');
+
+    const summary = document.createElement('div');
+    summary.className = 'help-card';
+    const priceText = stats.shippableQty > 0 ? ` • Venda prevista: <b>${stats.totalGold}g</b>` : '';
+    summary.innerHTML = `<b>${stats.slotsUsed}/${CART.CARGO_SLOTS}</b> espaços • <b>${stats.totalQty}</b> item(ns)${priceText}<br>
+      Clique na <b>mochila</b> para carregar a caçamba, ou na <b>caçamba</b> para pegar de volta.`;
+
+    const actions = document.createElement('div');
+    actions.className = 'ranch-actions';
+    if (stats.shippableQty > 0) {
+      actions.appendChild(ranchButton(
+        nearBin ? `📦 Descarregar na Caixa de Entregas (+${stats.totalGold}g)` : '📦 Descarregar (leve até a Caixa)',
+        'green',
+        () => {
+          const res = deliverCartToShippingBin(VX + 10, VY + 7);
+          if (res.ok) openCartModal();
+          else if (res.message) showToast(res.message);
+        },
+        !nearBin,
+        nearBin ? 'Envia todos os itens vendáveis da caçamba para a Caixa de Entregas' : 'Empurre a carroça para perto da Caixa de Entregas'
+      ));
+    }
+    if (stats.totalQty > 0) {
+      actions.appendChild(ranchButton('🎒 Recolher tudo', 'secondary', () => {
+        const res = CART.unloadAllCargo(state);
+        if (res.ok) {
+          AUDIO.playCartLoad();
+          showToast(res.partial ? '🎒 Mochila ficou cheia antes de esvaziar tudo.' : '🎒 Tudo recolhido para a mochila!');
+          renderHotbar();
+          openCartModal();
+        } else if (res.message) {
+          showToast(res.message);
+        }
+      }));
+    }
+    if (actions.children.length > 0) summary.appendChild(actions);
+    elModalContent.appendChild(summary);
+
+    const t1 = document.createElement('div');
+    t1.className = 'shop-name';
+    t1.textContent = 'Caçamba (6 espaços)';
+    elModalContent.appendChild(t1);
+    const cargoGrid = makeSlotGrid(6);
+    cart.cargo.forEach((slot, i) => {
+      const tip = slot
+        ? `${ITEMS[slot.id].name}${slot.quality > 0 ? ' ★' : ''} (x${slot.qty}) — clique para recolher`
+        : 'Espaço livre na caçamba';
+      cargoGrid.appendChild(makeSlotCell(slot, () => {
+        if (!slot) return;
+        const res = CART.unloadToInventorySlot(state, i);
+        if (res.ok) {
+          AUDIO.playCartLoad();
+          renderHotbar();
+          openCartModal();
+        } else if (res.message) {
+          showToast(res.message);
+        }
+      }, tip));
+    });
+    elModalContent.appendChild(cargoGrid);
+
+    const t2 = document.createElement('div');
+    t2.className = 'shop-name';
+    t2.style.marginTop = '8px';
+    t2.textContent = 'Mochila';
+    elModalContent.appendChild(t2);
+    const invGrid = makeSlotGrid(12);
+    state.inventory.forEach((slot, i) => {
+      const tip = slot
+        ? (CART.canCarryItem(slot.id)
+            ? `${ITEMS[slot.id].name}${slot.quality > 0 ? ' ★' : ''} (x${slot.qty}) — clique para carregar`
+            : `${ITEMS[slot.id].name} — ferramentas ficam com você`)
+        : '';
+      invGrid.appendChild(makeSlotCell(slot, () => {
+        if (!slot) return;
+        const res = CART.loadFromInventorySlot(state, i);
+        if (res.ok) {
+          AUDIO.playCartLoad();
+          renderHotbar();
+          openCartModal();
+        } else if (res.message) {
+          showToast(res.message);
+        }
+      }, tip));
     });
     elModalContent.appendChild(invGrid);
   }
@@ -2686,8 +4004,10 @@
   }
 
   function performNewDay(passedOut) {
+    dismountHorse(true);
     releaseCart(true);
     const summary = STATE.advanceToNextDay(state, { passedOut });
+    runtime.helperNav = {};
     runtime.cam.yaw = 2.68;
     runtime.cam.pitch = -0.10;
     syncCameraAngles();
@@ -2972,6 +4292,19 @@
     return null;
   }
 
+  function findHelperNearTile(tx, ty) {
+    let bestId = null;
+    let bestD = 1.05;
+    for (const h of (state.helpers || [])) {
+      const d = Math.hypot(h.x - tx, h.y - ty);
+      if (d <= bestD) {
+        bestD = d;
+        bestId = h.id;
+      }
+    }
+    return bestId;
+  }
+
   function findAnimalNearTile(tx, ty) {
     let bestId = null;
     let bestD = 1.05;
@@ -2990,9 +4323,20 @@
     if (!inBounds(tx, ty)) return false;
     const exact = !!(hit && hit.kind);
 
-    // 0. Carroça de mão: segura pelos varais
+    // 0a. Cavalo: [E] monta quando a pé
+    if (HORSE && state.horse && !runtime.horseMounted && (exact ? hit.kind === 'horse' : HORSE.isPointInHorse(state.horse, tx, ty, 0.45))) {
+      return mountHorse();
+    }
+
+    // 0. Carroça de mão: montado atrela/desatrela; a pé pelos varais segura; pela lateral/traseira abre a caçamba
     if (CART && state.cart && (exact ? hit.kind === 'cart' : CART.isPointInCart(state.cart, tx, ty, 0.35))) {
-      return grabCart();
+      if (runtime.horseMounted) {
+        toggleHitchCart();
+        return true;
+      }
+      if (CART.canGrab(state.cart, state.player.x, state.player.y)) return grabCart();
+      openCartModal();
+      return true;
     }
 
     // 1. NPC
@@ -3001,6 +4345,17 @@
       faceTowards(tx, ty);
       openNpcDialogue(npcId);
       return true;
+    }
+
+    // 1a. Fazendeiro contratado
+    const helperId = exact ? (hit.kind === 'helper' ? hit.helperId : null) : findHelperNearTile(tx, ty);
+    if (helperId) {
+      const helper = (state.helpers || []).find((it) => it.id === helperId);
+      if (helper && isWithinReach(helper.x, helper.y, 4.4)) {
+        faceTowards(helper.x, helper.y);
+        openHelperModal(helper.id);
+        return true;
+      }
     }
 
     // 1b. Bichinho da fazenda (fazer carinho!)
@@ -3066,6 +4421,10 @@
           renderHotbar();
           return true;
         }
+      }
+      if (CART && state.cart && CART.isCartNearShippingBin(state) && CART.getCargoStats(state).shippableQty > 0) {
+        const res = deliverCartToShippingBin(tx, ty);
+        if (res.ok) return true;
       }
       openShippingModal();
       return true;
@@ -3254,12 +4613,24 @@
   // getTargetTileForHighlight já devolve só alvos dentro do alcance (exato na 3D, tile vizinho na 2D)
   function performPrimaryAction() {
     if (!isGameplayActive()) return;
-    // Mãos ocupadas nos varais: nada de ferramenta
-    if (runtime.cartHeld) return;
+    // Mãos ocupadas nos varais ou nas rédeas do cavalo: nada de ferramenta
+    if (runtime.cartHeld || runtime.horseMounted) return;
     const hit = getTargetTileForHighlight();
-    // Ferramenta mirando na carroça: não acerta o chão embaixo dela (mão vazia segura os varais)
-    if (hit && hit.kind === 'cart' && state.inventory[state.selectedSlot]) {
-      runtime.swingTimer = 0.22;
+    if (hit && hit.kind === 'horse') {
+      mountHorse();
+      return;
+    }
+    // Carroça: com item carregável coloca direto na caçamba; ferramenta balança sem cavar embaixo; mão vazia abre/segura
+    if (hit && hit.kind === 'cart') {
+      const slot = state.inventory[state.selectedSlot];
+      if (slot && CART && CART.canCarryItem(slot.id)) {
+        loadSelectedItemToCart();
+      } else if (!slot) {
+        runtime.swingTimer = 0.22;
+        tryInteractAt(hit.x, hit.y, hit);
+      } else {
+        runtime.swingTimer = 0.22;
+      }
       return;
     }
     if (hit) {
@@ -3280,6 +4651,15 @@
 
   function performSecondaryAction() {
     if (!isGameplayActive()) return;
+    if (runtime.horseMounted) {
+      const hit = getTargetTileForHighlight();
+      if (hit && hit.kind === 'cart') {
+        toggleHitchCart();
+        return;
+      }
+      dismountHorse();
+      return;
+    }
     if (runtime.cartHeld) {
       releaseCart();
       return;
@@ -3299,20 +4679,67 @@
 
   function triggerInteractKey() {
     if (isUiBlocked()) return;
+    if (runtime.horseMounted) {
+      const hit = getTargetTileForHighlight();
+      if (hit && hit.kind === 'cart') {
+        toggleHitchCart();
+        return;
+      }
+      dismountHorse();
+      return;
+    }
     if (runtime.cartHeld) {
       releaseCart();
       return;
     }
     const hit = getTargetTileForHighlight();
     if (hit && tryInteractAt(hit.x, hit.y, hit)) return;
+    // Dentro de uma construção rural (celeiro, galinheiro, moinho, silo...): [E] abre a gestão dela
+    const insideBld = WORLD.getInsideBuilding && WORLD.getInsideBuilding(state.player.x, state.player.y);
+    if (insideBld) {
+      AUDIO.playClick();
+      openBuildingModal(insideBld);
+      return;
+    }
     // Na 3D só vale o que a mira acerta; procurar em volta do jogador é coisa do modo 2D (sem mira)
     if (is3DView()) return;
+    if (HORSE && state.horse && HORSE.canMount(state.horse, state.player.x, state.player.y)) {
+      mountHorse();
+      return;
+    }
     const facing = getFacingTile();
     if (tryInteractAt(facing.x, facing.y)) return;
     const px = Math.round(state.player.x);
     const py = Math.round(state.player.y);
     for (const [dx, dy] of [[0, 0], [0, -1], [0, 1], [-1, 0], [1, 0]]) {
       if (tryInteractAt(px + dx, py + dy)) return;
+    }
+  }
+
+  function triggerCargoKey() {
+    if (isUiBlocked() || !CART || !state.cart) return;
+    const stats = CART.getCargoStats(state);
+    const nearBin = CART.isCartNearShippingBin(state);
+    const hit = getTargetTileForHighlight();
+    const aimedBin = hit && state.tiles[hit.y] && state.tiles[hit.y][hit.x] === TILES.SHIPPING_BIN;
+    const playerNearBin = nearBin && Math.hypot(state.player.x - nearBin.tx, state.player.y - nearBin.ty) < 4.4;
+    const hitchedMounted = !!(runtime.horseMounted && state.horse && state.horse.hitched);
+
+    if (nearBin && stats.shippableQty > 0 && (aimedBin || runtime.cartHeld || hitchedMounted || playerNearBin)) {
+      const res = deliverCartToShippingBin(nearBin.tx, nearBin.ty);
+      if (res.ok) return;
+    }
+    if (runtime.horseMounted) {
+      if (state.horse && state.horse.hitched) openCartModal();
+      return;
+    }
+    if (runtime.cartHeld) {
+      releaseCart(true);
+      openCartModal();
+      return;
+    }
+    if ((hit && hit.kind === 'cart') || isPlayerNearCart(3.0)) {
+      openCartModal();
     }
   }
 
@@ -3328,6 +4755,61 @@
     if (runtime.keys.has('KeyD') || runtime.keys.has('ArrowRight')) mx += 1;
 
     const holdingCart = !!(runtime.cartHeld && CART && state.cart);
+    const ridingHorse = !!(runtime.horseMounted && HORSE && state.horse);
+
+    // Montado no cavalo: galope com Shift, puxa a carroça se estiver atrelada
+    if (ridingHorse) {
+      let wx = 0;
+      let wy = 0;
+      if (mx !== 0 || my !== 0) {
+        const len = Math.hypot(mx, my);
+        mx /= len;
+        my /= len;
+        wx = mx;
+        wy = my;
+        if (runtime.cam.mode !== '2d') {
+          const yaw = runtime.cam.yaw;
+          const fwdX = Math.sin(yaw);
+          const fwdY = -Math.cos(yaw);
+          const rightX = Math.cos(yaw);
+          const rightY = Math.sin(yaw);
+          wx = rightX * mx + fwdX * (-my);
+          wy = rightY * mx + fwdY * (-my);
+        }
+      }
+      const sprinting = (runtime.keys.has('ShiftLeft') || runtime.keys.has('ShiftRight')) && my < 0;
+      const reverse = my > 0 && Math.abs(mx) < 0.55;
+      const res = HORSE.stepMounted(state, state.horse, { wx, wy, gallop: sprinting, reverse }, dt);
+      runtime.horseStepped = true;
+      state.player.x = state.horse.x;
+      state.player.y = state.horse.y;
+      if (runtime.cam.mode === 'first') {
+        syncPlayerDirFromYaw();
+      } else {
+        const [fx, fy] = HORSE.forward(state.horse.rot);
+        if (Math.abs(fx) > Math.abs(fy)) state.player.dir = fx > 0 ? 'right' : 'left';
+        else state.player.dir = fy > 0 ? 'down' : 'up';
+      }
+      if (res.speed > 0.25) {
+        runtime.walkPhase += dt * res.speed * 3.2;
+        runtime.horseHoofAcc += res.dist;
+        const hoofStep = res.galloping ? 0.92 : 1.24;
+        if (runtime.horseHoofAcc >= hoofStep) {
+          runtime.horseHoofAcc = 0;
+          if (AUDIO.playHorseHoof) AUDIO.playHorseHoof(res.galloping);
+          spawnCartDust(state.horse.x + 0.5, state.horse.y + 0.5, res.galloping ? 2 : 1, res.galloping ? 1.0 : 0.6);
+        }
+      } else {
+        runtime.walkPhase = 0;
+      }
+      if (res.cartRes) {
+        runtime.cartStepped = true;
+        onCartMotion(res.cartRes, dt);
+        if (res.cartRes.impact > 1.2) cartBump(res.cartRes.impact);
+      }
+      return;
+    }
+
     // Indo até os varais (logo depois de pegar): o corpo ainda não responde
     if (holdingCart && runtime.cartGlide) {
       runtime.walkPhase = 0;
@@ -3374,11 +4856,11 @@
     const swimming = isPlayerInWater();
     const waterDrag = swimming ? 0.58 : 1.0;
     const totalBoost = foodBoost * sprintBoost * waterDrag;
-    // Com a carroça: mais devagar e com arranque (começa pesado e embala em ~0,3 s)
+    // Com a carroça: mais devagar (ainda mais carregada) e com arranque (começa pesado e embala em ~0,3 s)
     let cartMul = 1;
     if (holdingCart) {
       runtime.cartRamp = Math.min(1, runtime.cartRamp + dt * 1.8);
-      cartMul = CART.HELD_SPEED_MUL * (0.55 + 0.45 * runtime.cartRamp);
+      cartMul = CART.getHeldSpeedMul(state.cart) * (0.55 + 0.45 * runtime.cartRamp);
     }
     const speed = 4.6 * totalBoost * cartMul;
     const mdx = wx * speed * dt, mdy = wy * speed * dt;
@@ -3393,10 +4875,13 @@
         CART.pushByBody(state, cart, state.player.x, state.player.y, STATE.PLAYER_RADIUS, mdx, mdy, dt);
         freeCartStep(dt);
       }
-      // Colisão no tamanho real (tronco, saia do pinheiro, pedra, poste...): desliza em volta em vez de travar
+      // Colisão no tamanho real (tronco, saia do pinheiro, pedra, poste, carroça e cavalo): desliza em volta
+      const extraShapes = [];
+      if (cart) extraShapes.push(...CART.getBlockShapes(cart));
+      if (HORSE && state.horse) extraShapes.push(...HORSE.getBlockShapes(state.horse));
       const moved = STATE.moveCircle(state, state.player.x, state.player.y, mdx, mdy, STATE.PLAYER_RADIUS, {
         npcs: true,
-        extraShapes: cart ? CART.getBlockShapes(cart) : null
+        extraShapes: extraShapes.length ? extraShapes : null
       });
       state.player.x = moved.x;
       state.player.y = moved.y;
@@ -3478,9 +4963,57 @@
     return renderer3d && renderer3d.groundHeightAt ? renderer3d.groundHeightAt(state, wx, wz) : 0;
   }
 
+  function isPlayerNearCart(maxDist = 3.0) {
+    const cart = state.cart;
+    if (!CART || !cart) return false;
+    const [bx, by] = CART.toWorld(cart.x, cart.y, cart.rot, 0, (CART.GEOM.bedZ0 + CART.GEOM.bedZ1) * 0.5);
+    const [gx, gy] = CART.gripPoint(cart);
+    const px = state.player.x, py = state.player.y;
+    return Math.min(Math.hypot(px - cart.x, py - cart.y), Math.hypot(px - bx, py - by), Math.hypot(px - gx, py - gy)) <= maxDist;
+  }
+
+  function loadSelectedItemToCart() {
+    if (!CART || !state.cart) return false;
+    const slot = state.inventory[state.selectedSlot];
+    if (!slot) return false;
+    const res = CART.loadFromInventorySlot(state, state.selectedSlot);
+    if (!res.ok) {
+      showToast(res.message);
+      return true;
+    }
+    runtime.swingTimer = 0.22;
+    AUDIO.playCartLoad();
+    spawnFloatingText(state.cart.x, state.cart.y, `+${res.qty}x ${ITEMS[res.itemId].name}`, '#ffe49e');
+    showToast(`🛒 Guardado na caçamba: ${res.qty}x ${ITEMS[res.itemId].name}`);
+    renderHotbar();
+    return true;
+  }
+
+  function deliverCartToShippingBin(tx, ty) {
+    if (!CART || !state.cart) return { ok: false };
+    const res = CART.shipCargo(state);
+    if (!res.ok) return res;
+    const binTx = res.bin ? res.bin.tx : tx;
+    const binTy = res.bin ? res.bin.ty : ty;
+    runtime.swingTimer = 0.22;
+    AUDIO.playCartLoad();
+    AUDIO.playCoin();
+    spawnFloatingText(binTx, binTy, `+${res.totalGold}g (noite)`, '#ffd85c');
+    spawnParticles(binTx, binTy, '#ffd85c', 10);
+    spawnParticles(state.cart.x, state.cart.y, '#ffe49e', 8);
+    const extra = res.keptCount > 0 ? ` (${res.keptCount} item não vendável ficou na caçamba)` : '';
+    showToast(`🛒📦 Descarregado: ${res.itemCount} item(ns) (${res.totalGold}g) para venda noturna!${extra}`);
+    renderHotbar();
+    return res;
+  }
+
   function grabCart() {
     const cart = state.cart;
     if (!CART || !cart || runtime.cartHeld) return false;
+    if (HORSE && state.horse && state.horse.hitched) {
+      HORSE.unhitchCart(state.horse, cart);
+      if (AUDIO.playHorseHitch) AUDIO.playHorseHitch(false);
+    }
     const res = CART.grab(state, cart, state.player.x, state.player.y);
     if (!res.ok) {
       showToast(res.reason === 'far'
@@ -3627,10 +5160,11 @@
       if (g.t >= g.dur) runtime.cartGlide = null;
       runtime.cartStepped = true;
     }
+    const cartHitched = !!(HORSE && state.horse && state.horse.hitched);
     if (!runtime.cartStepped) {
-      // Ninguém mexeu neste quadro: segurando, ela ainda vira com o olhar; solta, segue no embalo
+      // Ninguém mexeu neste quadro: segurando, ela ainda vira com o olhar; atrelada, o cavalo segura; solta, segue no embalo
       if (runtime.cartHeld) heldCartStep(dt, state.player.x, state.player.y);
-      else freeCartStep(dt);
+      else if (!cartHitched) freeCartStep(dt);
     }
     runtime.cartStepped = false;
 
@@ -3665,45 +5199,137 @@
     runtime.cartSettleTimer -= dt;
     if (runtime.cartSettleTimer <= 0) {
       runtime.cartSettleTimer = 2;
-      if (!runtime.cartHeld && !CART.isMoving(cart)) CART.settleCart(state, cart);
+      if (!runtime.cartHeld && !cartHitched && !CART.isMoving(cart)) CART.settleCart(state, cart);
     }
+  }
+
+  // -------------------- CAVALO (MONTARIA + ATRELAGEM DA CARROÇA) --------------------
+
+  function mountHorse() {
+    if (!HORSE || !state.horse || runtime.horseMounted) return false;
+    if (!HORSE.canMount(state.horse, state.player.x, state.player.y)) {
+      showToast(`🐎 Chegue mais perto de ${state.horse.name || 'Alazão'} para montar.`);
+      return true;
+    }
+    releaseCart(true);
+    runtime.horseMounted = true;
+    runtime.cam.horseMounted = true;
+    state.player.x = state.horse.x;
+    state.player.y = state.horse.y;
+    runtime.swingTimer = 0;
+    runtime.equipDip = 1;
+    runtime.horseHoofAcc = 0;
+    if (AUDIO.playHorseNeigh) AUDIO.playHorseNeigh();
+    showToast(`🐎 Montado em ${state.horse.name || 'Alazão'}! Shift galopa • [R] atrela carroça • [E] desmonta`);
+    return true;
+  }
+
+  function dismountHorse(silent = false) {
+    if (!runtime.horseMounted) return;
+    runtime.horseMounted = false;
+    runtime.cam.horseMounted = false;
+    if (HORSE && state.horse) {
+      const spot = HORSE.findDismountSpot(state, state.horse);
+      state.player.x = spot.x;
+      state.player.y = spot.y;
+    }
+    runtime.equipDip = 1;
+    if (!silent) AUDIO.playClick();
+  }
+
+  function toggleHitchCart() {
+    if (!HORSE || !CART || !state.horse || !state.cart) return false;
+    if (state.horse.hitched) {
+      HORSE.unhitchCart(state.horse, state.cart);
+      if (AUDIO.playHorseHitch) AUDIO.playHorseHitch(false);
+      showToast('🛒 Carroça desatrelada do cavalo.');
+      return true;
+    }
+    if (!runtime.horseMounted) {
+      const distPlayerHorse = Math.hypot(state.player.x - state.horse.x, state.player.y - state.horse.y);
+      if (distPlayerHorse > 4.2 && !isPlayerNearCart(3.4)) return false;
+    }
+    releaseCart(true);
+    const res = HORSE.hitchCart(state, state.horse, state.cart);
+    if (!res.ok) {
+      showToast(`🐎 ${res.message || 'Aproxime o cavalo da carroça para atrelar.'}`);
+      return true;
+    }
+    if (AUDIO.playHorseHitch) AUDIO.playHorseHitch(true);
+    if (AUDIO.playHorseNeigh) AUDIO.playHorseNeigh();
+    spawnParticles(state.cart.x, state.cart.y, '#ffe49e', 6);
+    showToast('🐎🛒 Carroça atrelada ao cavalo! Segure Shift para galopar com a carga.');
+    return true;
+  }
+
+  function updateHorse(dt) {
+    if (!HORSE || !state.horse) return;
+    if (!runtime.horseStepped) {
+      HORSE.stepIdle(state.horse, dt);
+    }
+    runtime.horseStepped = false;
+    runtime.horseSettleTimer -= dt;
+    if (runtime.horseSettleTimer <= 0) {
+      runtime.horseSettleTimer = 2.5;
+      if (!runtime.horseMounted && state.horse.speed < 0.05) {
+        HORSE.settleHorse(state, state.horse);
+        if (state.horse.hitched && CART && state.cart) {
+          HORSE.stepHitchedCart(state, state.horse, state.cart, 0);
+        }
+      }
+    }
+  }
+
+  function isInHorse(x, y, pad = 0) {
+    return !!(HORSE && state.horse && HORSE.isPointInHorse(state.horse, x, y, pad));
   }
 
   // Rotina dos moradores: cada um anda (de verdade, desviando de tudo) até o ponto do horário atual
   // (DATA.NPC_SCHEDULES). Chegando lá, fica de frente para o que está fazendo e dá uns passinhos em volta.
   const NPC_WALK_SPEED = 1.75; // blocos por segundo
-  // A carroça não mora na grade: o caminho dos moradores desvia dela à parte
-  const NPC_PATH_OPTS = { npc: true, avoid: (x, y) => isInCart(x, y, 0.3) };
+  // A carroça e o cavalo não moram na grade: o caminho dos moradores desvia deles à parte
+  const NPC_PATH_OPTS = { npc: true, avoid: (x, y) => isInCart(x, y, 0.3) || isInHorse(x, y, 0.3) };
   function npcFaceDir(pos, dir) {
     pos.dir = dir || 'down';
     pos.rotY = { down: 0, right: -Math.PI / 2, up: Math.PI, left: Math.PI / 2 }[pos.dir] || 0;
   }
+  // Estações internas por onde o Pedro circula atendendo e organizando a Vendinha
+  const PEDRO_SHOP_WAYPOINTS = [
+    { x: VX + 31, y: VY + 4, dir: 'up', label: 'Atendendo no Balcão da Vendinha' },
+    { x: VX + 32, y: VY + 4, dir: 'up', label: 'Atendendo no Balcão da Vendinha' },
+    { x: VX + 29, y: VY + 3, dir: 'up', label: 'Organizando as Gavetas de Sementes' },
+    { x: VX + 29, y: VY + 5, dir: 'left', label: 'Arrumando as Prateleiras' },
+    { x: VX + 30, y: VY + 6, dir: 'down', label: 'Cuidando da Vitrine da Vendinha' },
+    { x: VX + 32, y: VY + 5, dir: 'down', label: 'Recebendo Clientes na Entrada' }
+  ];
+
   function updateNpcs(dt) {
     if (!runtime.npcNav) runtime.npcNav = {};
     for (const [id, npc] of Object.entries(NPCS)) {
       const pos = state.npcStates[id];
       if (!pos) continue;
-      const nav = runtime.npcNav[id] || (runtime.npcNav[id] = { goal: null, path: null, wait: 0, idle: 2 + Math.random() * 3, home: null });
+      const nav = runtime.npcNav[id] || (runtime.npcNav[id] = { goal: null, path: null, wait: 0, idle: 2 + Math.random() * 3, home: null, patrolIdx: 0 });
       const slot = STATE.getNpcScheduleTarget(state, id);
-      pos.activity = slot.label || npc.role || '';
       const gk = `${slot.x},${slot.y}`;
       if (nav.goal !== gk) {
         nav.goal = gk;
         nav.path = null;
-        nav.home = { x: slot.x, y: slot.y, dir: slot.dir };
+        nav.home = { x: slot.x, y: slot.y, dir: slot.dir, label: slot.label };
         nav.wait = 0;
       }
+      const activeHome = nav.home || slot;
+      pos.activity = activeHome.label || slot.label || npc.role || '';
       // Caminho até o ponto da rotina (refeito se travar)
       if (!nav.path) {
-        const atGoal = Math.abs(pos.x - slot.x) < 0.06 && Math.abs(pos.y - slot.y) < 0.06;
+        const atGoal = Math.abs(pos.x - activeHome.x) < 0.06 && Math.abs(pos.y - activeHome.y) < 0.06;
         if (!atGoal && !nav.arrived) {
-          nav.path = STATE.findWalkPath(state, pos.x, pos.y, slot.x, slot.y, NPC_PATH_OPTS);
+          nav.path = STATE.findWalkPath(state, pos.x, pos.y, activeHome.x, activeHome.y, NPC_PATH_OPTS);
           if (!nav.path) {
             // Sem caminho (algo do jogador fechou a passagem): longe da vista ele "chega" sozinho
             const far = Math.hypot(pos.x - state.player.x, pos.y - state.player.y) > 16;
-            if (far) { pos.x = slot.x; pos.y = slot.y; }
+            if (far) { pos.x = activeHome.x; pos.y = activeHome.y; }
             nav.arrived = true;
-            npcFaceDir(pos, slot.dir);
+            npcFaceDir(pos, activeHome.dir);
           }
         }
       }
@@ -3713,7 +5339,7 @@
         // Não atropela o jogador nem entra na carroça (ela pode ter sido empurrada para o caminho):
         // espera um pouco e procura outro caminho
         const pRound = [Math.round(state.player.x), Math.round(state.player.y)];
-        if ((pRound[0] === next.x && pRound[1] === next.y) || isInCart(next.x, next.y, 0.3)) {
+        if ((pRound[0] === next.x && pRound[1] === next.y) || isInCart(next.x, next.y, 0.3) || isInHorse(next.x, next.y, 0.3)) {
           nav.wait += dt;
           pos.moving = false;
           if (nav.wait > 1.6) { nav.wait = 0; nav.path = null; }
@@ -3742,35 +5368,376 @@
         pos.walkPhase = (pos.walkPhase || 0) + dt * 13;
         if (!nav.path.length) {
           nav.path = null;
-          if (Math.abs(pos.x - slot.x) < 0.06 && Math.abs(pos.y - slot.y) < 0.06) {
+          if (Math.abs(pos.x - activeHome.x) < 0.06 && Math.abs(pos.y - activeHome.y) < 0.06) {
             nav.arrived = true;
-            npcFaceDir(pos, slot.dir);
+            npcFaceDir(pos, activeHome.dir);
           }
         }
         continue;
       }
       pos.moving = false;
-      // Parado no ponto: de vez em quando dá um passo para o lado e volta
+      // Parado no ponto: Pedro circula pelas estações internas da Vendinha; outros NPCs dão um passo para o lado e voltam
       nav.idle -= dt;
       if (nav.idle <= 0 && nav.arrived) {
-        nav.idle = 4 + Math.random() * 6;
-        const h = nav.home || slot;
-        const offHome = Math.abs(pos.x - h.x) > 0.06 || Math.abs(pos.y - h.y) > 0.06;
-        if (offHome) {
-          nav.path = STATE.findWalkPath(state, pos.x, pos.y, h.x, h.y, NPC_PATH_OPTS);
-          nav.arrived = false;
-        } else if (Math.random() < 0.55) {
-          const opts = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([ox, oy]) => ({ x: h.x + ox, y: h.y + oy }))
-            .filter((t) => !STATE.isTileBlockedForMovement(state, t.x, t.y, { npc: true }) && !STATE.isTileOccupiedByEntity(state, t.x, t.y) && !isInCart(t.x, t.y, 0.3));
-          if (opts.length) {
-            nav.path = [opts[Math.floor(Math.random() * opts.length)]];
+        if (id === 'pedro') {
+          nav.idle = 2.6 + Math.random() * 2.2;
+          const candidates = PEDRO_SHOP_WAYPOINTS.filter((wp) =>
+            (Math.abs(wp.x - pos.x) > 0.4 || Math.abs(wp.y - pos.y) > 0.4) &&
+            !STATE.isTileBlockedForMovement(state, wp.x, wp.y, { npc: true }) &&
+            !STATE.isTileOccupiedByEntity(state, wp.x, wp.y) &&
+            !isInCart(wp.x, wp.y, 0.3)
+          );
+          if (candidates.length) {
+            nav.patrolIdx = ((nav.patrolIdx || 0) + 1) % candidates.length;
+            const pick = Math.random() < 0.65
+              ? candidates[nav.patrolIdx % candidates.length]
+              : candidates[Math.floor(Math.random() * candidates.length)];
+            const p = STATE.findWalkPath(state, pos.x, pos.y, pick.x, pick.y, NPC_PATH_OPTS);
+            if (p && p.length) {
+              nav.home = { x: pick.x, y: pick.y, dir: pick.dir, label: pick.label };
+              nav.path = p;
+              nav.arrived = false;
+            }
+          }
+        } else {
+          nav.idle = 4 + Math.random() * 6;
+          const h = nav.home || slot;
+          const offHome = Math.abs(pos.x - h.x) > 0.06 || Math.abs(pos.y - h.y) > 0.06;
+          if (offHome) {
+            nav.path = STATE.findWalkPath(state, pos.x, pos.y, h.x, h.y, NPC_PATH_OPTS);
             nav.arrived = false;
+          } else if (Math.random() < 0.55) {
+            const opts = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([ox, oy]) => ({ x: h.x + ox, y: h.y + oy }))
+              .filter((t) => !STATE.isTileBlockedForMovement(state, t.x, t.y, { npc: true }) && !STATE.isTileOccupiedByEntity(state, t.x, t.y) && !isInCart(t.x, t.y, 0.3));
+            if (opts.length) {
+              nav.path = [opts[Math.floor(Math.random() * opts.length)]];
+              nav.arrived = false;
+            }
           }
         }
       }
       if (nav.arrived && nav.path === null && !pos.moving) {
         const h = nav.home || slot;
         if (Math.abs(pos.x - h.x) < 0.06 && Math.abs(pos.y - h.y) < 0.06 && pos.dir !== h.dir) npcFaceDir(pos, h.dir);
+      }
+    }
+  }
+
+  // -------------------- IA DOS FAZENDEIROS CONTRATADOS (RITMO CALMO) --------------------
+  function getHelperHomeSpot(index) {
+    const spots = [
+      { x: VX + 7, y: VY + 10 },
+      { x: VX + 9, y: VY + 10 },
+      { x: VX + 6, y: VY + 11 }
+    ];
+    return spots[index % spots.length];
+  }
+
+  function helperFacePoint(h, tx, ty, dt) {
+    const dx = tx - h.x;
+    const dy = ty - h.y;
+    if (Math.hypot(dx, dy) > 0.01) {
+      const target = Math.atan2(-dx, dy);
+      let diff = target - (h.rotY || 0);
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      h.rotY = (h.rotY || 0) + diff * Math.min(1, dt * 8);
+      h.dir = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up');
+    }
+  }
+
+  function updateHelpers(dt) {
+    const helpers = state.helpers;
+    if (!Array.isArray(helpers) || !helpers.length) return;
+    if (!runtime.helperNav) runtime.helperNav = {};
+
+    const nowSec = runtime.animTick / 60;
+    const claimed = new Set();
+    for (const h of helpers) {
+      const n = runtime.helperNav[h.id];
+      if (h.active && n && n.targetKey) claimed.add(n.targetKey);
+    }
+
+    const helperDefs = FARM_HELPERS || [];
+    for (let idx = 0; idx < helpers.length; idx++) {
+      const h = helpers[idx];
+      const def = helperDefs.find((d) => d.id === h.id) || { walkSpeed: 1.15, harvestTime: 3.4, plantTime: 3.8, restTime: 2.2 };
+      const nav = runtime.helperNav[h.id] || (runtime.helperNav[h.id] = {
+        targetKey: null,
+        tx: 0,
+        ty: 0,
+        kind: null,
+        path: null,
+        workTimer: 0,
+        restTimer: 0,
+        wait: 0,
+        swingPulse: 0,
+        blockedUntil: {}
+      });
+
+      if (h.swingTimer > 0) h.swingTimer = Math.max(0, h.swingTimer - dt);
+
+      if (!h.active) {
+        h.moving = false;
+        h.taskKind = null;
+        h.activity = 'Descansando (pausado)';
+        if (nav.targetKey) {
+          claimed.delete(nav.targetKey);
+          nav.targetKey = null;
+          nav.kind = null;
+          nav.path = null;
+          nav.workTimer = 0;
+        }
+        continue;
+      }
+
+      // 1. Pausa calma entre um canteiro e outro
+      if (nav.restTimer > 0) {
+        nav.restTimer = Math.max(0, nav.restTimer - dt);
+        h.moving = false;
+        h.taskKind = null;
+        h.activity = 'Recuperando o fôlego...';
+        continue;
+      }
+
+      // 2. Executando colheita ou plantio no canteiro alvo
+      if (nav.workTimer > 0 && nav.targetKey) {
+        const plot = state.tilled[nav.targetKey];
+        if (plot && plot.crop && !plot.crop.ready && STATE.growPlot) STATE.growPlot(state, plot);
+        const stillValid = nav.kind === 'harvest'
+          ? !!(plot && plot.crop && plot.crop.ready)
+          : !!(plot && !plot.crop && STATE.findHelperSeed(state));
+
+        if (!stillValid) {
+          claimed.delete(nav.targetKey);
+          nav.targetKey = null;
+          nav.kind = null;
+          nav.path = null;
+          nav.workTimer = 0;
+          h.taskKind = null;
+          continue;
+        }
+
+        h.moving = false;
+        h.taskKind = nav.kind;
+        helperFacePoint(h, nav.tx, nav.ty, dt);
+        const cropName = nav.kind === 'harvest' && plot && plot.crop && ITEMS[plot.crop.id]
+          ? ITEMS[plot.crop.id].name
+          : '';
+        h.activity = nav.kind === 'harvest'
+          ? (cropName ? `Colhendo ${cropName}...` : 'Colhendo lavoura...')
+          : 'Plantando sementes...';
+
+        nav.swingPulse -= dt;
+        if (nav.swingPulse <= 0) {
+          nav.swingPulse = 0.95;
+          h.swingTimer = 0.42;
+        }
+
+        nav.workTimer -= dt;
+        if (nav.workTimer <= 0) {
+          const distPlayer = Math.hypot(h.x - state.player.x, h.y - state.player.y);
+          if (nav.kind === 'harvest') {
+            const res = STATE.helperHarvestPlot(state, h, nav.tx, nav.ty);
+            if (res.ok) {
+              const itemDef = ITEMS[res.itemId];
+              spawnParticles(nav.tx, nav.ty, '#9ff26b', 8);
+              if (distPlayer < 18) {
+                const destIcon = res.deliveredTo === 'storage' ? '🏠' : '📦';
+                spawnFloatingText(nav.tx, nav.ty, `🧑‍🌾 +${res.qty} ${itemDef ? itemDef.name : ''} ${destIcon}`, '#c8ff8c');
+              }
+              if (distPlayer < 14) AUDIO.playHarvest();
+              renderHud();
+            }
+          } else if (nav.kind === 'plant') {
+            const res = STATE.helperPlantPlot(state, h, nav.tx, nav.ty);
+            if (res.ok) {
+              const cropItem = ITEMS[res.cropId];
+              spawnParticles(nav.tx, nav.ty, '#e8d08e', 6);
+              if (distPlayer < 18) {
+                spawnFloatingText(nav.tx, nav.ty, `🌱 ${cropItem ? cropItem.name : 'Plantado'}`, '#ffe89e');
+              }
+              if (distPlayer < 14) AUDIO.playPlant();
+              renderHotbar();
+            }
+          }
+          claimed.delete(nav.targetKey);
+          nav.targetKey = null;
+          nav.kind = null;
+          nav.path = null;
+          nav.workTimer = 0;
+          nav.restTimer = def.restTime;
+          h.taskKind = null;
+        }
+        continue;
+      }
+
+      // 3. Se já tem alvo, valida e caminha devagar até ele
+      if (nav.targetKey) {
+        const plot = state.tilled[nav.targetKey];
+        if (plot && plot.crop && !plot.crop.ready && STATE.growPlot) STATE.growPlot(state, plot);
+        const stillValid = nav.kind === 'harvest'
+          ? !!(plot && plot.crop && plot.crop.ready)
+          : !!(plot && !plot.crop && STATE.findHelperSeed(state));
+
+        if (!stillValid) {
+          claimed.delete(nav.targetKey);
+          nav.targetKey = null;
+          nav.kind = null;
+          nav.path = null;
+          h.taskKind = null;
+        } else {
+          const distGoal = Math.hypot(h.x - nav.tx, h.y - nav.ty);
+          if (distGoal <= 1.25) {
+            nav.path = null;
+            nav.workTimer = nav.kind === 'harvest' ? def.harvestTime : def.plantTime;
+            nav.swingPulse = 0.15;
+            h.moving = false;
+            h.taskKind = nav.kind;
+            helperFacePoint(h, nav.tx, nav.ty, dt);
+            continue;
+          }
+          if (!nav.path) {
+            nav.path = STATE.findWalkPath(state, h.x, h.y, nav.tx, nav.ty, NPC_PATH_OPTS);
+            if (!nav.path) {
+              nav.blockedUntil[nav.targetKey] = nowSec + 8;
+              claimed.delete(nav.targetKey);
+              nav.targetKey = null;
+              nav.kind = null;
+              h.moving = false;
+              continue;
+            }
+          }
+        }
+      }
+
+      // 4. Sem alvo: procura primeiro plantas prontas para colher, depois canteiros vazios para plantar
+      if (!nav.targetKey) {
+        let bestHarvest = null;
+        let bestHarvestDist = Infinity;
+        let bestPlant = null;
+        let bestPlantDist = Infinity;
+        let hasEmptyPlots = false;
+        const canPlantNow = !!STATE.findHelperSeed(state);
+
+        for (const [key, plot] of Object.entries(state.tilled || {})) {
+          if (!plot) continue;
+          if (claimed.has(key)) continue;
+          if (nav.blockedUntil[key] && nav.blockedUntil[key] > nowSec) continue;
+          const parts = key.split(',');
+          const tx = Number(parts[0]);
+          const ty = Number(parts[1]);
+          if (!Number.isFinite(tx) || !Number.isFinite(ty)) continue;
+
+          if (plot.crop) {
+            if (!plot.crop.ready && STATE.growPlot) STATE.growPlot(state, plot);
+            if (plot.crop.ready) {
+              const d = Math.hypot(tx - h.x, ty - h.y);
+              if (d < bestHarvestDist) {
+                bestHarvestDist = d;
+                bestHarvest = { key, tx, ty };
+              }
+            }
+          } else {
+            hasEmptyPlots = true;
+            if (canPlantNow) {
+              const d = Math.hypot(tx - h.x, ty - h.y);
+              if (d < bestPlantDist) {
+                bestPlantDist = d;
+                bestPlant = { key, tx, ty };
+              }
+            }
+          }
+        }
+
+        const chosen = bestHarvest
+          ? { key: bestHarvest.key, tx: bestHarvest.tx, ty: bestHarvest.ty, kind: 'harvest' }
+          : (bestPlant ? { key: bestPlant.key, tx: bestPlant.tx, ty: bestPlant.ty, kind: 'plant' } : null);
+
+        if (chosen) {
+          const path = Math.hypot(h.x - chosen.tx, h.y - chosen.ty) <= 1.25
+            ? []
+            : STATE.findWalkPath(state, h.x, h.y, chosen.tx, chosen.ty, NPC_PATH_OPTS);
+          if (path) {
+            nav.targetKey = chosen.key;
+            nav.tx = chosen.tx;
+            nav.ty = chosen.ty;
+            nav.kind = chosen.kind;
+            nav.path = path.length ? path : null;
+            claimed.add(chosen.key);
+            h.taskKind = chosen.kind;
+            h.activity = chosen.kind === 'harvest' ? 'Indo colher' : 'Indo plantar';
+            if (!path.length) {
+              nav.workTimer = chosen.kind === 'harvest' ? def.harvestTime : def.plantTime;
+              nav.swingPulse = 0.15;
+              h.moving = false;
+              continue;
+            }
+          } else {
+            nav.blockedUntil[chosen.key] = nowSec + 8;
+          }
+        } else {
+          // Sem trabalho imediato: volta calmamente perto da varanda
+          h.taskKind = null;
+          h.activity = (hasEmptyPlots && !canPlantNow) ? 'Sem sementes (Baú/Mochila)' : 'Aguardando lavoura';
+          const home = getHelperHomeSpot(idx);
+          const distHome = Math.hypot(h.x - home.x, h.y - home.y);
+          if (distHome > 2.2) {
+            if (!nav.path) {
+              nav.path = STATE.findWalkPath(state, h.x, h.y, home.x, home.y, NPC_PATH_OPTS);
+            }
+          } else {
+            nav.path = null;
+            h.moving = false;
+            continue;
+          }
+        }
+      }
+
+      // 5. Caminhada em velocidade baixa (ritmo calmo)
+      if (nav.path && nav.path.length) {
+        const next = nav.path[0];
+        const pRound = [Math.round(state.player.x), Math.round(state.player.y)];
+        if ((pRound[0] === next.x && pRound[1] === next.y) || isInCart(next.x, next.y, 0.3) || isInHorse(next.x, next.y, 0.3)) {
+          nav.wait += dt;
+          h.moving = false;
+          if (nav.wait > 1.8) {
+            nav.wait = 0;
+            nav.path = null;
+          }
+          continue;
+        }
+        nav.wait = 0;
+        const dx = next.x - h.x;
+        const dy = next.y - h.y;
+        const d = Math.hypot(dx, dy);
+        const step = def.walkSpeed * dt;
+        if (d <= step) {
+          h.x = next.x;
+          h.y = next.y;
+          nav.path.shift();
+        } else {
+          h.x += (dx / d) * step;
+          h.y += (dy / d) * step;
+        }
+        if (d > 0.001) {
+          const target = Math.atan2(-dx, dy);
+          let diff = target - (h.rotY || 0);
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+          h.rotY = (h.rotY || 0) + diff * Math.min(1, dt * 8);
+          h.dir = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up');
+        }
+        h.moving = true;
+        h.walkPhase = (h.walkPhase || 0) + dt * 9;
+        if (nav.targetKey) {
+          h.activity = nav.kind === 'harvest' ? 'Indo colher' : 'Indo plantar';
+        }
+        if (!nav.path.length) {
+          nav.path = null;
+        }
+      } else {
+        h.moving = false;
       }
     }
   }
@@ -3909,7 +5876,7 @@
       const blocked = STATE.isTileBlockedForMovement(state, tx, ty, { npc: !def.canSwim });
       const distNext = Math.hypot(nx - ani.homeX, ny - ani.homeY);
       const nearPlayer = Math.hypot(nx - state.player.x, ny - state.player.y) < 0.75;
-      const intoCart = isInCart(nx, ny, 0.25);
+      const intoCart = isInCart(nx, ny, 0.25) || isInHorse(nx, ny, 0.25);
 
       if (blocked || distNext > (ani.radius || 3.2) || nearPlayer || intoCart) {
         ani.rotY = rotY + Math.PI * (0.65 + Math.random() * 0.7);
@@ -3932,7 +5899,9 @@
     if (!renderer3d || runtime.cam.mode === '2d' || !renderer3d.hasFireflyModel || !renderer3d.hasFireflyModel()) return false;
     if (state.weather === 'rainy' || STATE.getSeasonName(state) === 'Inverno') return false;
     if (state.timeMinutes < 1130) return false; // a partir das 18:50
+    if (WORLD.isInsideAnyInterior && WORLD.isInsideAnyInterior(state.player.x, state.player.y)) return false;
     if (WORLD.isInsideHouse(state.player.x, state.player.y)) return false;
+    if (WORLD.isInsideShop && WORLD.isInsideShop(state.player.x, state.player.y)) return false;
     if (WORLD.isInsideCave && WORLD.isInsideCave(state.player.x, state.player.y)) return false;
     return true;
   }
@@ -4224,7 +6193,7 @@
 
     // Com as mãos nos varais não dá para pular
     if (runtime.keys.has('Space') && runtime.onGround && !runtime.cartHeld) {
-      runtime.jumpVy = 4.35;
+      runtime.jumpVy = runtime.horseMounted ? 5.1 : 4.35;
       runtime.onGround = false;
     }
 
@@ -4238,6 +6207,7 @@
 
     movePlayer(dt);
     updateCart(dt);
+    updateHorse(dt);
     // Primeira visita à Caverna Cristalina
     if (state.cave && !state.cave.discovered && WORLD.isInsideCave && WORLD.isInsideCave(state.player.x, state.player.y)) {
       state.cave.discovered = true;
@@ -4246,6 +6216,7 @@
       showToast('✨ Você descobriu a Caverna Cristalina! Minere a ametista com a picareta, colha os cogumelos que brilham e pesque no lago escondido.');
     }
     updateNpcs(dt);
+    updateHelpers(dt);
     updateAnimals(dt);
 
     // Relógio do jogo: 10 min a cada 4.2 segundos
@@ -4478,6 +6449,18 @@
         if (pt) drawWorldTag(pt.x, pt.y, pos.activity ? `${NPCS[id].name} • ${pos.activity}` : NPCS[id].name);
       }
     }
+    // Fazendeiros contratados
+    for (const h of (state.helpers || [])) {
+      const distH = Math.hypot(h.x - state.player.x, h.y - state.player.y);
+      const aimedH = runtime.targetTile3D && runtime.targetTile3D.kind === 'helper' && runtime.targetTile3D.helperId === h.id;
+      if (aimedH || distH < 8) {
+        const pt = renderer3d.projectToScreen(h.x + 0.5, groundY(h.x + 0.5, h.y + 0.5) + 1.36, h.y + 0.5);
+        if (pt) {
+          const prefix = aimedH ? '[E] ' : '';
+          drawWorldTag(pt.x, pt.y, `${prefix}🧑‍🌾 ${h.name}${h.activity ? ` • ${h.activity}` : ''}`);
+        }
+      }
+    }
     for (const [id, ani] of Object.entries(state.animalStates || {})) {
       if (ani.inside) continue;
       const dist = Math.hypot(ani.x - state.player.x, ani.y - state.player.y);
@@ -4493,14 +6476,50 @@
       }
     }
 
-    // Carroça: [E] só quando a mira acerta nela (perto dos varais segura; longe, diz onde pegar)
+    // Cavalo: [E] monta; perto da carroça mostra atalho [R] para atrelar/desatrelar
+    if (HORSE && state.horse && !runtime.horseMounted) {
+      const horse = state.horse;
+      const distH = Math.hypot(horse.x - state.player.x, horse.y - state.player.y);
+      const aimedH = runtime.targetTile3D && runtime.targetTile3D.kind === 'horse';
+      if (aimedH || distH < 4.5) {
+        const pt = renderer3d.projectToScreen(horse.x + 0.5, groundY(horse.x + 0.5, horse.y + 0.5) + 2.05, horse.y + 0.5);
+        if (pt) {
+          const hName = horse.name || 'Alazão';
+          const canHitch = CART && state.cart && HORSE.canHitchCart(horse, state.cart);
+          const extra = horse.hitched
+            ? ' • 🛒 Carroça atrelada ([R] solta)'
+            : canHitch
+              ? ' • [R] Atrelar carroça'
+              : '';
+          drawWorldTag(pt.x, pt.y, `[E] 🐎 Montar em ${hName}${extra}`);
+        }
+      }
+    }
+
+    // Carroça: montado atrela/desatrela; a pé [E] nos varais segura, na lateral/traseira abre a caçamba
     if (CART && state.cart && runtime.targetTile3D && runtime.targetTile3D.kind === 'cart') {
       const cart = state.cart;
+      const stats = CART.getCargoStats(state, cart);
       const pt = renderer3d.projectToScreen(cart.x + 0.5, 1.05, cart.y + 0.5);
       if (pt) {
-        drawWorldTag(pt.x, pt.y, CART.canGrab(cart, state.player.x, state.player.y)
-          ? '[E] 🛒 Segurar a carroça'
-          : '🛒 Carroça — segure pelos varais (na frente)');
+        const capTag = `${stats.slotsUsed}/${CART.CARGO_SLOTS}`;
+        if (runtime.horseMounted && HORSE && state.horse) {
+          drawWorldTag(pt.x, pt.y, state.horse.hitched
+            ? `[E / R] 🐎 Desatrelar carroça • [F] Caçamba (${capTag})`
+            : `[E / R] 🐎 Atrelar carroça ao cavalo (${capTag})`);
+        } else {
+          const heldSlot = state.inventory[state.selectedSlot];
+          const canLoad = !!(heldSlot && CART.canCarryItem(heldSlot.id));
+          if (CART.canGrab(cart, state.player.x, state.player.y)) {
+            drawWorldTag(pt.x, pt.y, canLoad
+              ? `[E] 🛒 Segurar • [Clique Esq] Guardar • [F] Caçamba (${capTag})`
+              : `[E] 🛒 Segurar • [F] Caçamba (${capTag})`);
+          } else {
+            drawWorldTag(pt.x, pt.y, canLoad
+              ? `[Clique Esq] Guardar na caçamba • [E/F] Caçamba (${capTag})`
+              : `[E / F] 🛒 Caçamba (${capTag}) • Segurar: vá aos varais`);
+          }
+        }
       }
     }
 
@@ -4518,17 +6537,37 @@
     }
     if (Math.hypot(state.player.x - (VX + 10), state.player.y - (VY + 7)) < 3.2) {
       const pt = renderer3d.projectToScreen(VX + 10.5, 1.18, VY + 7.5);
-      if (pt) drawWorldTag(pt.x, pt.y, '[E] Caixa de Entregas');
+      if (pt) {
+        const binStats = CART && state.cart && CART.isCartNearShippingBin(state) ? CART.getCargoStats(state) : null;
+        if (binStats && binStats.shippableQty > 0) {
+          drawWorldTag(pt.x, pt.y, (runtime.cartHeld || (runtime.horseMounted && state.horse && state.horse.hitched))
+            ? `[F] 📦 Descarregar carroça (+${binStats.totalGold}g)`
+            : `[E / F] 📦 Descarregar carroça (+${binStats.totalGold}g)`);
+        } else {
+          drawWorldTag(pt.x, pt.y, '[E] Caixa de Entregas');
+        }
+      }
     }
-    if (Math.hypot(state.player.x - (VX + 30.5), state.player.y - (VY + 7.5)) < 3.8) {
-      const pt = renderer3d.projectToScreen(VX + 31.0, 1.9, VY + 8.1);
-      if (pt) drawWorldTag(pt.x, pt.y, '[E] Armazém do Pedro');
+    if (WORLD.isInsideShop && WORLD.isInsideShop(state.player.x, state.player.y)) {
+      if (Math.hypot(state.player.x - (VX + 31.5), state.player.y - (VY + 3.5)) < 2.6) {
+        const pt = renderer3d.projectToScreen(VX + 32.0, 1.15, VY + 3.7);
+        if (pt) drawWorldTag(pt.x, pt.y, '[E] Balcão da Vendinha');
+      }
+    } else if (Math.hypot(state.player.x - (VX + 32), state.player.y - (VY + 7.5)) < 3.6) {
+      const pt = renderer3d.projectToScreen(VX + 32.5, 2.0, VY + 7.5);
+      if (pt) drawWorldTag(pt.x, pt.y, 'Vendinha do Pedro');
     }
-    const nearBuilding = runtime.buildPreview ? null : getNearbyBuilding(1.8);
+    const insideBldOverlay = WORLD.getInsideBuilding ? WORLD.getInsideBuilding(state.player.x, state.player.y) : null;
+    const nearBuilding = runtime.buildPreview || insideBldOverlay ? null : getNearbyBuilding(1.8);
     if (nearBuilding) {
       const b = nearBuilding.building;
       const pt = renderer3d.projectToScreen(nearBuilding.x, Math.min(2.4, b.interactY || 1.6), nearBuilding.y);
-      if (pt) drawWorldTag(pt.x, pt.y, `[E] ${b.name}${buildingTagSuffix(b)}`);
+      if (pt) {
+        const enterHint = WORLD.getBuildingInterior && WORLD.getBuildingInterior(b) ? ' • Porta aberta' : '';
+        drawWorldTag(pt.x, pt.y, `[E] ${b.name}${buildingTagSuffix(b)}${enterHint}`);
+      }
+    } else if (insideBldOverlay && !isUiBlocked()) {
+      drawWorldTag(viewW / 2, viewH - 132, `🏠 ${insideBldOverlay.name}${buildingTagSuffix(insideBldOverlay)} • [E] Gerenciar`);
     }
     // Prévia da construção: o que acontece no clique direito
     const bp = runtime.buildPreview;
@@ -4577,9 +6616,33 @@
       drawWorldTag(viewW / 2, viewH / 2 + 8, '🖱️ Clique na tela para jogar em 1ª Pessoa (ESC abre Pausa)');
     }
 
-    // Segurando a carroça: lembrete dos controles acima da barra de itens
-    if (runtime.cartHeld && !isUiBlocked()) {
-      drawWorldTag(viewW / 2, viewH - 132, '🛒 W empurra • S puxa • Mouse vira • [E] solta');
+    // Segurando a carroça ou montado no cavalo: lembrete dos controles (e atalho de descarga perto da Caixa de Entregas)
+    if (runtime.horseMounted && !isUiBlocked() && HORSE && state.horse) {
+      const cStats = CART && state.cart ? CART.getCargoStats(state) : null;
+      const nearBin = CART && state.cart ? CART.isCartNearShippingBin(state) : null;
+      const canHitch = CART && state.cart && HORSE.canHitchCart(state.horse, state.cart);
+      let hint;
+      if (state.horse.hitched && nearBin && cStats && cStats.shippableQty > 0) {
+        hint = `🐎🛒 Shift galopa • [F] 📦 Descarregar na Caixa (+${cStats.totalGold}g) • [R] desatrelar • [E] desmontar`;
+      } else if (state.horse.hitched) {
+        hint = cStats && cStats.totalQty > 0
+          ? `🐎🛒 Carroça atrelada (${cStats.totalQty}) • Shift galopa • [F] caçamba • [R] desatrelar • [E] desmontar`
+          : '🐎🛒 Carroça atrelada • Shift galopa • [R] desatrelar • [E] desmontar';
+      } else if (canHitch) {
+        hint = '🐎 WASD cavalgar • Shift galopar • [R] 🛒 Atrelar carroça • [E] desmontar';
+      } else {
+        hint = '🐎 WASD cavalgar • Shift galopar • Espaço pular • [E] desmontar';
+      }
+      drawWorldTag(viewW / 2, viewH - 132, hint);
+    } else if (runtime.cartHeld && !isUiBlocked()) {
+      const cStats = CART && state.cart ? CART.getCargoStats(state) : null;
+      const nearBin = CART && state.cart ? CART.isCartNearShippingBin(state) : null;
+      const hint = nearBin && cStats && cStats.shippableQty > 0
+        ? `🛒 W empurra • S puxa • Mouse vira • [F] 📦 Descarregar na Caixa (+${cStats.totalGold}g) • [E] solta`
+        : cStats && cStats.totalQty > 0
+          ? `🛒 W empurra • S puxa • Mouse vira • [F] Caçamba (${cStats.totalQty}) • [E] solta`
+          : '🛒 W empurra • S puxa • Mouse vira • [F] Caçamba • [E] solta';
+      drawWorldTag(viewW / 2, viewH - 132, hint);
     }
 
     // Chuva leve na tela em dias chuvosos
@@ -4599,6 +6662,7 @@
   }
 
   function render() {
+    runtime.cam.horseMounted = !!runtime.horseMounted;
     if (renderer3d && runtime.cam.mode !== '2d') {
       runtime.targetTile3D = !isUiBlocked() && !runtime.cartHeld ? getTargetTileForHighlight() : null;
       updateBuildPreview();
@@ -4720,18 +6784,32 @@
       }
     }
 
+    const insideBld2d = WORLD.getInsideBuilding ? WORLD.getInsideBuilding(state.player.x, state.player.y) : null;
     for (const b of (WORLD.getFarmBuildings ? WORLD.getFarmBuildings() : WORLD.FARM_BUILDINGS) || []) {
       const fp = b.footprint;
       if (fp.x1 < startX - 1 || fp.x0 > endX + 1 || fp.y1 < startY - 1 || fp.y0 > endY + 1) continue;
+      const showInterior2d = !!(insideBld2d && insideBld2d.id === b.id && WORLD.getBuildingInterior && WORLD.getBuildingInterior(b));
       drawQueue.push({
-        sortY: (fp.y1 + 1) * TILE_SIZE,
+        sortY: showInterior2d ? (fp.y0 - 0.5) * TILE_SIZE : (fp.y1 + 1) * TILE_SIZE,
         draw: () => {
           const bx = fp.x0 * TILE_SIZE;
           const by = fp.y0 * TILE_SIZE;
           const bw = (fp.x1 - fp.x0 + 1) * TILE_SIZE;
           const bh = (fp.y1 - fp.y0 + 1) * TILE_SIZE;
           ctx.save();
-          if (b.kind === 'well') {
+          if (showInterior2d) {
+            ctx.fillStyle = b.kind === 'windmill' || b.kind === 'silo' ? '#7b746a' : '#8d6641';
+            ctx.fillRect(bx + 4, by + 4, bw - 8, bh - 8);
+            ctx.fillStyle = '#4a2b14';
+            for (const wb of WORLD.getBuildingWallBoxes(b)) {
+              ctx.fillRect(
+                (wb.x0 + 0.5) * TILE_SIZE,
+                (wb.y0 + 0.5) * TILE_SIZE,
+                (wb.x1 - wb.x0) * TILE_SIZE,
+                (wb.y1 - wb.y0) * TILE_SIZE
+              );
+            }
+          } else if (b.kind === 'well') {
             ctx.fillStyle = '#8b8a86';
             ctx.beginPath();
             ctx.arc(bx + bw / 2, by + bh / 2, bw * 0.38, 0, Math.PI * 2);
@@ -4815,6 +6893,29 @@
       });
     }
 
+    for (const h of (state.helpers || [])) {
+      const nearHelper = Math.hypot(h.x - state.player.x, h.y - state.player.y) < 8;
+      drawQueue.push({
+        sortY: (h.y + 0.88) * TILE_SIZE,
+        draw: () => {
+          const cx = (h.x + 0.5) * TILE_SIZE;
+          const cy = (h.y + 0.88) * TILE_SIZE;
+          SPRITES.drawCharacter(ctx, cx, cy, {
+            dir: h.dir || 'down',
+            walkPhase: h.moving ? (h.walkPhase || 0) : 0,
+            swingPhase: h.swingTimer || 0,
+            shirtColor: h.shirtColor || '#4b8646',
+            hairColor: h.hairColor || '#5c3b1e',
+            skinColor: h.skinColor || '#e8b88a',
+            hasHat: true,
+            hatColor: '#d9aa4b',
+            sun
+          });
+          if (nearHelper) drawWorldTag(cx, cy - 56, `🧑‍🌾 ${h.name}${h.activity ? ` • ${h.activity}` : ''}`);
+        }
+      });
+    }
+
     for (const ani of Object.values(state.animalStates || {})) {
       if (ani.inside) continue;
       const def = (ANIMALS && ANIMALS[ani.species]) || { color2d: '#fff', accent2d: '#333' };
@@ -4882,9 +6983,103 @@
             ctx.lineTo(x, (G.bedZ1 - 0.05) * T);
             ctx.stroke();
           }
+          const cargo2d = Array.isArray(cart.cargo) ? cart.cargo : [];
+          const bays2d = [[-0.155, 0.24], [0.155, 0.24], [-0.155, -0.04], [0.155, -0.04], [-0.155, -0.31], [0.155, -0.31]];
+          const catCol = { resource: '#9c7852', forage: '#8cd45a', fish: '#58a8e2', feed: '#e8cc5e', fertilizer: '#d9a452', ingredient: '#f3ebd8', consumable: '#ef8f4f', seed: '#d5b970', gift: '#f06a8a', placeable: '#b88248' };
+          for (let i = 0; i < bays2d.length && i < cargo2d.length; i++) {
+            const slot = cargo2d[i];
+            if (!slot || !slot.qty) continue;
+            const def = ITEMS[slot.id];
+            const col = (CROPS[slot.id] && CROPS[slot.id].color) || (def && catCol[def.category]) || '#d89b4c';
+            const [bx, bz] = bays2d[i];
+            const sz = (slot.qty > 1 ? 0.22 : 0.17) * T;
+            ctx.fillStyle = col;
+            ctx.strokeStyle = slot.quality > 0 ? '#ffd85c' : '#3b210e';
+            ctx.lineWidth = slot.quality > 0 ? 1.8 : 1.1;
+            ctx.fillRect(bx * T - sz * 0.5, bz * T - sz * 0.5, sz, sz);
+            ctx.strokeRect(bx * T - sz * 0.5, bz * T - sz * 0.5, sz, sz);
+          }
           ctx.restore();
           const near = Math.hypot(cart.x - state.player.x, cart.y - state.player.y) < 2.2;
-          if (near && !runtime.cartHeld) drawWorldTag((cart.x + 0.5) * T, (cart.y - 0.4) * T, '[E] 🛒 Carroça');
+          if (near && !runtime.cartHeld) {
+            const st = CART.getCargoStats(state, cart);
+            drawWorldTag((cart.x + 0.5) * T, (cart.y - 0.4) * T, `[E] 🛒 Carroça • [F] Caçamba (${st.slotsUsed}/${CART.CARGO_SLOTS})`);
+          }
+        }
+      });
+    }
+
+    // Cavalo (Alazão) visto de cima (com manta oliva, sela western e arreios se atrelado)
+    if (HORSE && state.horse) {
+      const horse = state.horse;
+      drawQueue.push({
+        sortY: (horse.y + 0.72) * TILE_SIZE,
+        draw: () => {
+          const T = TILE_SIZE;
+          // Tirantes de couro conectando o cavalo à carroça quando atrelado
+          if (horse.hitched && CART && state.cart) {
+            const cart = state.cart;
+            ctx.save();
+            ctx.strokeStyle = '#4e2912';
+            ctx.lineWidth = 3;
+            for (const sx of [-1, 1]) {
+              const hp = HORSE.toWorld(horse.x, horse.y, horse.rot, sx * 0.28, -0.68);
+              const cp = CART.toWorld(cart.x, cart.y, cart.rot, sx * CART.GEOM.shaftX, CART.GEOM.handleZ);
+              ctx.beginPath();
+              ctx.moveTo((hp[0] + 0.5) * T, (hp[1] + 0.5) * T);
+              ctx.lineTo((cp[0] + 0.5) * T, (cp[1] + 0.5) * T);
+              ctx.stroke();
+            }
+            ctx.restore();
+          }
+          ctx.save();
+          ctx.translate((horse.x + 0.5) * T, (horse.y + 0.5) * T);
+          ctx.rotate(horse.rot);
+          // Sombra
+          ctx.fillStyle = 'rgba(30, 20, 10, 0.24)';
+          ctx.beginPath();
+          ctx.ellipse(0, 0.08 * T, 0.42 * T, 0.92 * T, 0, 0, Math.PI * 2);
+          ctx.fill();
+          // Cauda preta
+          ctx.fillStyle = '#1b1a1c';
+          ctx.beginPath();
+          ctx.ellipse(0, -0.84 * T, 0.11 * T, 0.26 * T, 0, 0, Math.PI * 2);
+          ctx.fill();
+          // Corpo dourado-caramelo
+          ctx.fillStyle = '#c88c43';
+          ctx.strokeStyle = '#4a2b12';
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.ellipse(0, 0, 0.34 * T, 0.76 * T, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          // Manta oliva com barra creme
+          ctx.fillStyle = '#4d6548';
+          ctx.strokeStyle = '#e6dec4';
+          ctx.lineWidth = 1.4;
+          ctx.fillRect(-0.32 * T, -0.34 * T, 0.64 * T, 0.62 * T);
+          ctx.strokeRect(-0.32 * T, -0.34 * T, 0.64 * T, 0.62 * T);
+          // Sela western castanha
+          ctx.fillStyle = '#6b371b';
+          ctx.beginPath();
+          ctx.ellipse(0, -0.02 * T, 0.24 * T, 0.26 * T, 0, 0, Math.PI * 2);
+          ctx.fill();
+          // Cabeça + crina preta + estrela branca na testa
+          ctx.fillStyle = '#d39a4e';
+          ctx.beginPath();
+          ctx.ellipse(0, 0.80 * T, 0.17 * T, 0.28 * T, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#19191b';
+          ctx.fillRect(-0.06 * T, 0.28 * T, 0.12 * T, 0.44 * T);
+          ctx.fillStyle = '#f6f3ea';
+          ctx.beginPath();
+          ctx.arc(0, 0.82 * T, 0.06 * T, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+          const nearH = Math.hypot(horse.x - state.player.x, horse.y - state.player.y) < 2.8;
+          if (nearH && !runtime.horseMounted) {
+            drawWorldTag((horse.x + 0.5) * T, (horse.y - 0.55) * T, `[E] 🐎 ${horse.name || 'Alazão'}`);
+          }
         }
       });
     }
@@ -4920,10 +7115,16 @@
       drawWorldTag((f.x + 0.5) * TILE_SIZE, (f.y + 0.1) * TILE_SIZE, f.label);
     }
     if (Math.hypot(state.player.x - (VX + 10), state.player.y - (VY + 7)) < 3.2) {
-      drawWorldTag((VX + 10.5) * TILE_SIZE, (VY + 6.7) * TILE_SIZE, '[E] Caixa de Entregas');
+      const binStats = CART && state.cart && CART.isCartNearShippingBin(state) ? CART.getCargoStats(state) : null;
+      const binLabel = binStats && binStats.shippableQty > 0
+        ? `[E / F] 📦 Descarregar carroça (+${binStats.totalGold}g)`
+        : '[E] Caixa de Entregas';
+      drawWorldTag((VX + 10.5) * TILE_SIZE, (VY + 6.7) * TILE_SIZE, binLabel);
     }
-    if (Math.hypot(state.player.x - (VX + 30.5), state.player.y - (VY + 7.5)) < 3.8) {
-      drawWorldTag((VX + 30.5) * TILE_SIZE, (VY + 6.8) * TILE_SIZE, '[E] Armazém do Pedro');
+    if (Math.hypot(state.player.x - (VX + 31.5), state.player.y - (VY + 3.5)) < 2.8) {
+      drawWorldTag((VX + 31.5) * TILE_SIZE, (VY + 3.1) * TILE_SIZE, '[E] Balcão da Vendinha');
+    } else if (Math.hypot(state.player.x - (VX + 32), state.player.y - (VY + 7.5)) < 3.6) {
+      drawWorldTag((VX + 31.5) * TILE_SIZE, (VY + 6.8) * TILE_SIZE, 'Vendinha do Pedro');
     }
     const nearBuilding2d = getNearbyBuilding(1.8);
     if (nearBuilding2d) {
@@ -5114,6 +7315,7 @@
       syncCameraAngles();
       if (runtime.activeModal === 'pause') {
         runtime.activeModal = null;
+        elModalOverlay.classList.remove('modal-fullscreen-menu');
         elModalOverlay.classList.add('hidden');
       }
     } else {
@@ -5171,6 +7373,42 @@
     }
 
     if (e.metaKey || e.ctrlKey) return;
+
+    // Se o usuário estiver digitando ou colando JSON num campo de texto, não dispara atalhos globais
+    const tgtTag = e.target && e.target.tagName ? String(e.target.tagName).toUpperCase() : '';
+    if (tgtTag === 'TEXTAREA' || (tgtTag === 'INPUT' && e.target.type !== 'range')) return;
+
+    if (runtime.activeModal === 'pause') {
+      const pauseTabKeys = {
+        Digit1: 'geral',
+        Digit2: 'controles',
+        Digit3: 'som',
+        Digit4: 'graficos',
+        Digit5: 'save'
+      };
+      if (pauseTabKeys[e.code]) {
+        e.preventDefault();
+        AUDIO.playClick();
+        openPauseMenu(pauseTabKeys[e.code]);
+        return;
+      }
+    }
+
+    if (runtime.activeModal === 'shop') {
+      const shopTabKeys = {
+        Digit1: 'buy',
+        Digit2: 'animals',
+        Digit3: 'upgrades',
+        Digit4: 'sell',
+        Digit5: 'helpers'
+      };
+      if (shopTabKeys[e.code]) {
+        e.preventDefault();
+        AUDIO.playClick();
+        openShopModal(shopTabKeys[e.code]);
+        return;
+      }
+    }
 
     if (runtime.fishing && runtime.fishing.phase === 'catching' && e.code === 'Space') {
       e.preventDefault();
@@ -5239,7 +7477,7 @@
     if (
       e.code === 'KeyW' || e.code === 'KeyA' || e.code === 'KeyS' || e.code === 'KeyD' ||
       e.code === 'ArrowUp' || e.code === 'ArrowDown' || e.code === 'ArrowLeft' || e.code === 'ArrowRight' ||
-      e.code === 'Space' || e.code === 'KeyE'
+      e.code === 'Space' || e.code === 'KeyE' || e.code === 'KeyF' || e.code === 'KeyR'
     ) {
       e.preventDefault();
     }
@@ -5261,6 +7499,12 @@
     } else if (e.code === 'KeyE') {
       e.preventDefault();
       performSecondaryAction();
+    } else if (e.code === 'KeyF') {
+      e.preventDefault();
+      triggerCargoKey();
+    } else if (e.code === 'KeyR') {
+      e.preventDefault();
+      toggleHitchCart();
     }
   });
 
@@ -5309,7 +7553,8 @@
     runtime.cam.yaw += dx * sens;
     const minP = runtime.cam.mode === 'first' ? -1.52 : -1.28;
     const maxP = runtime.cam.mode === 'first' ? 1.52 : -0.18;
-    runtime.cam.pitch = Math.max(minP, Math.min(maxP, runtime.cam.pitch - dy * sens));
+    const pitchDir = settings.invertY ? 1 : -1;
+    runtime.cam.pitch = Math.max(minP, Math.min(maxP, runtime.cam.pitch + dy * sens * pitchDir));
 
     runtime.cam.swayX = Math.max(-0.04, Math.min(0.04, (runtime.cam.swayX || 0) - dx * 0.00028 * settings.mouseSensitivity));
     runtime.cam.swayY = Math.max(-0.032, Math.min(0.032, (runtime.cam.swayY || 0) + dy * 0.00024 * settings.mouseSensitivity));
@@ -5461,6 +7706,10 @@
   // -------------------- INICIALIZAÇÃO E LOOP --------------------
 
   window.addEventListener('resize', resizeCanvas);
+  window.addEventListener('pagehide', () => saveGame(true));
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') saveGame(true);
+  });
   resizeCanvas();
   renderHud();
   renderHotbar();

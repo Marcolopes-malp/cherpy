@@ -204,6 +204,7 @@
       relationships,
       npcStates,
       animalStates: createInitialAnimalStates(),
+      helpers: [], // Fazendeiros contratados na Vendinha do Pedro
       ranch: createRanchState(),
       stats: {
         cropsHarvested: 0,
@@ -543,7 +544,11 @@
       shapes = fenceShapes(state, tx, ty);
       if (WORLD.fenceHasShrub(tx, ty)) shapes.push({ x: tx, y: ty, r: 0.34 });
     } else if (SOLID_TILES.has(tile) || (isStructureTile && isStructureTile(tx, ty))) {
-      // Tile sólido: o modelo manda; sem nada na altura do corpo (miolo de celeiro fechado) bloqueia inteiro
+      const b = WORLD.getBuildingAtTile && WORLD.getBuildingAtTile(tx, ty);
+      if (b && WORLD.getBuildingInterior && WORLD.getBuildingInterior(b)) {
+        return fromModel || WORLD.getBuildingWallShapesAtTile(b, tx, ty);
+      }
+      // Tile sólido: o modelo manda; sem nada na altura do corpo (estrutura maciça) bloqueia inteiro
       return fromModel || fallbackSolidShapes(tile, tx, ty);
     } else {
       shapes = objectShapes(state, state.objects[tileKey(tx, ty)], tx, ty);
@@ -1249,23 +1254,33 @@
     return Math.round(base * mult);
   }
 
-  function shipSlot(state, slotIndex) {
-    const slot = state.inventory[slotIndex];
-    if (!slot) return { ok: false, message: 'Selecione um item na barra para enviar.' };
-    const def = ITEMS[slot.id];
-    if (!def || !def.sellPrice || def.category === 'tool') {
+  function isShippableItem(itemId) {
+    const def = ITEMS[itemId];
+    return !!(def && def.sellPrice && def.category !== 'tool');
+  }
+
+  function shipItemEntry(state, entry) {
+    if (!entry || entry.qty <= 0 || !isShippableItem(entry.id)) {
       return { ok: false, message: 'Este item não pode ser colocado na Caixa de Entregas.' };
     }
-    const quality = slot.quality || 0;
-    const unitPrice = getEffectiveSellPrice(state, slot.id, quality);
+    const quality = entry.quality > 0 ? 1 : 0;
+    const unitPrice = getEffectiveSellPrice(state, entry.id, quality);
     state.shippingBin.push({
-      id: slot.id,
-      qty: slot.qty,
+      id: entry.id,
+      qty: entry.qty,
       quality,
       unitPrice
     });
+    return { ok: true, itemId: entry.id, qty: entry.qty, total: unitPrice * entry.qty };
+  }
+
+  function shipSlot(state, slotIndex) {
+    const slot = state.inventory[slotIndex];
+    if (!slot) return { ok: false, message: 'Selecione um item na barra para enviar.' };
+    const res = shipItemEntry(state, slot);
+    if (!res.ok) return res;
     state.inventory[slotIndex] = null;
-    return { ok: true, itemId: def.id, qty: slot.qty, total: unitPrice * slot.qty };
+    return res;
   }
 
   function buyItem(state, itemId, qty = 1) {
@@ -1413,6 +1428,236 @@
     return { ok: true, itemId: st.id, qty: st.qty };
   }
 
+  function addItemToStorage(state, itemId, qty = 1, quality = 0) {
+    if (!itemId || qty <= 0) return false;
+    const storage = ensureStorage(state);
+    const q = quality > 0 ? 1 : 0;
+    let target = storage.findIndex((st) => st && st.id === itemId && (st.quality || 0) === q);
+    if (target < 0) target = storage.findIndex((st) => !st);
+    if (target < 0) return false;
+    if (storage[target]) storage[target].qty += qty;
+    else storage[target] = { id: itemId, qty, quality: q };
+    return true;
+  }
+
+  // -------------------- FAZENDEIROS CONTRATÁVEIS (COLHEM E PLANTAM EM RITMO CALMO) --------------------
+  const HELPER_DEFS = Array.isArray(DATA.FARM_HELPERS) ? DATA.FARM_HELPERS : [];
+
+  function getHelperDef(helperId) {
+    return HELPER_DEFS.find((d) => d.id === helperId) || null;
+  }
+
+  function helperHomePos(index) {
+    const spots = [
+      { x: VILLAGE_OFFSET_X + 7, y: VILLAGE_OFFSET_Y + 10 },
+      { x: VILLAGE_OFFSET_X + 9, y: VILLAGE_OFFSET_Y + 10 },
+      { x: VILLAGE_OFFSET_X + 6, y: VILLAGE_OFFSET_Y + 11 }
+    ];
+    return spots[index % spots.length];
+  }
+
+  function ensureHelpers(state) {
+    if (!Array.isArray(state.helpers)) state.helpers = [];
+    const seen = new Set();
+    let writeIdx = 0;
+    for (let i = 0; i < state.helpers.length; i++) {
+      const h = state.helpers[i];
+      if (!h || !h.id || seen.has(h.id)) continue;
+      const def = getHelperDef(h.id);
+      if (!def) continue;
+      seen.add(h.id);
+      const home = helperHomePos(writeIdx);
+      h.id = def.id;
+      h.name = def.name;
+      h.shirtColor = def.shirtColor;
+      h.hairColor = def.hairColor;
+      h.skinColor = def.skinColor;
+      if (!Number.isFinite(h.x)) h.x = home.x;
+      if (!Number.isFinite(h.y)) h.y = home.y;
+      if (!h.dir) h.dir = 'down';
+      if (!Number.isFinite(h.rotY)) h.rotY = 0;
+      h.active = h.active !== false;
+      h.delivery = h.delivery === 'storage' ? 'storage' : 'shipping';
+      if (!Number.isFinite(h.harvestedToday)) h.harvestedToday = 0;
+      if (!Number.isFinite(h.plantedToday)) h.plantedToday = 0;
+      if (!Number.isFinite(h.totalHarvested)) h.totalHarvested = 0;
+      if (!Number.isFinite(h.totalPlanted)) h.totalPlanted = 0;
+      if (typeof h.moving !== 'boolean') h.moving = false;
+      if (!Number.isFinite(h.walkPhase)) h.walkPhase = 0;
+      if (!Number.isFinite(h.swingTimer)) h.swingTimer = 0;
+      if (h.taskKind === undefined) h.taskKind = null;
+      if (!h.activity) h.activity = h.active === false ? 'Descansando (pausado)' : 'Aguardando lavoura';
+      state.helpers[writeIdx++] = h;
+    }
+    state.helpers.length = writeIdx;
+    return state.helpers;
+  }
+
+  function hireHelper(state, helperId) {
+    const def = getHelperDef(helperId);
+    if (!def) return { ok: false, message: 'Fazendeiro não encontrado.' };
+    const list = ensureHelpers(state);
+    if (list.some((h) => h.id === def.id)) {
+      return { ok: false, message: `${def.name} já trabalha na sua fazenda!` };
+    }
+    if (state.gold < def.cost) {
+      return { ok: false, message: `Ouro insuficiente! Precisa de ${def.cost}g.` };
+    }
+    state.gold -= def.cost;
+    const home = helperHomePos(list.length);
+    const helper = {
+      id: def.id,
+      name: def.name,
+      shirtColor: def.shirtColor,
+      hairColor: def.hairColor,
+      skinColor: def.skinColor,
+      x: home.x,
+      y: home.y,
+      dir: 'down',
+      rotY: 0,
+      active: true,
+      delivery: 'shipping',
+      harvestedToday: 0,
+      plantedToday: 0,
+      totalHarvested: 0,
+      totalPlanted: 0,
+      moving: false,
+      walkPhase: 0,
+      swingTimer: 0,
+      taskKind: null,
+      activity: 'Pronto para a lavoura!'
+    };
+    list.push(helper);
+    return { ok: true, helper, cost: def.cost };
+  }
+
+  function toggleHelperActive(state, helperId) {
+    const list = ensureHelpers(state);
+    const h = list.find((it) => it.id === helperId);
+    if (!h) return { ok: false };
+    h.active = !h.active;
+    h.moving = false;
+    h.swingTimer = 0;
+    h.taskKind = null;
+    h.activity = h.active ? 'Voltando ao trabalho...' : 'Descansando (pausado)';
+    return { ok: true, active: h.active, helper: h };
+  }
+
+  function setHelperDelivery(state, helperId, mode) {
+    const list = ensureHelpers(state);
+    const h = list.find((it) => it.id === helperId);
+    if (!h) return { ok: false };
+    h.delivery = mode === 'storage' ? 'storage' : 'shipping';
+    return { ok: true, delivery: h.delivery, helper: h };
+  }
+
+  // Procura uma semente válida para a estação atual (primeiro no Baú da Casa, depois na Mochila)
+  function findHelperSeed(state, season = getSeasonName(state)) {
+    const isSeasonSeed = (slot) => {
+      if (!slot || slot.qty <= 0) return null;
+      const def = ITEMS[slot.id];
+      if (!def || def.category !== 'seed') return null;
+      if (def.cropId === 'mixed') return season !== 'Inverno' ? 'mixed' : null;
+      const crop = CROPS[def.cropId];
+      return crop && crop.seasons.includes(season) ? def.cropId : null;
+    };
+    const storage = ensureStorage(state);
+    for (let i = 0; i < storage.length; i++) {
+      const cropId = isSeasonSeed(storage[i]);
+      if (cropId) return { source: 'storage', index: i, itemId: storage[i].id, cropId };
+    }
+    for (let i = 0; i < state.inventory.length; i++) {
+      const cropId = isSeasonSeed(state.inventory[i]);
+      if (cropId) return { source: 'inventory', index: i, itemId: state.inventory[i].id, cropId };
+    }
+    return null;
+  }
+
+  function helperHarvestPlot(state, helper, tx, ty, rng = Math.random) {
+    const key = tileKey(tx, ty);
+    const plot = state.tilled[key];
+    if (plot && plot.crop && !plot.crop.ready) growPlot(state, plot);
+    if (!plot || !plot.crop || !plot.crop.ready) return { ok: false, reason: 'not_ready' };
+
+    const cropDef = CROPS[plot.crop.id];
+    if (!cropDef) return { ok: false, reason: 'invalid_crop' };
+
+    let qty = cropDef.yieldMin;
+    if (cropDef.yieldMax > cropDef.yieldMin) {
+      if (cropDef.bonusChance) {
+        if (rng() < cropDef.bonusChance) qty += 1;
+      } else {
+        qty = cropDef.yieldMax;
+      }
+    }
+    const starChance = (hasScarecrowBonus(state, tx, ty) ? 0.45 : 0) + (plot.fertilizer === 'quality' ? 0.4 : 0);
+    const quality = starChance > 0 && rng() < Math.min(0.85, starChance) ? 1 : 0;
+
+    let deliveredTo = helper && helper.delivery === 'storage' ? 'storage' : 'shipping';
+    let gold = 0;
+    if (deliveredTo === 'storage') {
+      if (!addItemToStorage(state, cropDef.id, qty, quality)) {
+        deliveredTo = 'shipping';
+      }
+    }
+    if (deliveredTo === 'shipping') {
+      const shipped = shipItemEntry(state, { id: cropDef.id, qty, quality });
+      gold = shipped.ok ? shipped.total : 0;
+    }
+
+    state.stats.cropsHarvested += qty;
+    if (helper) {
+      helper.harvestedToday = (helper.harvestedToday || 0) + qty;
+      helper.totalHarvested = (helper.totalHarvested || 0) + qty;
+    }
+
+    if (cropDef.regrowDays > 0) {
+      plot.crop.ready = false;
+      plot.crop.stageDays = 0;
+      plot.crop.isRegrow = true;
+      plot.crop.lastTick = worldMinute(state);
+    } else {
+      plot.crop = null;
+      delete plot.fertilizer;
+    }
+
+    return { ok: true, itemId: cropDef.id, qty, quality, deliveredTo, gold };
+  }
+
+  function helperPlantPlot(state, helper, tx, ty, rng = Math.random) {
+    if (!inBounds(tx, ty)) return { ok: false, reason: 'bounds' };
+    const key = tileKey(tx, ty);
+    const plot = state.tilled[key];
+    if (!plot || plot.crop) return { ok: false, reason: 'occupied' };
+
+    const season = getSeasonName(state);
+    const found = findHelperSeed(state, season);
+    if (!found) return { ok: false, reason: 'no_seeds' };
+
+    let cropId = found.cropId;
+    if (cropId === 'mixed') cropId = getMixedCropForSeason(season, rng);
+    const cropDef = CROPS[cropId];
+    if (!cropDef || !cropDef.seasons.includes(season)) return { ok: false, reason: 'wrong_season' };
+
+    if (found.source === 'storage') {
+      const storage = ensureStorage(state);
+      const sl = storage[found.index];
+      if (!sl || sl.qty <= 0) return { ok: false, reason: 'no_seeds' };
+      sl.qty -= 1;
+      if (sl.qty <= 0) storage[found.index] = null;
+    } else {
+      removeItemFromSlot(state, found.index, 1);
+    }
+
+    growPlot(state, plot);
+    plot.crop = { id: cropId, stageDays: 0, ready: false, isRegrow: false, lastTick: worldMinute(state) };
+    if (helper) {
+      helper.plantedToday = (helper.plantedToday || 0) + 1;
+      helper.totalPlanted = (helper.totalPlanted || 0) + 1;
+    }
+    return { ok: true, itemId: found.itemId, cropId, source: found.source };
+  }
+
   function toggleFireplace(state) {
     state.house = state.house || { fireOn: true, warmedToday: false };
     state.house.fireOn = !state.house.fireOn;
@@ -1544,6 +1789,21 @@
     const endedSeason = getSeasonName(state);
 
     // 1. Liquidar Caixa de Entregas
+    const helpers = ensureHelpers(state);
+    for (let i = 0; i < helpers.length; i++) {
+      const h = helpers[i];
+      const home = helperHomePos(i);
+      h.x = home.x;
+      h.y = home.y;
+      h.dir = 'down';
+      h.rotY = 0;
+      h.moving = false;
+      h.swingTimer = 0;
+      h.taskKind = null;
+      h.harvestedToday = 0;
+      h.plantedToday = 0;
+      h.activity = h.active ? 'Aguardando lavoura' : 'Descansando (pausado)';
+    }
     const grouped = {};
     let shippingTotal = 0;
     for (const entry of state.shippingBin) {
@@ -1945,7 +2205,12 @@
     place(WORLD.CAVE_MUSHROOM_SPOTS, () => ({ type: 'forage', itemId: 'glow_mushroom' }));
   }
 
-  function serializeState(state) {
+  function serializeState(state, opts) {
+    if (opts && opts.compact && state && state.worldVersion === WORLD_VERSION) {
+      const copy = Object.assign({}, state);
+      delete copy.tiles;
+      return JSON.stringify(copy);
+    }
     return JSON.stringify(state);
   }
 
@@ -2148,11 +2413,35 @@
     }
   }
 
+  function unwrapSaveObject(raw) {
+    if (!raw) return null;
+    let parsed = typeof raw === 'string'
+      ? JSON.parse(raw.replace(/^\uFEFF/, '').trim())
+      : raw;
+    // Suporta JSON duplamente serializado (ex.: copiado do DevTools localStorage)
+    if (typeof parsed === 'string') {
+      parsed = JSON.parse(parsed.replace(/^\uFEFF/, '').trim());
+    }
+    if (!parsed || typeof parsed !== 'object') return null;
+    // Suporta backups embrulhados ({ vale_dourado_save_v1: ..., save: ..., state: ..., data: ... })
+    if (!Array.isArray(parsed.inventory)) {
+      const wrapped = parsed[SAVE_KEY] || parsed.save || parsed.state || parsed.data;
+      if (wrapped) return unwrapSaveObject(wrapped);
+    }
+    return parsed;
+  }
+
   function deserializeState(raw) {
     if (!raw) return null;
     try {
-      const parsed = JSON.parse(raw);
+      const parsed = unwrapSaveObject(raw);
       if (!parsed || !Array.isArray(parsed.inventory)) return null;
+      if (typeof parsed.version === 'string' && /^\d+$/.test(parsed.version)) {
+        parsed.version = Number(parsed.version);
+      }
+      if (parsed.version === undefined) {
+        parsed.version = SAVE_VERSION;
+      }
       if (parsed.version === 1) {
         const legacySize = Array.isArray(parsed.tiles) &&
           parsed.tiles.length === LEGACY_MAP_HEIGHT &&
@@ -2161,6 +2450,35 @@
         else parsed.version = SAVE_VERSION;
       }
       if (parsed.version !== SAVE_VERSION) return null;
+      // Garante campos essenciais caso o JSON importado seja parcial ou editado à mão
+      if (typeof parsed.dayTotal !== 'number') parsed.dayTotal = 1;
+      if (typeof parsed.dayOfSeason !== 'number') parsed.dayOfSeason = 1;
+      if (typeof parsed.seasonIndex !== 'number') parsed.seasonIndex = 0;
+      if (typeof parsed.year !== 'number') parsed.year = 1;
+      if (typeof parsed.timeMinutes !== 'number') parsed.timeMinutes = 360;
+      if (typeof parsed.gold !== 'number') parsed.gold = 150;
+      if (typeof parsed.totalGoldEarned !== 'number') parsed.totalGoldEarned = Math.max(0, parsed.gold);
+      if (typeof parsed.selectedSlot !== 'number') parsed.selectedSlot = 0;
+      if (!parsed.weather) parsed.weather = 'sunny';
+      if (!parsed.objects || typeof parsed.objects !== 'object') parsed.objects = {};
+      if (!parsed.tilled || typeof parsed.tilled !== 'object') parsed.tilled = {};
+      if (!Array.isArray(parsed.shippingBin)) parsed.shippingBin = [];
+      if (!Array.isArray(parsed.upgradesPurchased)) parsed.upgradesPurchased = [];
+      if (!parsed.toolsLevel || typeof parsed.toolsLevel !== 'object') {
+        parsed.toolsLevel = { hoe: 1, watering_can: 1, axe: 1, pickaxe: 1 };
+      }
+      if (!parsed.stats || typeof parsed.stats !== 'object') {
+        parsed.stats = { cropsHarvested: 0, fishCaught: 0, treesChopped: 0, rocksMined: 0, daysPlayed: parsed.dayTotal };
+      }
+      if (!parsed.relationships || typeof parsed.relationships !== 'object') parsed.relationships = {};
+      if (!parsed.player || typeof parsed.player !== 'object') {
+        parsed.player = { x: PLAYER_SPAWN.x, y: PLAYER_SPAWN.y, dir: 'down', shirtColor: SHIRT_COLORS[0] };
+      }
+      if (!Number.isFinite(parsed.player.x) || !Number.isFinite(parsed.player.y)) {
+        parsed.player.x = PLAYER_SPAWN.x;
+        parsed.player.y = PLAYER_SPAWN.y;
+      }
+      while (parsed.inventory.length < INVENTORY_SIZE) parsed.inventory.push(null);
       // O mapa base nunca muda durante o jogo: sempre regenerado do layout atual
       const freshTiles = createBaseMap();
       const oldWorldVersion = parsed.worldVersion || 1;
@@ -2178,6 +2496,7 @@
       // Campos novos (saves antigos)
       ensureStorage(parsed);
       ensureAnimalStates(parsed);
+      ensureHelpers(parsed);
       ensureRanchState(parsed);
       ensureMailboxAndCave(parsed);
       const boostCount = Array.isArray(parsed.upgradesPurchased)
@@ -2198,8 +2517,31 @@
         parsed.player.y = PLAYER_SPAWN.y;
       }
       if (!parsed.npcStates) parsed.npcStates = {};
+      if (parsed.objects && WORLD.SHOP) {
+        for (let ly = WORLD.SHOP.y0; ly <= WORLD.SHOP.y1 + 1; ly++) {
+          for (let lx = WORLD.SHOP.x0; lx <= WORLD.SHOP.x1; lx++) {
+            const k = tileKey(VILLAGE_OFFSET_X + lx, VILLAGE_OFFSET_Y + ly);
+            const obj = parsed.objects[k];
+            if (obj && NATURAL_TYPES.has(obj.type)) delete parsed.objects[k];
+          }
+        }
+      }
       for (const npc of Object.values(NPCS)) {
-        if (!parsed.npcStates[npc.id]) parsed.npcStates[npc.id] = { x: npc.homeX, y: npc.homeY, dir: 'down' };
+        if (!parsed.npcStates[npc.id]) {
+          parsed.npcStates[npc.id] = { x: npc.homeX, y: npc.homeY, dir: 'down' };
+        } else {
+          const ns = parsed.npcStates[npc.id];
+          const nx = Math.round(ns.x);
+          const ny = Math.round(ns.y);
+          if (
+            isTileBlockedForMovement(parsed, nx, ny) ||
+            (npc.id === 'pedro' && WORLD.isInsideShop && !WORLD.isInsideShop(nx, ny))
+          ) {
+            ns.x = npc.homeX;
+            ns.y = npc.homeY;
+            ns.dir = 'down';
+          }
+        }
         if (parsed.relationships && !parsed.relationships[npc.id]) {
           parsed.relationships[npc.id] = { points: 0, talkedToday: false, giftedToday: false };
         }
@@ -2253,6 +2595,8 @@
     harvestCropAt,
     useSelectedItemAt,
     rollFishForState,
+    isShippableItem,
+    shipItemEntry,
     shipSlot,
     buyItem,
     sellSlotDirect,
@@ -2263,6 +2607,13 @@
     talkToNpc,
     petAnimal,
     ensureAnimalStates,
+    ensureHelpers,
+    hireHelper,
+    toggleHelperActive,
+    setHelperDelivery,
+    findHelperSeed,
+    helperHarvestPlot,
+    helperPlantPlot,
     ensureRanchState,
     findAnimalNear,
     getIngredientCount,

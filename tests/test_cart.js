@@ -266,7 +266,110 @@ function runTests() {
     assert.ok(around.every((t) => !inCart(t.x, t.y)), 'Villager path never steps into the cart');
   }
 
-  console.log('Carroça de mão: todos os testes de física e colisão passaram!');
+  // 13. Carga na caçamba: guardar, juntar pilhas, bloquear ferramentas, respeitar limite e save
+  {
+    const state = freshState();
+    const cart = state.cart;
+    assert.strictEqual(cart.cargo.length, CART.CARGO_SLOTS);
+    assert.strictEqual(CART.getCargoStats(state).totalQty, 0);
+
+    // Ferramentas não entram na caçamba
+    const hoeIdx = state.inventory.findIndex((s) => s && s.id === 'hoe');
+    assert.ok(hoeIdx >= 0);
+    assert.strictEqual(CART.loadFromInventorySlot(state, hoeIdx).reason, 'tool');
+
+    // Carregar itens iguais junta na mesma pilha; qualidade ★ fica separada
+    state.inventory.fill(null);
+    STATE.addItem(state, 'pumpkin', 2, 0);
+    STATE.addItem(state, 'pumpkin', 1, 1);
+    assert.strictEqual(CART.loadFromInventorySlot(state, 0).ok, true);
+    assert.strictEqual(CART.loadFromInventorySlot(state, 1).ok, true);
+    STATE.addItem(state, 'pumpkin', 3, 0);
+    assert.strictEqual(CART.loadFromInventorySlot(state, 0).ok, true);
+    assert.strictEqual(cart.cargo[0].qty, 5, 'Same id/quality stacks in cargo slot');
+    assert.strictEqual(cart.cargo[1].quality, 1, 'Quality stars keep separate cargo slot');
+
+    // Lotar os 6 espaços da caçamba
+    for (const id of ['corn', 'egg', 'milk', 'cheese']) {
+      STATE.addItem(state, id, 2, 0);
+    }
+    for (let i = 0; i < 4; i++) assert.strictEqual(CART.loadFromInventorySlot(state, i).ok, true);
+    STATE.addItem(state, 'strawberry', 1, 0);
+    assert.strictEqual(CART.loadFromInventorySlot(state, 0).reason, 'full', '7th distinct stack rejected');
+
+    // Persistência e migração de save antigo / slot quebrado
+    const reloaded = STATE.deserializeState(STATE.serializeState(state));
+    CART.ensureCart(reloaded);
+    assert.strictEqual(reloaded.cart.cargo[0].qty, 5);
+    assert.strictEqual(reloaded.cart.cargo[1].quality, 1);
+
+    const broken = JSON.parse(STATE.serializeState(state));
+    broken.cart.cargo[2] = { id: 'hoe', qty: 1 };
+    broken.cart.cargo[3] = { id: 'egg', qty: -5 };
+    delete broken.cart.cargo[5];
+    const fixedState = STATE.deserializeState(JSON.stringify(broken));
+    CART.ensureCart(fixedState);
+    assert.strictEqual(fixedState.cart.cargo.length, CART.CARGO_SLOTS);
+    assert.strictEqual(fixedState.cart.cargo[2], null, 'Tools in broken save cargo are cleaned');
+    assert.strictEqual(fixedState.cart.cargo[3], null, 'Negative qty in cargo is cleaned');
+
+    // Peso suave quando carregada
+    const emptyState = freshState();
+    assert.strictEqual(CART.cargoWeightFactor(emptyState.cart), 0);
+    assert.ok(CART.cargoWeightFactor(cart) > 0.5);
+    assert.ok(CART.getHeldSpeedMul(cart) < CART.getHeldSpeedMul(emptyState.cart));
+    assert.ok(CART.getHeldTurnRate(cart) < CART.getHeldTurnRate(emptyState.cart));
+  }
+
+  // 14. Descarregar carga na Caixa de Entregas (alcance, preços e venda noturna) + devolver à mochila
+  {
+    const state = freshState();
+    const cart = state.cart;
+    assert.strictEqual(CART.shipCargo(state).reason, 'empty');
+
+    CART.addCargoItem(state, 'pumpkin', 2, 0);
+    CART.addCargoItem(state, 'milk', 1, 1);
+    CART.addCargoItem(state, 'kit_coop', 1, 0); // não vendável fica na caçamba
+
+    // Leva a carroça para longe da Caixa de Entregas: recusa entrega
+    const savedX = cart.x, savedY = cart.y;
+    cart.x += 12;
+    assert.strictEqual(CART.isCartNearShippingBin(state), null);
+    assert.strictEqual(CART.shipCargo(state).reason, 'far');
+
+    // Leva de volta até a Caixa de Entregas: envia vendáveis e preserva o kit na caçamba
+    cart.x = savedX;
+    cart.y = savedY;
+    assert.ok(CART.isCartNearShippingBin(state), 'Default spot is beside the Shipping Bin');
+    const goldBefore = state.gold;
+    const statsBefore = CART.getCargoStats(state);
+    const shipRes = CART.shipCargo(state);
+    assert.strictEqual(shipRes.ok, true);
+    assert.strictEqual(shipRes.itemCount, 3);
+    assert.strictEqual(shipRes.totalGold, statsBefore.totalGold);
+    assert.strictEqual(shipRes.keptCount, 1);
+    assert.strictEqual(state.shippingBin.length, 2, 'Shipping bin receives both sellable cargo stacks');
+    assert.strictEqual(cart.cargo.filter(Boolean).length, 1, 'Non-sellable kit remains on the cart bed');
+    assert.strictEqual(cart.cargo.find(Boolean).id, 'kit_coop');
+
+    // Dormir paga o ouro da carga entregue
+    const daySummary = STATE.advanceToNextDay(state);
+    assert.strictEqual(daySummary.shippingTotal, shipRes.totalGold);
+    assert.strictEqual(state.gold, goldBefore + shipRes.totalGold);
+
+    // Recolher tudo de volta para a mochila
+    assert.strictEqual(CART.unloadAllCargo(state).ok, true);
+    assert.strictEqual(CART.getCargoStats(state).totalQty, 0);
+    assert.ok(STATE.getItemCount(state, 'kit_coop') >= 1);
+
+    // Recolher falha se a mochila estiver cheia
+    state.inventory = state.inventory.map((s) => s || { id: 'stone', qty: 1 });
+    CART.addCargoItem(state, 'wood', 3, 0);
+    assert.strictEqual(CART.unloadToInventorySlot(state, 0).reason, 'inventory_full');
+    assert.strictEqual(cart.cargo[0].qty, 3, 'Cart cargo preserved when backpack is full');
+  }
+
+  console.log('Carroça de mão: todos os testes de física, carga e colisão passaram!');
 }
 
 runTests();

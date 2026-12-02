@@ -2,6 +2,7 @@
   'use strict';
 
   const { DATA, STATE, SPRITES, ASSETS3D, WORLD, FARM_MODELS, ANIMAL_MODELS, FOOD_MODELS, RANCH, CART } = root.ValeDourado;
+  const HORSE = root.ValeDourado.HORSE || null;
   // Filhotes do rancho são desenhados menores e crescem dia a dia
   function animalGrowth(ani) {
     return RANCH && RANCH.getGrowthScale ? RANCH.getGrowthScale(ani) : 1;
@@ -338,6 +339,8 @@
 
     uniform sampler2D uAtlas;
     uniform sampler2D uNature;   // atlas das folhas recortadas do Stylized Nature MegaKit
+    uniform sampler2D uSkyTex;   // panorama equiretangular 360° do céu (assets/sky.png)
+    uniform vec4 uSkyParams;     // x: força da textura (0..1), y: giro horizontal, z: chuva (0..1), w: dia (0..1)
     uniform sampler2D uShadowMap;
     uniform float uUseShadow;
     uniform vec3 uCamPos;
@@ -437,6 +440,41 @@
       return pow(1.0 - abs(a * b), 6.0);
     }
 
+    // Amostra o céu 360° (textura equiretangular assets/sky.png adaptada ao horário e clima, com fallback procedural)
+    vec3 sampleSkyEnv(vec3 dir) {
+      float h = clamp(dir.y, 0.001, 1.0);
+      vec3 procSky = mix(uHorizonColor, uZenithColor, pow(h, 0.52));
+      if (uSkyParams.x < 0.01) return procSky;
+
+      float safeX = (abs(dir.x) + abs(dir.z)) > 0.0001 ? dir.x : 1.0;
+      float u = fract(atan(dir.z, safeX) / 6.2831853 + 0.5 + uSkyParams.y);
+      float elev = asin(clamp(dir.y, -1.0, 1.0)) / 1.5707963;
+      float v = elev >= 0.0
+        ? clamp(0.555 * (1.0 - elev), 0.002, 0.555)
+        : clamp(0.555 - elev * 0.443, 0.555, 0.998);
+      vec3 texSky = texture2D(uSkyTex, vec2(u, v)).rgb;
+
+      // Chuva: nuvens mais fechadas e acinzentadas
+      float rain = uSkyParams.z;
+      float day = uSkyParams.w;
+      float luma = dot(texSky, vec3(0.299, 0.587, 0.114));
+      vec3 rainCol = mix(vec3(luma), texSky, 0.36) * vec3(0.58, 0.65, 0.74);
+      texSky = mix(texSky, rainCol, rain);
+
+      // Amanhecer e pôr do sol: aquece nuvens e horizonte
+      float sunset = smoothstep(0.0, 0.5, day) * (1.0 - smoothstep(0.5, 1.0, day)) * (1.0 - rain * 0.6);
+      texSky = mix(texSky, texSky * vec3(1.12, 0.80, 0.62) + uHorizonColor * 0.14, sunset * 0.62);
+
+      // Noite: azul profundo estrelado mantendo silhuetas suaves das nuvens
+      vec3 nightSky = mix(procSky, texSky * vec3(0.14, 0.20, 0.38) + procSky * 0.68, 0.42);
+      vec3 env = mix(nightSky, texSky, smoothstep(0.05, 0.55, day));
+
+      // Emenda suave na linha do horizonte com a névoa atmosférica
+      float belowHorizon = 1.0 - smoothstep(-0.08, 0.06, dir.y);
+      env = mix(env, uFogColor, belowHorizon * 0.78);
+      return mix(procSky, env, uSkyParams.x);
+    }
+
     void main() {
       // Folhagem colada na câmera some com dithering em vez de encher a tela de verde:
       // 1) folhas a menos de ~1 bloco da câmera; 2) a copa inteira da árvore em que a câmera está encostada
@@ -456,15 +494,16 @@
       if (uIsSky > 0.5) {
         vec3 dir = normalize(vWorldPos - uCamPos);
         float h = clamp(dir.y, 0.001, 1.0);
-        vec3 sky = mix(uHorizonColor, uZenithColor, pow(h, 0.52));
+        vec3 sky = sampleSkyEnv(dir);
 
         vec3 sDir = normalize(uSunDir);
         float sunDot = max(dot(dir, sDir), 0.0001);
-        sky += uSunColor * pow(sunDot, 5.5) * 0.38;
-        sky += uSunColor * pow(sunDot, 48.0) * 0.52;
+        float procBoost = 1.0 - uSkyParams.x * 0.72;
+        sky += uSunColor * pow(sunDot, 5.5) * 0.38 * procBoost;
+        sky += uSunColor * pow(sunDot, 48.0) * 0.52 * procBoost;
 
         float horizonBand = pow(clamp(1.0 - h, 0.001, 1.0), 4.2);
-        sky = mix(sky, uHorizonColor * 1.06, horizonBand * 0.52);
+        sky = mix(sky, uHorizonColor * 1.06, horizonBand * 0.52 * (1.0 - uSkyParams.x * 0.82));
         gl_FragColor = vec4(sky, 1.0);
         return;
       }
@@ -529,7 +568,7 @@
 
         // Reflexo do céu (Fresnel): olhando de lado a água vira espelho, olhando de cima fica transparente
         vec3 R = reflect(-V, N);
-        vec3 skyRefl = mix(uHorizonColor, uZenithColor, pow(clamp(R.y, 0.0, 1.0), 0.52));
+        vec3 skyRefl = sampleSkyEnv(vec3(R.x, max(R.y, 0.001), R.z));
         // À noite o espelho d'água fica azul profundo (sem o cinza do horizonte noturno)
         // (os lampiões só acendem no fim da tarde: é o melhor sinal de noite, a "lua" usa uSunDir)
         float dayK = 1.0 - smoothstep(0.15, 0.95, uPointStrength);
@@ -1090,10 +1129,15 @@
     }
 
     // opts.wind: guarda a altura local de cada vértice (vento a partir da base, mesmo em cima de um morro)
+    // opts.tint: multiplica as cores dos vértices (útil para itens tintados na caçamba da carroça)
     appendBuilder(other, ox = 0, oy = 0, oz = 0, scale = 1, rotY = 0, opts = null) {
       const v = other.verts;
       const c = Math.cos(rotY), s = Math.sin(rotY);
       const wind = !!(opts && opts.wind);
+      const tint = opts && opts.tint ? opts.tint : null;
+      const tr = tint ? tint[0] : 1;
+      const tg = tint ? tint[1] : 1;
+      const tb = tint ? tint[2] : 1;
       for (let i = 0; i < v.length; i += 13) {
         const lx = v[i] * scale, ly = v[i + 1] * scale, lz = v[i + 2] * scale;
         let nx = v[i + 3], ny = v[i + 4], nz = v[i + 5];
@@ -1105,7 +1149,7 @@
           lx * c - lz * s + ox, ly + oy, lx * s + lz * c + oz,
           nx * c - nz * s, ny, nx * s + nz * c,
           v[i + 6], v[i + 7],
-          v[i + 8], v[i + 9], v[i + 10],
+          Math.min(1, v[i + 8] * tr), Math.min(1, v[i + 9] * tg), Math.min(1, v[i + 10] * tb),
           v[i + 11], v[i + 12]
         );
       }
@@ -1238,7 +1282,7 @@
     return MAT.PLASTER_WALL;
   }
 
-  function appendFarmModelPart(mb, modelName, partName, ox = 0, oy = 0, oz = 0, scale = 1, rotY = 0, season = 'Primavera') {
+  function appendFarmModelPart(mb, modelName, partName, ox = 0, oy = 0, oz = 0, scale = 1, rotY = 0, season = 'Primavera', opts = null) {
     if (!FARM_MODELS || !FARM_MODELS.models) return false;
     const model = FARM_MODELS.models[modelName];
     const part = model && model.parts && model.parts[partName];
@@ -1251,6 +1295,8 @@
     const wUv = [0.01, 0.01];
     const isWinter = season === 'Inverno';
     const isMetalRoof = modelName === 'Silo' || modelName === 'Silo_House' || modelName === 'WaterTower';
+    const interiorSpec = opts && opts.interiorSpec ? opts.interiorSpec : null;
+    const partMode = (opts && opts.partMode) || 'all';
 
     for (const [matName, indices] of Object.entries(part.mats)) {
       const baseCol = palette[matName] || [0.85, 0.85, 0.85];
@@ -1258,15 +1304,54 @@
       const isRoof = matName === 'RoofBlack' || (matName === 'Grey' && isMetalRoof);
 
       for (let k = 0; k < indices.length; k += 3) {
+        const i0 = indices[k] * 3;
+        const i1 = indices[k + 1] * 3;
+        const i2 = indices[k + 2] * 3;
+
+        if (interiorSpec) {
+          const rx0 = verts[i0], ry0 = verts[i0 + 1], rz0 = verts[i0 + 2];
+          const rx1 = verts[i1], ry1 = verts[i1 + 1], rz1 = verts[i1 + 2];
+          const rx2 = verts[i2], ry2 = verts[i2 + 1], rz2 = verts[i2 + 2];
+          const cy = (ry0 + ry1 + ry2) / 3;
+          if (partMode === 'base' && cy > interiorSpec.cutY) continue;
+          if (partMode === 'roof' && cy <= interiorSpec.cutY) continue;
+          if (partMode !== 'roof') {
+            const cx = (rx0 + rx1 + rx2) / 3;
+            const cz = (rz0 + rz1 + rz2) / 3;
+            const minX = Math.min(rx0, rx1, rx2);
+            const maxX = Math.max(rx0, rx1, rx2);
+            const minY = Math.min(ry0, ry1, ry2);
+            const maxY = Math.max(ry0, ry1, ry2);
+            let carved = false;
+            for (const d of interiorSpec.doors) {
+              if (cz >= d.carveZ0 && cz <= d.carveZ1 && minY < d.maxY && maxY > 0.04) {
+                if ((Math.abs(cx - d.x) < d.halfW + 0.06 && cy < d.maxY) || (minX < d.x + d.halfW && maxX > d.x - d.halfW && cy < d.maxY)) {
+                  carved = true;
+                  break;
+                }
+              }
+            }
+            if (!carved && interiorSpec.carves && interiorSpec.carves.length) {
+              for (const cv of interiorSpec.carves) {
+                if (cx >= cv.x0 && cx <= cv.x1 && cy >= cv.y0 && cy <= cv.y1 && cz >= cv.z0 && cz <= cv.z1) {
+                  carved = true;
+                  break;
+                }
+              }
+            }
+            if (carved) continue;
+          }
+        }
+
         const tx = (vi) => {
           const lx = verts[vi] * scale;
           const ly = verts[vi + 1] * scale;
           const lz = verts[vi + 2] * scale;
           return [lx * c - lz * s + ox, ly + oy, lx * s + lz * c + oz];
         };
-        const p0 = tx(indices[k] * 3);
-        const p1 = tx(indices[k + 1] * 3);
-        const p2 = tx(indices[k + 2] * 3);
+        const p0 = tx(i0);
+        const p1 = tx(i1);
+        const p2 = tx(i2);
 
         const e1x = p1[0] - p0[0], e1y = p1[1] - p0[1], e1z = p1[2] - p0[2];
         const e2x = p2[0] - p0[0], e2y = p2[1] - p0[1], e2z = p2[2] - p0[2];
@@ -1285,6 +1370,699 @@
           ];
         }
         mb.pushTri(p0, p1, p2, [nx, ny, nz], wUv, wUv, wUv, col);
+      }
+    }
+    return true;
+  }
+
+  // Caixa local orientada pelo modelo da construção (em unidades não-escaladas da construção)
+  function pushLocalBuildingBox(mb, ox, oy, oz, scale, rotY, x0, y0, z0, x1, y1, z1, col, mat) {
+    if (x1 <= x0 || y1 <= y0 || z1 <= z0) return;
+    if (mat) mb.setMat(mat);
+    const c = Math.cos(rotY);
+    const s = Math.sin(rotY);
+    const pt = (lx, ly, lz) => [
+      (lx * c - lz * s) * scale + ox,
+      oy + ly * scale,
+      (lx * s + lz * c) * scale + oz
+    ];
+    const nrm = (nx, ny, nz) => [nx * c - nz * s, ny, nx * s + nz * c];
+    const uv = [0.01, 0.01, 0.03, 0.03];
+    const p000 = pt(x0, y0, z0), p100 = pt(x1, y0, z0), p101 = pt(x1, y0, z1), p001 = pt(x0, y0, z1);
+    const p010 = pt(x0, y1, z0), p110 = pt(x1, y1, z0), p111 = pt(x1, y1, z1), p011 = pt(x0, y1, z1);
+    mb.addQuad(p011, p111, p110, p010, nrm(0, 1, 0), uv, col);  // topo (+Y)
+    mb.addQuad(p000, p100, p101, p001, nrm(0, -1, 0), uv, col); // base (-Y)
+    mb.addQuad(p001, p101, p111, p011, nrm(0, 0, 1), uv, col);  // frente (+Z)
+    mb.addQuad(p100, p000, p010, p110, nrm(0, 0, -1), uv, col); // fundo (-Z)
+    mb.addQuad(p101, p100, p110, p111, nrm(1, 0, 0), uv, col);  // direita (+X)
+    mb.addQuad(p000, p001, p011, p010, nrm(-1, 0, 0), uv, col); // esquerda (-X)
+  }
+
+  // Malha limpa das paredes fechadas (porta aberta) usada para colisão 3D das construções navegáveis
+  function appendBuildingColliderWalls(mb, b, baseY) {
+    const spec = WORLD.getBuildingInterior && WORLD.getBuildingInterior(b);
+    if (!spec) return false;
+    const rotY = b.rotY || 0;
+    const sc = b.scale || 1;
+    const col = [0.6, 0.5, 0.4];
+    for (const w of spec.walls) {
+      pushLocalBuildingBox(mb, b.x, baseY, b.z, sc, rotY, w.x0, 0.02, w.z0, w.x1, spec.wallH, w.z1, col, MAT.ROUGH_WOOD);
+    }
+    return true;
+  }
+
+  // Caixa local com rotação própria (yawLocal em XZ, rollLocal em XY) dentro do sistema da construção
+  function pushLocalOrientedBox(mb, ox, oy, oz, scale, rotY, cx, cy, cz, sx, sy, sz, yawLocal, rollLocal, col, mat) {
+    if (sx <= 0 || sy <= 0 || sz <= 0) return;
+    if (mat) mb.setMat(mat);
+    const cb = Math.cos(rotY), sb = Math.sin(rotY);
+    const cyL = Math.cos(yawLocal || 0), syL = Math.sin(yawLocal || 0);
+    const crL = Math.cos(rollLocal || 0), srL = Math.sin(rollLocal || 0);
+    const hx = sx * 0.5, hy = sy * 0.5, hz = sz * 0.5;
+    const xf = (dx, dy, dz) => {
+      // 1. Roll em XY (inclinação de telhado / travessa em X)
+      const rx = dx * crL - dy * srL;
+      const ry = dx * srL + dy * crL;
+      const rz = dz;
+      // 2. Yaw em XZ (portas abertas / venezianas)
+      const lx = cx + rx * cyL - rz * syL;
+      const ly = cy + ry;
+      const lz = cz + rx * syL + rz * cyL;
+      // 3. Espaço da construção no mundo
+      return [
+        (lx * cb - lz * sb) * scale + ox,
+        oy + ly * scale,
+        (lx * sb + lz * cb) * scale + oz
+      ];
+    };
+    const p000 = xf(-hx, -hy, -hz), p100 = xf(hx, -hy, -hz), p101 = xf(hx, -hy, hz), p001 = xf(-hx, -hy, hz);
+    const p010 = xf(-hx, hy, -hz),  p110 = xf(hx, hy, -hz),  p111 = xf(hx, hy, hz),  p011 = xf(-hx, hy, hz);
+    const uv = [0.01, 0.01, 0.03, 0.03];
+    const quad = (a, b, c, d) => {
+      const e1x = b[0] - a[0], e1y = b[1] - a[1], e1z = b[2] - a[2];
+      const e2x = c[0] - a[0], e2y = c[1] - a[1], e2z = c[2] - a[2];
+      let nx = e1y * e2z - e1z * e2y;
+      let ny = e1z * e2x - e1x * e2z;
+      let nz = e1x * e2y - e1y * e2x;
+      const nl = Math.hypot(nx, ny, nz) || 1;
+      mb.addQuad(a, b, c, d, [nx / nl, ny / nl, nz / nl], uv, col);
+    };
+    quad(p011, p111, p110, p010); // topo
+    quad(p000, p100, p101, p001); // base
+    quad(p001, p101, p111, p011); // frente
+    quad(p100, p000, p010, p110); // fundo
+    quad(p101, p100, p110, p111); // direita
+    quad(p000, p001, p011, p010); // esquerda
+  }
+
+  // Celeiro artesanal 3D (fiel às 5 imagens de Pacotes/image-7.png e multiview_0..3):
+  // Telhado gambrel em telhas escuras escalonadas, portas duplas escancaradas com travessas em X,
+  // janelas reais abertas com venezianas brancas, corredor largo de tábuas de carvalho, baias baixas e feno.
+  function buildCustomBarn3D(mbBase, mbRoof, ox, oy, oz, scale, rotY, season) {
+    const isWinter = season === 'Inverno';
+    const box = (mb, x0, y0, z0, x1, y1, z1, col, mat = MAT.ROUGH_WOOD) =>
+      pushLocalBuildingBox(mb, ox, oy, oz, scale, rotY, x0, y0, z0, x1, y1, z1, col, mat);
+    const obox = (mb, cx, cy, cz, sx, sy, sz, yawL, rollL, col, mat = MAT.ROUGH_WOOD) =>
+      pushLocalOrientedBox(mb, ox, oy, oz, scale, rotY, cx, cy, cz, sx, sy, sz, yawL, rollL, col, mat);
+
+    const cb = Math.cos(rotY), sb = Math.sin(rotY);
+    const pt = (lx, ly, lz) => [(lx * cb - lz * sb) * scale + ox, oy + ly * scale, (lx * sb + lz * cb) * scale + oz];
+    const pushTriRaw = (mb, a, b, c, col, mat = MAT.ROUGH_WOOD) => {
+      mb.setMat(mat);
+      const e1x = b[0] - a[0], e1y = b[1] - a[1], e1z = b[2] - a[2];
+      const e2x = c[0] - a[0], e2y = c[1] - a[1], e2z = c[2] - a[2];
+      let nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
+      const nl = Math.hypot(nx, ny, nz) || 1;
+      const uv = [0.01, 0.01];
+      mb.pushTri(a, b, c, [nx / nl, ny / nl, nz / nl], uv, uv, uv, col);
+    };
+
+    // Paleta fiel às imagens de referência
+    const redMain   = [0.66, 0.21, 0.14];
+    const redRib    = [0.55, 0.16, 0.10];
+    const cream     = [0.87, 0.78, 0.63];
+    const creamShad = [0.78, 0.69, 0.54];
+    const shutterW  = [0.92, 0.89, 0.83];
+    const plinthCol = [0.43, 0.29, 0.18];
+    const oakA      = [0.64, 0.44, 0.24];
+    const oakB      = [0.58, 0.39, 0.21];
+    const oakSeam   = [0.36, 0.22, 0.12];
+    const innerWood = [0.42, 0.26, 0.14];
+    const beamWood  = [0.33, 0.20, 0.11];
+    const stallWood = [0.53, 0.35, 0.19];
+    const stallDark = [0.41, 0.26, 0.14];
+    const hayBright = [0.91, 0.76, 0.27];
+    const hayWarm   = [0.80, 0.64, 0.21];
+    const twineCol  = [0.42, 0.30, 0.15];
+    const ironCol   = [0.18, 0.18, 0.20];
+    const glassDark = [0.16, 0.19, 0.22];
+    const lanternGl = [1.0, 0.88, 0.48];
+    const roofA     = isWinter ? [0.80, 0.84, 0.88] : [0.24, 0.16, 0.12];
+    const roofB     = isWinter ? [0.72, 0.77, 0.82] : [0.19, 0.12, 0.09];
+
+    const W = 2.82;   // meia-largura da parede externa
+    const D = 2.32;   // meia-profundidade da parede externa
+    const T = 0.16;   // espessura das paredes
+    const WH = 2.24;  // altura da parede até o beiral
+    const FY = 0.09;  // altura do piso de tábuas
+    const DW = 1.24;  // meia-largura do vão da porta dupla frontal
+
+    // ==================== 1. FUNDAÇÃO & PISO DE TÁBUAS DE CARVALHO ====================
+    box(mbBase, -W - 0.05, 0.0, -D - 0.05, W + 0.05, 0.13, -D + 0.10, plinthCol);
+    box(mbBase, -W - 0.05, 0.0, D - 0.10, -DW, 0.13, D + 0.05, plinthCol);
+    box(mbBase, DW, 0.0, D - 0.10, W + 0.05, 0.13, D + 0.05, plinthCol);
+    box(mbBase, -W - 0.05, 0.0, -D - 0.05, -W + 0.10, 0.13, D + 0.05, plinthCol);
+    box(mbBase, W - 0.10, 0.0, -D - 0.05, W + 0.05, 0.13, D + 0.05, plinthCol);
+
+    // Piso interno de tábuas longitudinais alternadas (corredor inteiro + baias)
+    const plankN = 14;
+    const pSpan = (W - T) * 2;
+    const pw = pSpan / plankN;
+    for (let i = 0; i < plankN; i++) {
+      const px0 = -(W - T) + i * pw;
+      const px1 = px0 + pw - 0.025;
+      box(mbBase, px0, 0.0, -(D - T + 0.04), px1, FY, D + 0.02, i % 2 === 0 ? oakA : oakB);
+      box(mbBase, px1, 0.0, -(D - T), px0 + pw, FY - 0.008, D + 0.01, oakSeam);
+    }
+
+    // ==================== 2. PAREDES EXTERNAS VERMELHAS + FORRO INTERNO + JANELAS ABERTAS ====================
+    // Helper de janela real vazada numa parede paralela a X (frente/fundo) ou paralela a Z (laterais)
+    function addWindowWallX(zOut, zIn, xStart, xEnd, winCx, winHalfW, winY0, winY1, shuttersSide) {
+      const zMin = Math.min(zOut, zIn), zMax = Math.max(zOut, zIn);
+      const zMid = (zMin + zMax) * 0.5;
+      const extFace = zOut > zIn ? [zMid, zMax] : [zMin, zMid];
+      const intFace = zOut > zIn ? [zMin, zMid] : [zMid, zMax];
+      const addWallBlock = (xa, xb, ya, yb) => {
+        if (xb - xa < 0.01 || yb - ya < 0.01) return;
+        box(mbBase, xa, ya, extFace[0], xb, yb, extFace[1], redMain);
+        box(mbBase, xa, ya, intFace[0], xb, yb, intFace[1], innerWood);
+      };
+      // Abaixo e acima da janela + pilares laterais
+      addWallBlock(xStart, xEnd, 0.12, winY0);
+      addWallBlock(xStart, xEnd, winY1, WH);
+      addWallBlock(xStart, winCx - winHalfW, winY0, winY1);
+      addWallBlock(winCx + winHalfW, xEnd, winY0, winY1);
+      // Frisos verticais de tábua vermelha do lado externo
+      const zRib0 = zOut > zIn ? zMax : zMin - 0.018;
+      const zRib1 = zOut > zIn ? zMax + 0.018 : zMin;
+      for (let rx = xStart + 0.24; rx < xEnd - 0.12; rx += 0.28) {
+        if (rx > winCx - winHalfW - 0.04 && rx < winCx + winHalfW + 0.04) {
+          box(mbBase, rx - 0.015, 0.13, zRib0, rx + 0.015, winY0, zRib1, redRib);
+          box(mbBase, rx - 0.015, winY1, zRib0, rx + 0.015, WH, zRib1, redRib);
+        } else {
+          box(mbBase, rx - 0.015, 0.13, zRib0, rx + 0.015, WH, zRib1, redRib);
+        }
+      }
+      // Moldura creme da janela (externa + interna + parapeito saliente)
+      const ft = 0.085;
+      const zF0 = zMin - 0.04, zF1 = zMax + 0.04;
+      box(mbBase, winCx - winHalfW - ft, winY0 - ft, zF0 - 0.02, winCx + winHalfW + ft, winY0, zF1 + 0.02, cream);
+      box(mbBase, winCx - winHalfW - ft, winY1, zF0, winCx + winHalfW + ft, winY1 + ft, zF1, cream);
+      box(mbBase, winCx - winHalfW - ft, winY0, zF0, winCx - winHalfW, winY1, zF1, cream);
+      box(mbBase, winCx + winHalfW, winY0, zF0, winCx + winHalfW + ft, winY1, zF1, cream);
+      // Cruz de madeira (4 vidraças abertas)
+      box(mbBase, winCx - 0.025, winY0, zMid - 0.02, winCx + 0.025, winY1, zMid + 0.02, creamShad);
+      box(mbBase, winCx - winHalfW, (winY0 + winY1) * 0.5 - 0.025, zMid - 0.02, winCx + winHalfW, (winY0 + winY1) * 0.5 + 0.025, zMid + 0.02, creamShad);
+      // Venezianas brancas abertas para fora (quando pedido)
+      if (shuttersSide) {
+        const shW = winHalfW * 0.92;
+        const shH = winY1 - winY0;
+        const shCy = (winY0 + winY1) * 0.5;
+        const dir = zOut > zIn ? 1 : -1;
+        const zHinge = zOut + dir * 0.05;
+        for (const sgn of shuttersSide) {
+          const hx = winCx + sgn * (winHalfW + 0.02);
+          const ang = sgn * dir * -1.18; // aberta para fora
+          const sxC = hx + Math.cos(ang) * (sgn * shW * 0.5);
+          const szC = zHinge + Math.sin(ang) * (sgn * shW * 0.5) * -1;
+          // Moldura da veneziana vazada (4 barras + cruz central)
+          obox(mbBase, sxC, shCy + shH * 0.44, szC, shW, 0.06, 0.04, ang, 0, shutterW);
+          obox(mbBase, sxC, shCy - shH * 0.44, szC, shW, 0.06, 0.04, ang, 0, shutterW);
+          obox(mbBase, sxC, shCy, szC, shW, 0.045, 0.035, ang, 0, shutterW);
+          obox(mbBase, sxC, shCy, szC, 0.045, shH, 0.035, ang, 0, shutterW);
+          const eLx = hx + Math.cos(ang) * (sgn * 0.03);
+          const eLz = zHinge - Math.sin(ang) * (sgn * 0.03);
+          const eRx = hx + Math.cos(ang) * (sgn * (shW - 0.03));
+          const eRz = zHinge - Math.sin(ang) * (sgn * (shW - 0.03));
+          obox(mbBase, eLx, shCy, eLz, 0.06, shH, 0.04, ang, 0, shutterW);
+          obox(mbBase, eRx, shCy, eRz, 0.06, shH, 0.04, ang, 0, shutterW);
+        }
+      }
+    }
+
+    function addWindowWallZ(xOut, xIn, zStart, zEnd, windows) {
+      const xMin = Math.min(xOut, xIn), xMax = Math.max(xOut, xIn);
+      const xMid = (xMin + xMax) * 0.5;
+      const extFace = xOut > xIn ? [xMid, xMax] : [xMin, xMid];
+      const intFace = xOut > xIn ? [xMin, xMid] : [xMid, xMax];
+      const addSeg = (za, zb, ya, yb) => {
+        if (zb - za < 0.01 || yb - ya < 0.01) return;
+        box(mbBase, extFace[0], ya, za, extFace[1], yb, zb, redMain);
+        box(mbBase, intFace[0], ya, za, intFace[1], yb, zb, innerWood);
+      };
+      const sorted = windows.slice().sort((a, b) => a.zc - b.zc);
+      let cur = zStart;
+      for (const w of sorted) {
+        addSeg(cur, w.zc - w.hw, 0.12, WH);
+        addSeg(w.zc - w.hw, w.zc + w.hw, 0.12, w.y0);
+        addSeg(w.zc - w.hw, w.zc + w.hw, w.y1, WH);
+        cur = w.zc + w.hw;
+
+        // Moldura creme + cruz da janela aberta
+        const ft = 0.085;
+        const xF0 = xMin - 0.04, xF1 = xMax + 0.04;
+        box(mbBase, xF0 - 0.02, w.y0 - ft, w.zc - w.hw - ft, xF1 + 0.02, w.y0, w.zc + w.hw + ft, cream);
+        box(mbBase, xF0, w.y1, w.zc - w.hw - ft, xF1, w.y1 + ft, w.zc + w.hw + ft, cream);
+        box(mbBase, xF0, w.y0, w.zc - w.hw - ft, xF1, w.y1, w.zc - w.hw, cream);
+        box(mbBase, xF0, w.y0, w.zc + w.hw, xF1, w.y1, w.zc + w.hw + ft, cream);
+        box(mbBase, xMid - 0.02, w.y0, w.zc - 0.025, xMid + 0.02, w.y1, w.zc + 0.025, creamShad);
+        box(mbBase, xMid - 0.02, (w.y0 + w.y1) * 0.5 - 0.025, w.zc - w.hw, xMid + 0.02, (w.y0 + w.y1) * 0.5 + 0.025, w.zc + w.hw, creamShad);
+
+        if (w.shutters) {
+          const shW = w.hw * 0.92;
+          const shH = w.y1 - w.y0;
+          const shCy = (w.y0 + w.y1) * 0.5;
+          const dir = xOut > xIn ? 1 : -1;
+          const xHinge = xOut + dir * 0.05;
+          for (const sgn of [-1, 1]) {
+            const hz = w.zc + sgn * (w.hw + 0.02);
+            const ang = (dir > 0 ? Math.PI * 0.5 : -Math.PI * 0.5) + sgn * dir * 1.15;
+            const cxS = xHinge + Math.sin(ang) * (sgn * -shW * 0.5) * dir;
+            const czS = hz + Math.cos(ang) * (sgn * shW * 0.5) * dir;
+            // Venezianas abertas paralelas/levemente anguladas para fora na parede lateral
+            const sxOut = xHinge + dir * (shW * 0.38);
+            const szOut = hz + sgn * (shW * 0.42);
+            const sAng = sgn * dir * 0.72;
+            obox(mbBase, sxOut, shCy + shH * 0.44, szOut, 0.04, 0.06, shW, sAng, 0, shutterW);
+            obox(mbBase, sxOut, shCy - shH * 0.44, szOut, 0.04, 0.06, shW, sAng, 0, shutterW);
+            obox(mbBase, sxOut, shCy, szOut, 0.035, 0.045, shW, sAng, 0, shutterW);
+            obox(mbBase, sxOut, shCy, szOut, 0.035, shH, 0.045, sAng, 0, shutterW);
+            obox(mbBase, xHinge + dir * 0.03, shCy, hz, 0.04, shH, 0.06, sAng, 0, shutterW);
+            obox(mbBase, xHinge + dir * (shW * 0.74), shCy, hz + sgn * (shW * 0.84), 0.04, shH, 0.06, sAng, 0, shutterW);
+            void cxS; void czS;
+          }
+        }
+      }
+      addSeg(cur, zEnd, 0.12, WH);
+      // Frisos verticais na parede lateral
+      const xRib0 = xOut > xIn ? xMax : xMin - 0.018;
+      const xRib1 = xOut > xIn ? xMax + 0.018 : xMin;
+      for (let rz = zStart + 0.25; rz < zEnd - 0.15; rz += 0.30) {
+        const hitW = sorted.find((w) => rz > w.zc - w.hw - 0.05 && rz < w.zc + w.hw + 0.05);
+        if (hitW) {
+          box(mbBase, xRib0, 0.13, rz - 0.015, xRib1, hitW.y0, rz + 0.015, redRib);
+          box(mbBase, xRib0, hitW.y1, rz - 0.015, xRib1, WH, rz + 0.015, redRib);
+        } else {
+          box(mbBase, xRib0, 0.13, rz - 0.015, xRib1, WH, rz + 0.015, redRib);
+        }
+      }
+    }
+
+    // Parede frontal esquerda & direita (com janelas abertas e veneziana branca!)
+    addWindowWallX(D, D - T, -W, -DW, -2.06, 0.36, 0.78, 1.54, [-1]);
+    addWindowWallX(D, D - T, DW, W, 2.06, 0.36, 0.78, 1.54, [1]);
+
+    // Parede dos fundos (-Z) com janela central de 4 vidraças iluminada
+    addWindowWallX(-D, -D + T, -W, W, 0.0, 0.44, 0.88, 1.66, null);
+
+    // Paredes laterais (-X e +X), cada uma com 2 janelas abertas reais (a da frente com venezianas brancas!)
+    addWindowWallZ(-W, -W + T, -D + T, D - T, [
+      { zc: -0.96, hw: 0.42, y0: 0.80, y1: 1.58, shutters: false },
+      { zc: 0.96, hw: 0.44, y0: 0.80, y1: 1.58, shutters: true }
+    ]);
+    addWindowWallZ(W, W - T, -D + T, D - T, [
+      { zc: -0.96, hw: 0.42, y0: 0.80, y1: 1.58, shutters: false },
+      { zc: 0.96, hw: 0.44, y0: 0.80, y1: 1.58, shutters: true }
+    ]);
+
+    // Pilares creme nos 4 cantos externos + verga creme grossa em cima da porta dupla
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        box(mbBase, sx * W - 0.11, 0.12, sz * D - 0.11, sx * W + 0.11, WH + 0.02, sz * D + 0.11, cream);
+      }
+    }
+    // Batente e grande verga creme sobre o vão da porta dupla
+    box(mbBase, -DW - 0.18, WH - 0.10, D - T - 0.04, DW + 0.18, WH + 0.12, D + 0.10, cream);
+    box(mbBase, -DW - 0.08, FY, D - T - 0.02, -DW + 0.04, WH - 0.08, D + 0.04, creamShad);
+    box(mbBase, DW - 0.04, FY, D - T - 0.02, DW + 0.08, WH - 0.08, D + 0.04, creamShad);
+
+    // ==================== 3. PORTAS DUPLAS FRONTAL ESCANCARADAS EM X ====================
+    const doorW = 1.18;
+    const doorH = 2.08;
+    const doorT = 0.09;
+    const doorMidY = FY + doorH * 0.5;
+    for (const sgn of [-1, 1]) {
+      // Pivô na lateral da porta, aberta ~72° para fora (fiel à image-7.png!)
+      const hx = sgn * DW;
+      const hz = D + 0.04;
+      const openAng = sgn * 1.24; // esquerda gira -71°, direita gira +71° abrindo para +Z
+      // Ponto ao longo da largura local u ∈ [0..doorW] saindo do pivô para fora
+      const dPt = (u, nOff = 0) => {
+        const vx = -sgn * Math.cos(openAng);
+        const vz = Math.sin(Math.abs(openAng));
+        const nx = sgn * vz;
+        const nz = -sgn * vx;
+        return [hx + vx * u + nx * nOff, hz + vz * u + nz * nOff];
+      };
+      const yawD = sgn > 0 ? Math.PI - openAng : -openAng;
+      const [dcx, dcz] = dPt(doorW * 0.5, 0);
+      // Painel vermelho central da folha da porta
+      obox(mbBase, dcx, doorMidY, dcz, doorW - 0.14, doorH - 0.14, doorT * 0.65, yawD, 0, redMain);
+      // Moldura creme (topo, base, meio, esquerda, direita)
+      obox(mbBase, dcx, FY + doorH - 0.06, dcz, doorW, 0.12, doorT, yawD, 0, cream);
+      obox(mbBase, dcx, FY + 0.06, dcz, doorW, 0.12, doorT, yawD, 0, cream);
+      obox(mbBase, dcx, doorMidY, dcz, doorW, 0.11, doorT + 0.01, yawD, 0, cream);
+      const [h1x, h1z] = dPt(0.06, 0);
+      const [h2x, h2z] = dPt(doorW - 0.06, 0);
+      obox(mbBase, h1x, doorMidY, h1z, 0.12, doorH, doorT, yawD, 0, cream);
+      obox(mbBase, h2x, doorMidY, h2z, 0.12, doorH, doorT, yawD, 0, cream);
+      // Travessas diagonais creme (chevron/K igual à image-7.png!)
+      const diagLen = Math.hypot(doorW - 0.22, doorH * 0.45);
+      const diagAng = Math.atan2(doorH * 0.44, doorW - 0.22);
+      obox(mbBase, dcx, FY + doorH * 0.74, dcz, diagLen, 0.095, doorT + 0.008, yawD, -sgn * diagAng, cream);
+      obox(mbBase, dcx, FY + doorH * 0.26, dcz, diagLen, 0.095, doorT + 0.008, yawD, sgn * diagAng, cream);
+      // 3 dobradiças pretas de ferro forjado no lado do pivô + alça curva preta na ponta
+      for (const hy of [FY + 0.28, doorMidY, FY + doorH - 0.28]) {
+        const [bx, bz] = dPt(0.11, 0);
+        obox(mbBase, bx, hy, bz, 0.22, 0.07, doorT + 0.03, yawD, 0, ironCol, MAT.CAST_IRON);
+      }
+      const [kx, kz] = dPt(doorW - 0.10, 0);
+      obox(mbBase, kx, doorMidY, kz, 0.06, 0.26, doorT + 0.09, yawD, 0, ironCol, MAT.CAST_IRON);
+    }
+
+    // ==================== 4. INTERIOR: POSTES, MÃOS-FRANCESAS, BAIAS BAIXAS, COCHOS E FENO ====================
+    // Postes estruturais internos + mãos-francesas inclinadas nas duas paredes laterais
+    for (const sx of [-1, 1]) {
+      const px = sx * (W - T - 0.09);
+      for (const pz of [-1.80, -0.60, 0.60, 1.80]) {
+        box(mbBase, px - 0.08, FY, pz - 0.08, px + 0.08, WH, pz + 0.08, beamWood);
+        // Mão-francesa diagonal subindo para a viga do beiral
+        obox(mbBase, px - sx * 0.20, WH - 0.28, pz, 0.52, 0.08, 0.08, 0, sx * 0.78, beamWood);
+      }
+      // Viga longitudinal do beiral por dentro
+      box(mbBase, px - 0.09, WH - 0.14, -D + T, px + 0.09, WH, D - T, beamWood);
+    }
+
+    // Baias baixas de madeira ripada correndo nos dois lados (corredor central 2.64 blocos livre!)
+    const stallX = 1.32;
+    const stallH = 0.84;
+    for (const sx of [-1, 1]) {
+      const fx = sx * stallX;
+      // Cama de palha dourada macia dentro das baias
+      box(mbBase, sx > 0 ? fx + 0.06 : -(W - T - 0.05), FY, -D + T + 0.10, sx > 0 ? W - T - 0.05 : fx - 0.06, FY + 0.045, 1.48, hayWarm);
+      // Cerca frontal das baias (voltada para o corredor central) — altura baixa para ver todos os animais!
+      box(mbBase, fx - 0.045, FY + stallH - 0.09, -D + T + 0.08, fx + 0.045, FY + stallH, 1.50, stallWood);
+      box(mbBase, fx - 0.04, FY + 0.44, -D + T + 0.08, fx + 0.04, FY + 0.52, 1.50, stallWood);
+      box(mbBase, fx - 0.04, FY + 0.14, -D + T + 0.08, fx + 0.04, FY + 0.22, 1.50, stallDark);
+      // Ripas verticais baixas entre os postes das baias
+      for (let rz = -D + T + 0.26; rz <= 1.38; rz += 0.26) {
+        box(mbBase, fx - 0.03, FY + 0.04, rz - 0.04, fx + 0.03, FY + stallH - 0.06, rz + 0.04, stallDark);
+      }
+      // Postes principais + divisórias entre as 3 baias de cada lado
+      for (const pz of [-1.95, -0.78, 0.36, 1.48]) {
+        box(mbBase, fx - 0.075, FY, pz - 0.075, fx + 0.075, FY + stallH + 0.08, pz + 0.075, beamWood);
+        if (pz > -1.8) {
+          const xA = sx > 0 ? fx : -(W - T);
+          const xB = sx > 0 ? W - T : fx;
+          box(mbBase, xA, FY + 0.20, pz - 0.04, xB, FY + 0.30, pz + 0.04, stallDark);
+          box(mbBase, xA, FY + 0.56, pz - 0.04, xB, FY + 0.66, pz + 0.04, stallWood);
+        }
+      }
+      // Cocho de madeira cheio de feno dourado logo na entrada de cada lado (igual à image-7.png!)
+      const tx0 = sx > 0 ? 1.50 : -2.48;
+      const tx1 = sx > 0 ? 2.48 : -1.50;
+      box(mbBase, tx0, FY, 1.58, tx1, FY + 0.44, 2.06, stallDark);
+      box(mbBase, tx0 - 0.04, FY + 0.36, 1.54, tx1 + 0.04, FY + 0.46, 2.10, stallWood);
+      box(mbBase, tx0 + 0.06, FY + 0.38, 1.62, tx1 - 0.06, FY + 0.62, 2.02, hayBright);
+      box(mbBase, tx0 + 0.14, FY + 0.56, 1.68, tx1 - 0.14, FY + 0.70, 1.96, hayWarm);
+    }
+
+    // Fardos dourados de feno empilhados nos cantos do fundo (com cordões escuros)
+    const addHayBale = (bx, by, bz, bw, bh, bd) => {
+      box(mbBase, bx - bw * 0.5, by, bz - bd * 0.5, bx + bw * 0.5, by + bh, bz + bd * 0.5, hayBright);
+      box(mbBase, bx - bw * 0.24, by - 0.005, bz - bd * 0.51, bx - bw * 0.19, by + bh + 0.005, bz + bd * 0.51, twineCol);
+      box(mbBase, bx + bw * 0.19, by - 0.005, bz - bd * 0.51, bx + bw * 0.24, by + bh + 0.005, bz + bd * 0.51, twineCol);
+    };
+    addHayBale(-0.88, FY, -1.78, 0.74, 0.44, 0.52);
+    addHayBale(-0.18, FY, -1.82, 0.62, 0.42, 0.48);
+    addHayBale(-0.62, FY + 0.43, -1.80, 0.68, 0.42, 0.48);
+    addHayBale(0.86, FY, -1.80, 0.70, 0.42, 0.50);
+
+    // 2 Lanternas de ferro penduradas no corredor central
+    for (const lz of [-0.90, 0.90]) {
+      box(mbBase, -0.025, 2.12, lz - 0.025, 0.025, WH + 0.05, lz + 0.025, ironCol, MAT.CAST_IRON);
+      box(mbBase, -0.11, 2.08, lz - 0.11, 0.11, 2.14, lz + 0.11, ironCol, MAT.CAST_IRON);
+      box(mbBase, -0.085, 1.90, lz - 0.085, 0.085, 2.08, lz + 0.085, lanternGl, MAT.BRIGHT_SIGN);
+      box(mbBase, -0.10, 1.86, lz - 0.10, 0.10, 1.90, lz + 0.10, ironCol, MAT.CAST_IRON);
+    }
+
+    // ==================== 5. TELHADO GAMBREL ESCALONADO + EMPENAS + SÓTÃO (mbRoof — cutaway na 3ª pessoa!) ====================
+    const targetRoof = mbRoof || mbBase;
+    const kneeX = 1.62, kneeY = 3.56;
+    const eaveX = 2.34, eaveY = 2.48;
+    const outX  = 3.16, outY  = 2.04;
+    const peakY = 4.34;
+    const roofZ0 = -D - 0.24, roofZ1 = D + 0.24;
+    const roofLen = roofZ1 - roofZ0;
+
+    // Empenas gambrel frontal (+Z) e traseira (-Z) — face externa vermelha + interna madeira escura
+    const buildGable = (zFace, isFront) => {
+      const zOut = isFront ? zFace : zFace - T;
+      const zIn  = isFront ? zFace - T : zFace;
+      const pushGableFace = (zPos, col, flip) => {
+        const vL0 = pt(-W, WH, zPos), vR0 = pt(W, WH, zPos);
+        const vL1 = pt(-eaveX, eaveY, zPos), vR1 = pt(eaveX, eaveY, zPos);
+        const vL2 = pt(-kneeX, kneeY, zPos), vR2 = pt(kneeX, kneeY, zPos);
+        const vPk = pt(0, peakY, zPos);
+        const tri = (a, b, c) => (flip ? pushTriRaw(targetRoof, a, c, b, col) : pushTriRaw(targetRoof, a, b, c, col));
+        // Faixa inferior do beiral até eaveY
+        tri(vL0, vR0, vR1); tri(vL0, vR1, vL1);
+        // Trapézio médio de eaveY até kneeY
+        tri(vL1, vR1, vR2); tri(vL1, vR2, vL2);
+        // Triângulo superior de kneeY até o pico
+        tri(vL2, vR2, vPk);
+      };
+      pushGableFace(zOut, redMain, !isFront);
+      pushGableFace(zIn, innerWood, isFront);
+    };
+    buildGable(D, true);
+    buildGable(-D + T, false);
+
+    // Detalhes da empena frontal: portinhola do sótão em X + janela superior com frontão triangular!
+    const zFg = D + 0.03;
+    // Painel X-brace do sótão logo acima da verga
+    box(targetRoof, -0.72, 2.36, zFg - 0.03, 0.72, 3.04, zFg + 0.02, redRib);
+    box(targetRoof, -0.74, 2.34, zFg, 0.74, 2.44, zFg + 0.08, cream);
+    box(targetRoof, -0.74, 2.96, zFg, 0.74, 3.06, zFg + 0.08, cream);
+    box(targetRoof, -0.74, 2.34, zFg, -0.64, 3.06, zFg + 0.08, cream);
+    box(targetRoof, 0.64, 2.34, zFg, 0.74, 3.06, zFg + 0.08, cream);
+    obox(targetRoof, 0, 2.70, zFg + 0.04, 1.48, 0.095, 0.075, 0, 0.42, cream);
+    obox(targetRoof, 0, 2.70, zFg + 0.04, 1.48, 0.095, 0.075, 0, -0.42, cream);
+
+    // Janela superior do sótão (4 vidraças + frontão triangular creme)
+    box(targetRoof, -0.46, 3.16, zFg - 0.02, 0.46, 3.90, zFg + 0.04, glassDark, MAT.GLASS_WINDOW);
+    box(targetRoof, -0.52, 3.12, zFg, 0.52, 3.22, zFg + 0.09, cream);
+    box(targetRoof, -0.52, 3.84, zFg, 0.52, 3.94, zFg + 0.09, cream);
+    box(targetRoof, -0.52, 3.12, zFg, -0.42, 3.94, zFg + 0.09, cream);
+    box(targetRoof, 0.42, 3.12, zFg, 0.52, 3.94, zFg + 0.09, cream);
+    box(targetRoof, -0.03, 3.16, zFg + 0.02, 0.03, 3.90, zFg + 0.07, creamShad);
+    box(targetRoof, -0.46, 3.50, zFg + 0.02, 0.46, 3.56, zFg + 0.07, creamShad);
+    // Frontão triangular da janela superior + suporte de roldana no pico
+    pushTriRaw(targetRoof, pt(-0.52, 3.92, zFg + 0.08), pt(0.52, 3.92, zFg + 0.08), pt(0, 4.10, zFg + 0.08), cream);
+    box(targetRoof, -0.08, 4.10, zFg - 0.02, 0.08, 4.26, zFg + 0.16, creamShad);
+
+    // Janela do sótão traseiro
+    const zBg = -D - 0.03;
+    box(targetRoof, -0.36, 3.16, zBg - 0.03, 0.36, 3.82, zBg + 0.02, glassDark, MAT.GLASS_WINDOW);
+    box(targetRoof, -0.42, 3.12, zBg - 0.07, 0.42, 3.20, zBg + 0.01, cream);
+    box(targetRoof, -0.42, 3.76, zBg - 0.07, 0.42, 3.84, zBg + 0.01, cream);
+    box(targetRoof, -0.42, 3.12, zBg - 0.07, -0.34, 3.84, zBg + 0.01, cream);
+    box(targetRoof, 0.34, 3.12, zBg - 0.07, 0.42, 3.84, zBg + 0.01, cream);
+
+    // Rampas do telhado Gambrel (3 segmentos de cada lado) com fileiras escalonadas de telhas escuras + moldura creme!
+    const slopes = [
+      { xA: outX, yA: outY, xB: eaveX, yB: eaveY, rows: 2 },   // beiral lateral flare
+      { xA: eaveX, yA: eaveY, xB: kneeX, yB: kneeY, rows: 5 }, // rampa íngreme inferior
+      { xA: kneeX, yA: kneeY, xB: 0.0, yB: peakY, rows: 4 }    // rampa suave superior
+    ];
+    for (const sgn of [-1, 1]) {
+      for (const sl of slopes) {
+        const ax = sgn * sl.xA, ay = sl.yA;
+        const bx = sgn * sl.xB, by = sl.yB;
+        const dx = bx - ax, dy = by - ay;
+        const segLen = Math.hypot(dx, dy);
+        const ang = Math.atan2(dy, dx);
+        const mx = (ax + bx) * 0.5, my = (ay + by) * 0.5;
+        // Forro interno do telhado (madeira quente vista por dentro em 1ª pessoa!)
+        obox(targetRoof, mx, my - 0.05, 0, segLen + 0.06, 0.09, roofLen - 0.14, 0, ang, innerWood);
+        // Fileiras de telhas escuras escalonadas por cima
+        for (let r = 0; r < sl.rows; r++) {
+          const t0 = r / sl.rows;
+          const t1 = (r + 1) / sl.rows;
+          const tm = (t0 + t1) * 0.5;
+          const rx = ax + dx * tm;
+          const ry = ay + dy * tm + 0.045;
+          const stepLen = segLen / sl.rows + 0.05;
+          const col = r % 2 === 0 ? roofA : roofB;
+          obox(targetRoof, rx, ry, 0, stepLen, 0.075, roofLen + 0.02, 0, ang - sgn * 0.04, col, MAT.ROOF_THATCH);
+        }
+        // Moldura creme acompanhando exatamente o contorno gambrel na frente e atrás!
+        obox(targetRoof, mx, my - 0.02, roofZ1 - 0.03, segLen + 0.12, 0.15, 0.12, 0, ang, cream);
+        obox(targetRoof, mx, my - 0.02, roofZ0 + 0.03, segLen + 0.12, 0.15, 0.12, 0, ang, cream);
+      }
+      // Caibros de madeira internos expostos sob o teto (visíveis olhando para cima em 1ª pessoa!)
+      for (const rz of [-1.80, -0.60, 0.60, 1.80]) {
+        const dx1 = sgn * (kneeX - eaveX), dy1 = kneeY - eaveY;
+        obox(targetRoof, sgn * (eaveX + kneeX) * 0.5, (eaveY + kneeY) * 0.5 - 0.14, rz, Math.hypot(dx1, dy1), 0.11, 0.11, 0, Math.atan2(dy1, dx1), beamWood);
+        const dx2 = -sgn * kneeX, dy2 = peakY - kneeY;
+        obox(targetRoof, sgn * kneeX * 0.5, (kneeY + peakY) * 0.5 - 0.14, rz, Math.hypot(dx2, dy2), 0.11, 0.11, 0, Math.atan2(dy2, dx2), beamWood);
+      }
+    }
+    // Cumeeira escura no topo do telhado + viga central interna
+    box(targetRoof, -0.11, peakY - 0.04, roofZ0 - 0.02, 0.11, peakY + 0.11, roofZ1 + 0.02, roofB, MAT.ROOF_THATCH);
+    box(targetRoof, -0.09, peakY - 0.24, -D + T, 0.09, peakY - 0.08, D - T, beamWood);
+
+    return true;
+  }
+
+  // Interior 3D aconchegante de cada construção rural (piso, forro de paredes, batente da porta, lanterna e mobiliário temático)
+  function appendBuildingInterior(mb, modelName, ox, oy, oz, scale, rotY) {
+    const spec = WORLD.BUILDING_INTERIORS && WORLD.BUILDING_INTERIORS[modelName];
+    if (!spec) return false;
+    const box = (x0, y0, z0, x1, y1, z1, col, mat = MAT.ROUGH_WOOD) =>
+      pushLocalBuildingBox(mb, ox, oy, oz, scale, rotY, x0, y0, z0, x1, y1, z1, col, mat);
+
+    const theme = spec.theme;
+    const isStone = theme === 'windmill' || theme === 'silo';
+    const wallCol = theme === 'coop'
+      ? [0.78, 0.62, 0.40]
+      : theme === 'windmill'
+        ? [0.76, 0.72, 0.64]
+        : theme === 'silo' || theme === 'silo_house'
+          ? [0.66, 0.48, 0.34]
+          : [0.68, 0.50, 0.34];
+    const outerFillCol = (theme === 'barn' || theme === 'big_barn' || theme === 'open_barn' || theme === 'silo')
+      ? [0.60, 0.29, 0.25]
+      : theme === 'windmill'
+        ? [0.70, 0.66, 0.58]
+        : theme === 'silo_house'
+          ? [0.84, 0.80, 0.72]
+          : [0.66, 0.33, 0.28];
+    const floorCol = isStone ? [0.54, 0.52, 0.48] : [0.56, 0.39, 0.24];
+    const trimCol = [0.40, 0.25, 0.14];
+    const hayCol = [0.88, 0.74, 0.30];
+    const hayDark = [0.76, 0.60, 0.22];
+    const sackCol = [0.80, 0.71, 0.52];
+    const woodDark = [0.46, 0.29, 0.16];
+    const woodMid = [0.62, 0.43, 0.25];
+    const lanternGlow = [1.0, 0.88, 0.48];
+    const ironCol = [0.24, 0.25, 0.28];
+
+    // 1. Piso sólido cobrindo cada cômodo + soleira da porta
+    for (const r of spec.rooms) {
+      box(r.x0 - 0.08, 0.0, r.z0 - 0.08, r.x1 + 0.08, spec.floorY, r.z1 + 0.08, floorCol, isStone ? MAT.STONE_MASONRY : MAT.ROUGH_WOOD);
+      // Tábuas sutis de madeira no chão
+      if (!isStone) {
+        const planks = Math.max(3, Math.round((r.z1 - r.z0) * 1.4));
+        const dz = (r.z1 - r.z0) / planks;
+        for (let i = 1; i < planks; i++) {
+          const pz = r.z0 + i * dz;
+          box(r.x0, spec.floorY, pz - 0.02, r.x1, spec.floorY + 0.012, pz + 0.02, woodDark);
+        }
+      }
+    }
+
+    // 2. Paredes perimetrais sólidas (visíveis por dentro e preenchendo eventuais frestas da porta recortada)
+    for (const w of spec.walls) {
+      // Lado interno acolhedor (ligeiramente recuado do lado externo Quaternius)
+      const isFront = spec.doors.some((d) => Math.abs((w.z0 + w.z1) * 0.5 - d.z) < 0.35);
+      box(w.x0, 0.02, w.z0, w.x1, spec.wallH, w.z1, isFront ? outerFillCol : wallCol, isStone ? MAT.STONE_MASONRY : MAT.ROUGH_WOOD);
+      // Rodapé de madeira escuro por dentro
+      box(w.x0 + 0.02, spec.floorY, w.z0 + 0.02, w.x1 - 0.02, spec.floorY + 0.24, w.z1 - 0.02, trimCol);
+    }
+
+    // 3. Batente completo de madeira em volta de cada porta aberta
+    for (const d of spec.doors) {
+      const jt = 0.14;
+      const zA = d.z - 0.22;
+      const zB = d.z + 0.22;
+      box(d.x - d.halfW - jt, 0.02, zA, d.x - d.halfW + 0.03, d.maxY + 0.14, zB, trimCol);
+      box(d.x + d.halfW - 0.03, 0.02, zA, d.x + d.halfW + jt, d.maxY + 0.14, zB, trimCol);
+      box(d.x - d.halfW - jt, d.maxY - 0.04, zA - 0.04, d.x + d.halfW + jt, d.maxY + 0.18, zB + 0.04, trimCol);
+      box(d.x - d.halfW, 0.0, zA, d.x + d.halfW, spec.floorY + 0.015, zB, woodMid);
+    }
+
+    // 4. Lanterna pendurada no teto (ilumina o interior aconchegante)
+    if (spec.light) {
+      const lx = spec.light.x, ly = spec.light.y, lz = spec.light.z;
+      box(lx - 0.03, ly + 0.16, lz - 0.03, lx + 0.03, spec.wallH + 0.08, lz + 0.03, ironCol, MAT.CAST_IRON);
+      box(lx - 0.13, ly + 0.12, lz - 0.13, lx + 0.13, ly + 0.18, lz + 0.13, ironCol, MAT.CAST_IRON);
+      box(lx - 0.10, ly - 0.06, lz - 0.10, lx + 0.10, ly + 0.12, lz + 0.10, lanternGlow, MAT.BRIGHT_SIGN);
+      box(lx - 0.12, ly - 0.10, lz - 0.12, lx + 0.12, ly - 0.06, lz + 0.12, ironCol, MAT.CAST_IRON);
+    }
+
+    // 5. Mobiliário e detalhes temáticos de cada tipo de construção
+    const fy = spec.floorY;
+    if (theme === 'barn' || theme === 'big_barn') {
+      const r = spec.room;
+      // Divisórias de baias nas laterais + cama de palha
+      const stallD = theme === 'big_barn' ? 1.15 : 0.82;
+      box(r.x0 + 0.08, fy, r.z0 + 0.25, r.x0 + stallD, fy + 0.06, r.z1 - 0.55, hayCol);
+      box(r.x1 - stallD, fy, r.z0 + 0.25, r.x1 - 0.08, fy + 0.06, r.z1 - 0.55, hayCol);
+      for (const zDiv of [r.z0 + (r.z1 - r.z0) * 0.35, r.z0 + (r.z1 - r.z0) * 0.68]) {
+        box(r.x0 + 0.05, fy, zDiv - 0.06, r.x0 + stallD, fy + 0.92, zDiv + 0.06, woodMid);
+        box(r.x1 - stallD, fy, zDiv - 0.06, r.x1 - 0.05, fy + 0.92, zDiv + 0.06, woodMid);
+      }
+      // Cocho de feno no fundo
+      box(r.x0 + 0.95, fy, r.z0 + 0.12, r.x1 - 0.95, fy + 0.48, r.z0 + 0.58, woodDark);
+      box(r.x0 + 1.04, fy + 0.34, r.z0 + 0.18, r.x1 - 1.04, fy + 0.62, r.z0 + 0.52, hayCol);
+      // Fardos de feno empilhados nos cantos do fundo
+      box(r.x0 + 0.14, fy, r.z0 + 0.14, r.x0 + 0.88, fy + 0.52, r.z0 + 0.78, hayCol);
+      box(r.x0 + 0.20, fy + 0.52, r.z0 + 0.18, r.x0 + 0.82, fy + 0.96, r.z0 + 0.72, hayDark);
+      box(r.x1 - 0.88, fy, r.z0 + 0.14, r.x1 - 0.14, fy + 0.52, r.z0 + 0.78, hayCol);
+      // Escada de madeira para o sótão
+      const ladX = r.x1 - 0.52;
+      box(ladX - 0.28, fy, r.z1 - 0.36, ladX - 0.20, spec.wallH - 0.08, r.z1 - 0.28, trimCol);
+      box(ladX + 0.20, fy, r.z1 - 0.36, ladX + 0.28, spec.wallH - 0.08, r.z1 - 0.28, trimCol);
+      for (let ry = fy + 0.36; ry < spec.wallH - 0.2; ry += 0.38) {
+        box(ladX - 0.22, ry, r.z1 - 0.35, ladX + 0.22, ry + 0.07, r.z1 - 0.29, woodMid);
+      }
+      // Balde de leite + banquinho perto da entrada
+      box(r.x0 + 0.25, fy, r.z1 - 0.55, r.x0 + 0.55, fy + 0.36, r.z1 - 0.25, [0.76, 0.79, 0.84], MAT.METAL_TOOL);
+    } else if (theme === 'open_barn') {
+      const r = spec.room;
+      // Pilha de fardos de feno na lateral oeste
+      box(r.x0 + 0.14, fy, -1.25, r.x0 + 0.96, fy + 0.54, -0.35, hayCol);
+      box(r.x0 + 0.14, fy, -0.25, r.x0 + 0.96, fy + 0.54, 0.65, hayDark);
+      box(r.x0 + 0.20, fy + 0.54, -0.90, r.x0 + 0.90, fy + 1.02, 0.15, hayCol);
+      // Bancada de ferramentas na lateral leste
+      box(r.x1 - 0.85, fy, -0.95, r.x1 - 0.14, fy + 0.78, 0.85, woodMid);
+      box(r.x1 - 0.72, fy + 0.78, -0.55, r.x1 - 0.28, fy + 1.05, -0.05, sackCol);
+      box(r.x1 - 0.68, fy + 0.78, 0.15, r.x1 - 0.26, fy + 1.02, 0.58, woodDark);
+    } else if (theme === 'coop') {
+      const r = spec.room;
+      // Camada de palha fofinha no centro
+      box(r.x0 + 0.12, fy, r.z0 + 0.16, r.x1 - 0.12, fy + 0.04, r.z1 - 0.12, hayCol);
+      // 3 caixas de ninho no fundo com ovinhos brancos
+      for (let i = 0; i < 3; i++) {
+        const nx0 = r.x0 + 0.10 + i * 0.47;
+        const nx1 = nx0 + 0.42;
+        box(nx0, fy, r.z0 + 0.06, nx1, fy + 0.28, r.z0 + 0.36, woodMid);
+        box(nx0 + 0.05, fy + 0.22, r.z0 + 0.10, nx1 - 0.05, fy + 0.31, r.z0 + 0.32, hayDark);
+        box((nx0 + nx1) * 0.5 - 0.05, fy + 0.30, r.z0 + 0.17, (nx0 + nx1) * 0.5 + 0.05, fy + 0.39, r.z0 + 0.26, [0.98, 0.96, 0.90], MAT.CLAY_POT);
+      }
+      // Poleiros na parede oeste e comedouro na parede leste
+      box(r.x0 + 0.06, fy + 0.36, -0.35, r.x0 + 0.24, fy + 0.42, 0.32, trimCol);
+      box(r.x0 + 0.06, fy + 0.64, -0.35, r.x0 + 0.24, fy + 0.70, 0.32, trimCol);
+      box(r.x1 - 0.26, fy, -0.25, r.x1 - 0.08, fy + 0.18, 0.28, woodDark);
+      box(r.x1 - 0.23, fy + 0.15, -0.20, r.x1 - 0.11, fy + 0.22, 0.23, hayCol);
+    } else if (theme === 'windmill') {
+      const r = spec.room;
+      // Eixo central do moinho + pedra de moagem giratória (visual) + funil de grãos
+      box(-0.22, fy, -0.22, 0.22, spec.wallH, 0.22, trimCol);
+      box(-0.68, fy, -0.68, 0.68, fy + 0.34, 0.68, [0.66, 0.64, 0.60], MAT.STONE_MASONRY);
+      box(-0.52, fy + 0.34, -0.52, 0.52, fy + 0.56, 0.52, [0.76, 0.74, 0.70], MAT.STONE_MASONRY);
+      box(-0.34, fy + 0.56, -0.34, 0.34, fy + 0.88, 0.34, woodMid);
+      box(-0.28, fy + 0.85, -0.28, 0.28, fy + 0.94, 0.28, hayCol);
+      // Sacos de farinha e barris de trigo nos cantos
+      box(r.x0 + 0.14, fy, r.z0 + 0.14, r.x0 + 0.62, fy + 0.55, r.z0 + 0.62, sackCol);
+      box(r.x0 + 0.20, fy + 0.55, r.z0 + 0.18, r.x0 + 0.58, fy + 0.96, r.z0 + 0.56, [0.88, 0.82, 0.66]);
+      box(r.x1 - 0.62, fy, r.z0 + 0.14, r.x1 - 0.14, fy + 0.68, r.z0 + 0.62, woodDark);
+      box(r.x1 - 0.56, fy + 0.65, r.z0 + 0.20, r.x1 - 0.20, fy + 0.74, r.z0 + 0.56, [0.95, 0.92, 0.84]);
+    } else if (theme === 'silo_house' || theme === 'silo') {
+      const r = theme === 'silo_house' ? spec.rooms[1] : spec.room;
+      // Grande monte dourado de feno/grãos no fundo do silo + sacos de grãos
+      box(r.x0 + 0.25, fy, r.z0 + 0.12, r.x1 - 0.16, fy + 0.62, r.z0 + 0.88, hayCol);
+      box(r.x0 + 0.52, fy + 0.62, r.z0 + 0.18, r.x1 - 0.26, fy + 1.12, r.z0 + 0.72, hayDark);
+      box(r.x0 + 0.85, fy + 1.12, r.z0 + 0.24, r.x1 - 0.42, fy + 1.48, r.z0 + 0.58, hayCol);
+      // Barris e sacos na lateral
+      box(r.x1 - 0.60, fy, r.z1 - 0.60, r.x1 - 0.14, fy + 0.62, r.z1 - 0.16, woodDark);
+      box(r.x0 + 0.16, fy, r.z1 - 0.56, r.x0 + 0.58, fy + 0.46, r.z1 - 0.16, sackCol);
+      if (theme === 'silo_house') {
+        // Bancada com ferramentas e sacos no paiol branco
+        const p = spec.rooms[0];
+        box(p.x0 + 0.12, fy, p.z0 + 0.10, p.x0 + 0.92, fy + 0.52, p.z0 + 0.48, woodMid);
+        box(p.x0 + 0.22, fy + 0.52, p.z0 + 0.14, p.x0 + 0.62, fy + 0.82, p.z0 + 0.44, sackCol);
       }
     }
     return true;
@@ -1598,6 +2376,11 @@
 
     if (STUDIO_FARM_MAP[assetId] && FARM_MODELS && FARM_MODELS.models[STUDIO_FARM_MAP[assetId]]) {
       const mName = STUDIO_FARM_MAP[assetId];
+      const spec = WORLD.BUILDING_INTERIORS && WORLD.BUILDING_INTERIORS[mName];
+      if (spec && spec.customBarn) {
+        buildCustomBarn3D(mb, mb, 0, 0, 0, 0.36, 0, 'Primavera');
+        return mb;
+      }
       const mDef = FARM_MODELS.models[mName];
       const sz = mDef.size || [4, 4, 4];
       const fitScale = Math.min(2.15 / Math.max(1, sz[0], sz[2]), 2.0 / Math.max(1, sz[1]));
@@ -1865,6 +2648,176 @@
     band.addCone(0, 0, 0, hubR + 0.006, hubR + 0.006, 0.018, 10, CART_IRON);
     mb.appendRotated(band, rotZMat(-Math.PI / 2), outward > 0 ? 0.03 : -0.048, 0, 0);
     mb.addSphere(outward * 0.06, 0, 0, 0.03, 0.04, 0.04, 4, 8, CART_IRON);
+    return mb;
+  }
+
+  // -------------------- CAVALO 3D ESTILIZADO (referência: Pacotes/multiview_0..3_*.jpeg) --------------------
+  // Cavalo baio-dourado low-poly facetado com crina e cauda pretas, estrela branca na testa, patas escuras,
+  // manta verde-oliva com losangos bege e sela western marrom com pito, barrigueira e estribos.
+  // Convenção: +Z = frente (peito/cabeça), Y = 0 no solo, centro do tronco na origem (x=0, z=0).
+  const HORSE_COAT = [0.84, 0.61, 0.24];
+  const HORSE_COAT_LIGHT = [0.89, 0.67, 0.30];
+  const HORSE_COAT_DARK = [0.71, 0.49, 0.18];
+  const HORSE_LEG_MID = [0.40, 0.28, 0.14];
+  const HORSE_BLACK = [0.11, 0.10, 0.10];
+  const HORSE_BLACK_HL = [0.18, 0.17, 0.17];
+  const HORSE_HOOF = [0.24, 0.22, 0.19];
+  const HORSE_SADDLE = [0.49, 0.23, 0.11];
+  const HORSE_SADDLE_DARK = [0.34, 0.15, 0.07];
+  const HORSE_BLANKET = [0.35, 0.44, 0.28];
+  const HORSE_BLANKET_TRIM = [0.86, 0.82, 0.70];
+  const HORSE_BLAZE = [0.96, 0.94, 0.88];
+  const HORSE_METAL = [0.78, 0.75, 0.70];
+
+  function buildHorseBodyBuilder() {
+    const mb = new MeshBuilder(MAT.MATTE_FABRIC);
+    // Tronco musculoso (peito largo, barriga firme, lombo suave e garupa arredondada)
+    mb.addSphere(0, 0.80, 0.02, 0.27, 0.24, 0.56, 7, 10, HORSE_COAT);
+    mb.addSphere(0, 0.82, 0.36, 0.26, 0.23, 0.26, 6, 9, HORSE_COAT_LIGHT);
+    mb.addSphere(0, 0.83, -0.34, 0.265, 0.245, 0.30, 6, 9, HORSE_COAT);
+    mb.addSphere(0, 0.67, 0.04, 0.21, 0.12, 0.38, 5, 8, HORSE_COAT_DARK);
+    // Cernelha (base do pescoço) e ombros definidos
+    mb.addSphere(0, 0.96, 0.34, 0.17, 0.15, 0.19, 5, 8, HORSE_COAT);
+    for (const sx of [-1, 1]) {
+      mb.addSphere(sx * 0.17, 0.78, 0.36, 0.12, 0.17, 0.15, 5, 7, HORSE_COAT_LIGHT);
+      mb.addSphere(sx * 0.17, 0.80, -0.36, 0.13, 0.19, 0.18, 5, 7, HORSE_COAT);
+    }
+
+    // Manta verde-oliva com barra creme e detalhes geométricos nas laterais
+    mb.setMat(MAT.MATTE_FABRIC);
+    mb.addBox(0, 1.005, -0.02, 0.50, 0.045, 0.58, HORSE_BLANKET);
+    for (const sx of [-1, 1]) {
+      const mSide = new MeshBuilder(MAT.MATTE_FABRIC);
+      mSide.addBox(0, -0.13, 0, 0.032, 0.30, 0.58, HORSE_BLANKET);
+      // Borda creme inferior e laterais
+      mSide.addBox(sx * 0.008, -0.272, 0, 0.026, 0.032, 0.59, HORSE_BLANKET_TRIM);
+      mSide.addBox(sx * 0.008, -0.13, 0.278, 0.026, 0.29, 0.032, HORSE_BLANKET_TRIM);
+      mSide.addBox(sx * 0.008, -0.13, -0.278, 0.026, 0.29, 0.032, HORSE_BLANKET_TRIM);
+      // Losangos bordados em bege
+      for (const lz of [-0.18, 0.18]) {
+        mSide.addBox(sx * 0.014, -0.17, lz, 0.016, 0.11, 0.075, HORSE_BLANKET_TRIM);
+        mSide.addBox(sx * 0.018, -0.17, lz, 0.012, 0.055, 0.036, HORSE_BLANKET);
+      }
+      mb.appendRotated(mSide, rotZMat(sx * 0.18), sx * 0.25, 0.99, -0.02);
+    }
+
+    // Sela Western em couro marrom-castanho (assento, cabeçada/pommel, pito, cantle, abas, barrigueira e estribos)
+    mb.setMat(MAT.ROUGH_LEATHER);
+    mb.addBox(0, 1.045, -0.02, 0.36, 0.055, 0.42, HORSE_SADDLE);
+    // Pommel elevado + Pito (saddle horn) na frente
+    mb.addSphere(0, 1.095, 0.145, 0.155, 0.085, 0.085, 5, 8, HORSE_SADDLE);
+    mb.addCone(0, 1.155, 0.165, 0.032, 0.026, 0.075, 8, HORSE_SADDLE_DARK);
+    mb.addSphere(0, 1.235, 0.165, 0.044, 0.018, 0.044, 4, 8, HORSE_SADDLE);
+    // Cantle (encosto traseiro curvado)
+    mb.addSphere(0, 1.105, -0.195, 0.175, 0.075, 0.075, 5, 8, HORSE_SADDLE);
+    mb.addBox(0, 1.08, -0.185, 0.32, 0.06, 0.07, HORSE_SADDLE_DARK);
+    // Barrigueira (cinch) passando por baixo do peito
+    mb.addBox(0, 0.565, 0.04, 0.44, 0.04, 0.10, HORSE_SADDLE_DARK);
+    for (const sx of [-1, 1]) {
+      // Aba da sela (skirt + fender)
+      mb.addBox(sx * 0.245, 0.94, 0.00, 0.045, 0.16, 0.36, HORSE_SADDLE);
+      mb.addBox(sx * 0.272, 0.78, 0.04, 0.036, 0.34, 0.11, HORSE_SADDLE_DARK);
+      // Rebites metálicos (conchos)
+      mb.setMat(MAT.BRUSHED_STEEL);
+      mb.addSphere(sx * 0.268, 0.98, 0.10, 0.018, 0.018, 0.018, 4, 6, HORSE_METAL);
+      mb.addSphere(sx * 0.268, 0.98, -0.09, 0.018, 0.018, 0.018, 4, 6, HORSE_METAL);
+      // Estribo pendurado (arco + base)
+      mb.setMat(MAT.ROUGH_LEATHER);
+      mb.addBox(sx * 0.285, 0.56, 0.04, 0.024, 0.13, 0.024, HORSE_SADDLE);
+      mb.addBox(sx * 0.285, 0.48, 0.00, 0.022, 0.11, 0.022, HORSE_SADDLE_DARK);
+      mb.addBox(sx * 0.285, 0.48, 0.08, 0.022, 0.11, 0.022, HORSE_SADDLE_DARK);
+      mb.addBox(sx * 0.285, 0.43, 0.04, 0.042, 0.024, 0.11, HORSE_SADDLE);
+    }
+    return mb;
+  }
+
+  // Pescoço, cabeça, crina preta e estrela branca na testa (pivô na cernelha: y=0.90, z=0.40)
+  function buildHorseNeckHeadBuilder() {
+    const mb = new MeshBuilder(MAT.MATTE_FABRIC);
+    // Pescoço musculoso inclinado para frente e cima
+    const neck = new MeshBuilder(MAT.MATTE_FABRIC);
+    neck.addCone(0, 0, 0, 0.175, 0.125, 0.56, 8, HORSE_COAT);
+    neck.addSphere(0, 0.26, 0.05, 0.135, 0.24, 0.135, 5, 8, HORSE_COAT_LIGHT);
+    mb.appendRotated(neck, rotXMat(0.46), 0, -0.02, 0.02);
+
+    // Cabeça do cavalo (têmporas, mandíbula arredondada, chanfro e focinho preto)
+    const head = new MeshBuilder(MAT.MATTE_FABRIC);
+    head.addSphere(0, 0.02, 0.02, 0.128, 0.132, 0.155, 6, 9, HORSE_COAT);
+    head.addSphere(0, -0.055, 0.00, 0.108, 0.095, 0.115, 5, 8, HORSE_COAT_LIGHT);
+    // Chanfro alongado até o focinho
+    const snout = new MeshBuilder(MAT.MATTE_FABRIC);
+    snout.addCone(0, 0, 0, 0.112, 0.068, 0.24, 8, HORSE_COAT);
+    head.appendRotated(snout, rotXMat(1.56), 0, 0.015, 0.06);
+    // Focinho escuro aveludado (preto-café) + narinas
+    head.setMat(MAT.ROUGH_LEATHER);
+    head.addSphere(0, -0.005, 0.31, 0.072, 0.068, 0.072, 5, 8, HORSE_BLACK);
+    head.addSphere(0, -0.052, 0.27, 0.056, 0.036, 0.058, 4, 7, HORSE_BLACK_HL);
+    // Estrela branca em losango na testa (multiview_0)
+    head.setMat(MAT.MATTE_FABRIC);
+    head.addSphere(0, 0.072, 0.158, 0.024, 0.044, 0.012, 4, 6, HORSE_BLAZE);
+    // Olhos expressivos nas laterais
+    for (const sx of [-1, 1]) {
+      head.setMat(MAT.GLOSSY_FRUIT);
+      head.addSphere(sx * 0.104, 0.052, 0.095, 0.022, 0.026, 0.026, 5, 7, [0.16, 0.09, 0.05]);
+      head.addSphere(sx * 0.116, 0.058, 0.106, 0.007, 0.007, 0.007, 3, 5, [0.98, 0.98, 0.98]);
+      // Orelhas pontudas atentas
+      head.setMat(MAT.MATTE_FABRIC);
+      const ear = new MeshBuilder(MAT.MATTE_FABRIC);
+      ear.addCone(0, 0, 0, 0.034, 0.008, 0.135, 6, HORSE_COAT);
+      ear.addCone(0, 0.015, 0.012, 0.018, 0.005, 0.095, 5, HORSE_BLACK_HL);
+      head.appendRotated(ear, rotZMat(-sx * 0.16), sx * 0.072, 0.125, -0.03);
+    }
+    mb.appendRotated(head, rotXMat(0.62), 0, 0.50, 0.26);
+
+    // Crina preta volumosa em mechas descendo pela crista do pescoço + topete (multiview_1..3)
+    mb.setMat(MAT.MATTE_FABRIC);
+    for (let i = 0; i < 8; i++) {
+      const t = i / 7;
+      const my = 0.06 + t * 0.48;
+      const mz = -0.10 + t * 0.24;
+      const w = 0.058 + (1 - Math.abs(t - 0.45)) * 0.032;
+      mb.addSphere(0, my, mz, w, 0.085, 0.095, 5, 7, i % 2 === 0 ? HORSE_BLACK : HORSE_BLACK_HL);
+      mb.addSphere(-0.045, my - 0.03, mz + 0.015, 0.042, 0.075, 0.065, 4, 6, HORSE_BLACK);
+    }
+    // Topete preto caindo entre as orelhas sobre a testa
+    mb.addSphere(0, 0.59, 0.30, 0.062, 0.048, 0.085, 5, 7, HORSE_BLACK);
+    mb.addSphere(-0.025, 0.555, 0.36, 0.042, 0.036, 0.065, 4, 6, HORSE_BLACK_HL);
+    return mb;
+  }
+
+  // Perna do cavalo (pivô no ombro/quadril: y=0.68): coxa dourada -> canela preta -> boleto -> casco largo
+  function buildHorseLegBuilder(isFront) {
+    const mb = new MeshBuilder(MAT.MATTE_FABRIC);
+    const upperR = isFront ? 0.095 : 0.112;
+    // Parte superior dourada (antebraço / coxa)
+    mb.addSphere(0, -0.02, 0, upperR, 0.12, upperR * 1.08, 5, 8, HORSE_COAT);
+    mb.addCone(0, -0.26, isFront ? 0 : -0.03, 0.064, upperR * 0.92, 0.25, 8, HORSE_COAT);
+    // Joelho / jarrete em transição marrom-escuro
+    mb.addSphere(0, -0.29, isFront ? 0.008 : -0.045, 0.066, 0.064, 0.068, 5, 7, HORSE_LEG_MID);
+    // Canela preta esguia
+    mb.addCone(0, -0.56, isFront ? 0.005 : -0.018, 0.048, 0.056, 0.27, 8, HORSE_BLACK);
+    // Boleto (fetlock)
+    mb.addSphere(0, -0.57, isFront ? -0.002 : -0.022, 0.054, 0.046, 0.056, 4, 7, HORSE_BLACK_HL);
+    // Casco largo cinza-escuro pousado em y = -0.68
+    mb.setMat(MAT.ROUGH_STONE);
+    mb.addCone(0, -0.68, isFront ? 0.012 : -0.008, 0.072, 0.052, 0.105, 8, HORSE_HOOF);
+    return mb;
+  }
+
+  // Cauda preta cheia em camadas (pivô na garupa: y=0.88, z=-0.58)
+  function buildHorseTailBuilder() {
+    const mb = new MeshBuilder(MAT.MATTE_FABRIC);
+    mb.addSphere(0, -0.02, -0.04, 0.075, 0.095, 0.085, 5, 7, HORSE_BLACK);
+    mb.addCone(0, -0.34, -0.10, 0.105, 0.072, 0.34, 8, HORSE_BLACK);
+    mb.addCone(0, -0.62, -0.12, 0.045, 0.098, 0.30, 8, HORSE_BLACK_HL);
+    mb.addCone(0, -0.74, -0.12, 0.014, 0.045, 0.14, 6, HORSE_BLACK);
+    return mb;
+  }
+
+  // Tira unitária de couro para atrelar o cavalo aos varais da carroça
+  function buildHorseStrapBuilder() {
+    const mb = new MeshBuilder(MAT.ROUGH_LEATHER);
+    mb.addBox(0, 0, 0, 0.036, 0.036, 1.0, HORSE_SADDLE_DARK);
     return mb;
   }
 
@@ -2365,6 +3318,8 @@
       aInstMisc: gl.getAttribLocation(prog, 'aInstMisc'),
       uInstanced: gl.getUniformLocation(prog, 'uInstanced'),
       uNature: gl.getUniformLocation(prog, 'uNature'),
+      uSkyTex: gl.getUniformLocation(prog, 'uSkyTex'),
+      uSkyParams: gl.getUniformLocation(prog, 'uSkyParams'),
       uViewProj: gl.getUniformLocation(prog, 'uViewProj'),
       uLightViewProj: gl.getUniformLocation(prog, 'uLightViewProj'),
       uOffset: gl.getUniformLocation(prog, 'uOffset'),
@@ -3000,6 +3955,8 @@
     let meadowMesh = null;
     let houseUpperMesh = null;  // metade de cima das paredes + forro da casa
     let houseRoofMesh = null;   // telhado da casa (some na vista em corte)
+    let shopRoofMesh = null;    // telhado da Vendinha (some na vista em corte quando dentro)
+    let buildingRoofMeshes = []; // telhados das construções rurais navegáveis (some em 3ª pessoa quando dentro)
     let caveRoofMesh = null;    // teto da Caverna Cristalina (some na vista em corte, mas faz sombra)
     let caveMassifMesh = null;  // rochedo em volta da caverna (fica baixinho na vista em corte)
     let worldSpinners = [];     // pás giratórias de moinhos e cataventos
@@ -3010,8 +3967,11 @@
     let cloudClusterMesh = null;
     let atlasTex = null;
     let builtSeason = null;
+    let cartCargoMesh = null;
+    let cartCargoKey = '';
 
     const protoBuilders = {};
+    const fpBuilders = {};
 
     // -------------------- STYLIZED NATURE MEGAKIT (Quaternius, CC0): árvores instanciadas com LOD --------------------
     // Cada modelo vai uma vez só para a GPU e é desenhado N vezes numa chamada (instancing). Perto da câmera:
@@ -3024,7 +3984,39 @@
     const natureGpu = {};      // modelo -> { full: [parte GPU], lod1: [parte GPU], height, radius }
     const natureBuilders = {}; // modelo -> { full: MeshBuilder, lod1: MeshBuilder } (colisão e mira)
     let natureTex = null;
+    let skyTex = null;
+    let skyTexReady = false;
     const INST_STRIDE = 8;     // x, y, z, escala, giro, tom R, G, B
+
+    function loadSkyTexture() {
+      skyTex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, skyTex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([110, 175, 235, 255]));
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      if (typeof Image === 'undefined') return;
+      const isPot = (n) => n > 0 && (n & (n - 1)) === 0;
+      const tryLoad = (src, fallback) => {
+        const img = new Image();
+        img.onload = () => {
+          gl.bindTexture(gl.TEXTURE_2D, skyTex);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+          const pot = isPot(img.width) && isPot(img.height);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, pot ? gl.REPEAT : gl.CLAMP_TO_EDGE);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+          skyTexReady = true;
+        };
+        img.onerror = () => {
+          if (fallback) tryLoad(fallback, null);
+        };
+        img.src = src;
+      };
+      tryLoad('assets/sky.png?v=1', 'Pacotes/sky.png?v=1');
+    }
 
     function loadNatureAtlas() {
       natureTex = gl.createTexture();
@@ -3582,7 +4574,8 @@
       meshes.ripple = mbRipple.build(gl);
 
       // Protótipos para batching rápido de objetos do mapa!
-      // Árvores e pedras do Stylized Nature MegaKit (sem o pacote, ficam as procedurais antigas)
+      // Céu panorâmico 360° (assets/sky.png) + árvores e pedras do Stylized Nature MegaKit
+      loadSkyTexture();
       loadNatureAtlas();
       if (NATURE) {
         TREE_MODELS.forEach((def, i) => {
@@ -3763,7 +4756,8 @@
       }
       meshes.crop_3_leaf = mbLeafBed.build(gl);
 
-      meshes.ripe_pumpkin = buildIsolatedAssetBuilder('pumpkin_ripe').build(gl);
+      protoBuilders.ripe_pumpkin = buildIsolatedAssetBuilder('pumpkin_ripe');
+      meshes.ripe_pumpkin = protoBuilders.ripe_pumpkin.build(gl);
 
       const mbCorn = new MeshBuilder(MAT.WAXY_FOLIAGE);
       mbCorn.addCone(0, 0.04, 0, 0.075, 0.045, 0.88, 7, [0.24, 0.58, 0.20]);
@@ -3773,6 +4767,7 @@
       mbCorn.setMat(MAT.GLOSSY_FRUIT);
       mbCorn.addSphere(0.09, 0.52, 0.04, 0.095, 0.20, 0.095, 6, 8, [0.98, 0.84, 0.22]);
       mbCorn.addSphere(-0.08, 0.38, -0.04, 0.085, 0.17, 0.085, 6, 8, [0.98, 0.84, 0.22]);
+      protoBuilders.ripe_corn = mbCorn;
       meshes.ripe_corn = mbCorn.build(gl);
 
       const mbBerries = new MeshBuilder(MAT.GLOSSY_FRUIT);
@@ -3794,53 +4789,174 @@
         mbFrost.addSphere(Math.cos(a) * 0.15, 0.32, Math.sin(a) * 0.15, 0.11, 0.045, 0.11, 5, 7, [0.52, 0.90, 1.0]);
       }
       mbFrost.addSphere(0, 0.35, 0, 0.095, 0.065, 0.095, 5, 7, [1.0, 0.96, 0.68]);
+      protoBuilders.ripe_frost = mbFrost;
       meshes.ripe_frost = mbFrost.build(gl);
 
       const mbMelon = new MeshBuilder(MAT.GLOSSY_FRUIT);
       mbMelon.addSphere(0, 0.27, 0, 0.24, 0.21, 0.24, 7, 10, [1, 1, 1]);
       meshes.crop_3_fruit = mbMelon.build(gl);
 
-      // Personagens articulados Cozy Fantasy (com lenço, mochila, cinto e botas)
+      // Personagem 3D estilizado (fiel às artes de referência em Pacotes/image-3..5.png:
+      // camisa de botões com gola e bolso, cinto de couro com fivela dourada, rosto com olhos grandes,
+      // sobrancelhas, nariz, orelhas e sorriso, cabelo em mechas, chapéu de palha com fita vermelha e folhinhas,
+      // mangas dobradas com mãos articuladas e calça jeans com botas de cano alto)
+      const skinCol = [0.96, 0.75, 0.56];
+      const skinDeep = [0.89, 0.65, 0.46];
+      const denimCol = [0.16, 0.34, 0.58];
+      const denimStitch = [0.22, 0.42, 0.68];
+      const bootCol = [0.34, 0.21, 0.12];
+      const bootSole = [0.20, 0.12, 0.07];
+      const beltCol = [0.38, 0.23, 0.12];
+      const goldBuckle = [0.88, 0.72, 0.34];
+      const buttonCol = [0.82, 0.64, 0.42];
+
+      // Torso da camisa (tingido por opts.shirt para suportar troca de cor no guarda-roupa e NPCs)
       const mbBody = new MeshBuilder(MAT.MATTE_FABRIC);
-      mbBody.addBox(0, 0.43, 0, 0.36, 0.36, 0.22, [1, 1, 1]);
+      mbBody.addSphere(0, 0.45, 0, 0.165, 0.155, 0.115, 7, 12, [1, 1, 1]);
+      mbBody.addCone(0, 0.31, 0, 0.138, 0.156, 0.25, 12, [1, 1, 1]);
+      // Gola aberta em V da camisa
+      mbBody.addBox(-0.058, 0.582, 0.048, 0.065, 0.042, 0.085, [0.92, 0.90, 0.90]);
+      mbBody.addBox(0.058, 0.582, 0.048, 0.065, 0.042, 0.085, [0.92, 0.90, 0.90]);
+      // Vista frontal e bolso no peito esquerdo
+      mbBody.addBox(0, 0.445, 0.112, 0.028, 0.24, 0.014, [0.93, 0.91, 0.91]);
+      mbBody.addBox(-0.062, 0.465, 0.110, 0.056, 0.064, 0.014, [0.90, 0.88, 0.88]);
       meshes.char_torso = mbBody.build(gl);
 
-      const mbPack = new MeshBuilder(MAT.ROUGH_LEATHER);
-      mbPack.addBox(0, 0.44, -0.15, 0.25, 0.26, 0.11, [0.46, 0.28, 0.14]);
-      mbPack.addBox(0, 0.29, 0, 0.37, 0.065, 0.23, [0.34, 0.20, 0.10]);
+      // Detalhes fixos do tronco (pescoço, botões de madeira, quadril do jeans e cinto com fivela dourada)
+      const mbPack = new MeshBuilder(MAT.SKIN_SOFT);
+      mbPack.addCone(0, 0.575, 0.005, 0.056, 0.052, 0.075, 10, skinCol);
+      mbPack.addSphere(0, 0.58, 0.032, 0.048, 0.032, 0.042, 5, 8, skinDeep);
+      // 3 botões na vista frontal da camisa
+      mbPack.setMat(MAT.ROUGH_WOOD);
+      for (const by of [0.515, 0.445, 0.375]) {
+        mbPack.addSphere(0, by, 0.120, 0.013, 0.013, 0.007, 4, 6, buttonCol);
+      }
+      // Quadril da calça jeans
+      mbPack.setMat(MAT.MATTE_FABRIC);
+      mbPack.addCone(0, 0.245, 0, 0.136, 0.142, 0.085, 12, denimCol);
+      mbPack.addSphere(0, 0.255, 0, 0.138, 0.055, 0.106, 6, 10, denimCol);
+      // Cinto de couro marrom com passantes e fivela dourada
+      mbPack.setMat(MAT.ROUGH_LEATHER);
+      mbPack.addCone(0, 0.295, 0, 0.145, 0.145, 0.044, 12, beltCol);
+      for (const lx of [-0.095, 0.095, -0.138, 0.138]) {
+        mbPack.addBox(lx, 0.317, 0.065, 0.018, 0.048, 0.025, [0.30, 0.17, 0.08]);
+      }
       mbPack.setMat(MAT.BRUSHED_COPPER);
-      mbPack.addBox(0, 0.29, 0.12, 0.085, 0.055, 0.03, [0.94, 0.76, 0.28]);
+      mbPack.addBox(0, 0.317, 0.114, 0.054, 0.048, 0.018, goldBuckle);
+      mbPack.setMat(MAT.ROUGH_LEATHER);
+      mbPack.addBox(0.006, 0.317, 0.118, 0.032, 0.028, 0.016, beltCol);
       meshes.char_pack = mbPack.build(gl);
 
-      const mbScarf = new MeshBuilder(MAT.MATTE_FABRIC);
-      mbScarf.addBox(0, 0.60, 0.02, 0.28, 0.065, 0.24, [0.92, 0.74, 0.30]);
+      // Mochila de couro opcional (mantida sutil e bem ajustada às costas)
+      const mbScarf = new MeshBuilder(MAT.ROUGH_LEATHER);
+      mbScarf.addBox(0, 0.44, -0.13, 0.20, 0.21, 0.085, [0.46, 0.28, 0.14]);
+      mbScarf.setMat(MAT.BRUSHED_COPPER);
+      mbScarf.addBox(0, 0.44, -0.175, 0.04, 0.035, 0.015, goldBuckle);
       meshes.char_scarf = mbScarf.build(gl);
 
+      // Cabeça e rosto expressivo (formato arredondado suave, orelhas, olhos grandes castanhos, brilho, nariz e sorriso)
       const mbHead = new MeshBuilder(MAT.SKIN_SOFT);
-      mbHead.addSphere(0, 0.76, 0, 0.19, 0.19, 0.19, 7, 11, [0.96, 0.79, 0.64]);
+      mbHead.addSphere(0, 0.775, 0, 0.182, 0.188, 0.176, 10, 14, skinCol);
+      // Bochechas levemente coradas e queixo suave
+      mbHead.addSphere(-0.095, 0.735, 0.125, 0.052, 0.038, 0.035, 5, 8, [0.97, 0.69, 0.52]);
+      mbHead.addSphere(0.095, 0.735, 0.125, 0.052, 0.038, 0.035, 5, 8, [0.97, 0.69, 0.52]);
+      // Orelhas laterais
+      mbHead.addSphere(-0.182, 0.765, -0.005, 0.032, 0.048, 0.028, 5, 8, skinCol);
+      mbHead.addSphere(0.182, 0.765, -0.005, 0.032, 0.048, 0.028, 5, 8, skinCol);
+      mbHead.addSphere(-0.186, 0.765, 0.004, 0.018, 0.028, 0.015, 4, 6, skinDeep);
+      mbHead.addSphere(0.186, 0.765, 0.004, 0.018, 0.028, 0.015, 4, 6, skinDeep);
+      // Nariz fofo arredondado
+      mbHead.addSphere(0, 0.752, 0.176, 0.026, 0.022, 0.026, 5, 8, [0.95, 0.71, 0.52]);
+      // Olhos grandes expressivos (esclera branca + íris castanha + pupila escura + brilho branco)
+      for (const side of [-1, 1]) {
+        const ex = side * 0.064;
+        mbHead.setMat(MAT.LIME_PLASTER);
+        mbHead.addSphere(ex, 0.782, 0.152, 0.038, 0.042, 0.022, 6, 10, [0.99, 0.99, 0.99]);
+        mbHead.setMat(MAT.GLOSSY_FRUIT);
+        mbHead.addSphere(ex, 0.781, 0.163, 0.025, 0.029, 0.015, 6, 10, [0.34, 0.19, 0.09]);
+        mbHead.addSphere(ex, 0.781, 0.170, 0.014, 0.017, 0.010, 5, 8, [0.08, 0.05, 0.04]);
+        mbHead.addSphere(ex - side * 0.008, 0.791, 0.174, 0.0065, 0.0065, 0.005, 4, 6, [1.0, 1.0, 1.0]);
+      }
+      // Sorriso simpático
+      mbHead.setMat(MAT.ROUGH_LEATHER);
+      for (let i = -2; i <= 2; i++) {
+        const mx = i * 0.017;
+        const my = 0.706 + (i * i) * 0.0028;
+        mbHead.addSphere(mx, my, 0.164 - (i * i) * 0.0015, 0.011, 0.0055, 0.008, 4, 6, [0.58, 0.30, 0.20]);
+      }
       meshes.char_head = mbHead.build(gl);
 
+      // Cabelo esculpido em mechas volumosas + costeletas + sobrancelhas expressivas (tingido por opts.hair)
       const mbHair = new MeshBuilder(MAT.ROUGH_WOOD);
-      mbHair.addSphere(0, 0.81, -0.02, 0.205, 0.16, 0.205, 6, 10, [1, 1, 1]);
+      mbHair.addSphere(0, 0.835, -0.018, 0.192, 0.148, 0.188, 8, 12, [1, 1, 1]);
+      mbHair.addSphere(0, 0.785, -0.055, 0.178, 0.125, 0.148, 7, 10, [0.92, 0.92, 0.92]);
+      // Franja repartida em mechas na testa (como na referência image-4.png)
+      for (const [fx, fy, fz, rx, ry, rz] of [
+        [-0.085, 0.875, 0.105, 0.065, 0.042, 0.075],
+        [-0.025, 0.882, 0.122, 0.062, 0.040, 0.078],
+        [0.038, 0.885, 0.120, 0.064, 0.042, 0.076],
+        [0.095, 0.872, 0.098, 0.060, 0.040, 0.070],
+        [-0.135, 0.845, 0.065, 0.048, 0.052, 0.062],
+        [0.135, 0.845, 0.065, 0.048, 0.052, 0.062]
+      ]) {
+        mbHair.addSphere(fx, fy, fz, rx, ry, rz, 5, 8, [1, 1, 1]);
+      }
+      // Costeletas junto às orelhas
+      mbHair.addBox(-0.168, 0.795, 0.035, 0.026, 0.072, 0.045, [0.94, 0.94, 0.94]);
+      mbHair.addBox(0.168, 0.795, 0.035, 0.026, 0.072, 0.045, [0.94, 0.94, 0.94]);
+      // Sobrancelhas arqueadas
+      mbHair.addBox(-0.064, 0.826, 0.158, 0.054, 0.015, 0.018, [0.85, 0.85, 0.85]);
+      mbHair.addBox(0.064, 0.826, 0.158, 0.054, 0.015, 0.018, [0.85, 0.85, 0.85]);
       meshes.char_hair = mbHair.build(gl);
 
+      // Chapéu de palha com aba larga, copa arredondada, fita vermelha e broto de folhinhas verdes (image-3.png)
+      const strawCol = [0.91, 0.76, 0.45];
+      const strawUnder = [0.80, 0.64, 0.35];
+      const ribbonCol = [0.78, 0.19, 0.16];
       const mbHat = new MeshBuilder(MAT.STRAW_WOVEN);
-      mbHat.addCone(0, 0.87, 0, 0.35, 0.34, 0.045, 12, [0.90, 0.73, 0.36]);
-      mbHat.addCone(0, 0.90, 0, 0.19, 0.14, 0.16, 12, [0.90, 0.73, 0.36]);
+      // Aba larga com leve espessura e anéis concêntricos
+      mbHat.addCone(0, 0.868, -0.008, 0.365, 0.355, 0.022, 18, strawUnder);
+      mbHat.addCone(0, 0.886, -0.008, 0.365, 0.215, 0.026, 18, strawCol);
+      // Copa de palha com topo suavemente abaulado
+      mbHat.addCone(0, 0.895, -0.008, 0.205, 0.168, 0.145, 16, strawCol);
+      mbHat.addSphere(0, 1.032, -0.008, 0.166, 0.038, 0.166, 6, 14, strawCol);
+      // Fita vermelha ao redor da base da copa
       mbHat.setMat(MAT.MATTE_FABRIC);
-      mbHat.addCone(0, 0.90, 0, 0.195, 0.188, 0.035, 12, [0.74, 0.24, 0.18]);
+      mbHat.addCone(0, 0.898, -0.008, 0.209, 0.199, 0.044, 16, ribbonCol);
+      // Duas folhinhas verdes presas na lateral da fita (lado esquerdo do chapéu, visível de frente)
+      mbHat.setMat(MAT.WAXY_FOLIAGE);
+      mbHat.addSphere(-0.188, 0.924, 0.068, 0.024, 0.036, 0.016, 5, 7, [0.28, 0.68, 0.22]);
+      mbHat.addSphere(-0.202, 0.912, 0.045, 0.028, 0.020, 0.018, 5, 7, [0.22, 0.58, 0.18]);
       meshes.char_hat = mbHat.build(gl);
 
+      // Braço com manga da camisa, punho dobrado na altura do cotovelo (tingidos por opts.shirt)
+      // + antebraço e mão com polegar em cor de pele
       const mbArm = new MeshBuilder(MAT.MATTE_FABRIC);
-      mbArm.addBox(0, -0.11, 0, 0.115, 0.22, 0.115, [1, 1, 1]);
-      mbArm.setMat(MAT.SKIN_SOFT);
-      mbArm.addSphere(0, -0.24, 0, 0.055, 0.055, 0.055, 4, 6, [0.96, 0.79, 0.64]);
+      mbArm.addSphere(0, -0.015, 0, 0.056, 0.052, 0.056, 6, 9, [1, 1, 1]);
+      mbArm.addCone(0, -0.135, 0, 0.048, 0.054, 0.125, 10, [1, 1, 1]);
+      // Punho dobrado (cuff) da manga
+      mbArm.addCone(0, -0.152, 0, 0.055, 0.056, 0.034, 10, [0.92, 0.90, 0.90]);
+      // Antebraço e mão (SKIN_SOFT ignora o tint da camisa no shader? Não: uTint multiplica tudo no draw call!
+      // Por isso separamos o antebraço/mão em `meshes.char_hand` para manter a pele natural qualquer que seja a cor da camisa!)
       meshes.char_arm = mbArm.build(gl);
 
+      const mbHand = new MeshBuilder(MAT.SKIN_SOFT);
+      mbHand.addCone(0, -0.235, 0, 0.036, 0.044, 0.090, 10, skinCol);
+      mbHand.addSphere(0, -0.255, 0.004, 0.042, 0.046, 0.032, 6, 9, skinCol);
+      mbHand.addSphere(0, -0.248, 0.026, 0.016, 0.022, 0.016, 4, 6, skinDeep);
+      meshes.char_hand = mbHand.build(gl);
+
+      // Perna com calça jeans azul e bota de couro marrom de cano alto e sola escura (image-3/5.png)
       const mbLeg = new MeshBuilder(MAT.MATTE_FABRIC);
-      mbLeg.addBox(0, -0.10, 0, 0.125, 0.20, 0.125, [0.22, 0.35, 0.58]);
+      mbLeg.addCone(0, -0.135, 0, 0.058, 0.066, 0.155, 10, denimCol);
+      mbLeg.addSphere(0, -0.06, 0.005, 0.062, 0.045, 0.060, 5, 8, denimStitch);
+      // Bota de couro marrom de cano alto
       mbLeg.setMat(MAT.ROUGH_LEATHER);
-      mbLeg.addBox(0, -0.23, 0.02, 0.138, 0.09, 0.17, [0.32, 0.19, 0.10]);
+      mbLeg.addCone(0, -0.245, 0, 0.060, 0.065, 0.125, 10, bootCol);
+      mbLeg.addCone(0, -0.132, 0, 0.067, 0.067, 0.018, 10, [0.42, 0.26, 0.15]);
+      // Pé arredondado da bota + sola
+      mbLeg.addSphere(0, -0.248, 0.032, 0.064, 0.044, 0.092, 6, 10, bootCol);
+      mbLeg.addBox(0, -0.272, 0.028, 0.118, 0.022, 0.168, bootSole);
       meshes.char_leg = mbLeg.build(gl);
 
       const mbSel = new MeshBuilder();
@@ -3864,12 +4980,14 @@
         meshes[key] = mbF.build(gl);
       }
 
-      // Modelos 3D de 1ª Pessoa (Braço Direito + Sementes, Blocos, Recursos e Comidas estilo Minecraft!)
+      // Modelos 3D de 1ª Pessoa (Braço Direito com manga vermelha dobrada e mão detalhada + itens!)
       const mbFpArm = new MeshBuilder(MAT.MATTE_FABRIC);
-      mbFpArm.addBox(0, -0.15, 0, 0.135, 0.25, 0.135, [0.79, 0.30, 0.22]);
-      mbFpArm.addBox(0, -0.02, 0, 0.145, 0.04, 0.145, [0.93, 0.86, 0.74]);
+      mbFpArm.addCone(0, -0.25, 0, 0.068, 0.058, 0.22, 10, [0.79, 0.25, 0.19]);
+      mbFpArm.addCone(0, -0.05, 0, 0.066, 0.068, 0.042, 10, [0.70, 0.21, 0.16]);
       mbFpArm.setMat(MAT.SKIN_SOFT);
-      mbFpArm.addBox(0, 0.075, 0, 0.122, 0.155, 0.122, [0.96, 0.79, 0.64]);
+      mbFpArm.addCone(0, -0.015, 0, 0.054, 0.046, 0.135, 10, skinCol);
+      mbFpArm.addSphere(0, 0.125, 0.005, 0.052, 0.055, 0.042, 6, 9, skinCol);
+      mbFpArm.addSphere(-0.042, 0.115, 0.015, 0.020, 0.028, 0.020, 5, 7, skinDeep);
       meshes.fp_arm = mbFpArm.build(gl);
 
       const mbSeedBag = new MeshBuilder(MAT.STRAW_WOVEN);
@@ -3917,6 +5035,15 @@
       mbFruit.addCurvedLeaf(0, 0.22, 0, 0.5, 0.10, 0.05, 0.03, 0.01, [0.20, 0.54, 0.18], [0.42, 0.76, 0.26]);
       meshes.fp_fruit = mbFruit.build(gl);
 
+      fpBuilders.seed_bag = mbSeedBag;
+      fpBuilders.wood_log = mbWoodLog;
+      fpBuilders.stone_block = mbStoneBlk;
+      fpBuilders.crystal = mbCrystal;
+      fpBuilders.mug = mbMug;
+      fpBuilders.pie = mbPie;
+      fpBuilders.fish = mbFish;
+      fpBuilders.fruit = mbFruit;
+
       meshes.fp_sprinkler = protoBuilders.sprinkler.build(gl);
       meshes.fp_truffle = protoBuilders.truffle.build(gl);
 
@@ -3958,10 +5085,16 @@
       mbKit.addCone(-0.03, 0.15, -0.02, 0.025, 0.025, 0.24, 8, [0.36, 0.58, 0.86]);
       mbKit.addBox(0.06, 0.16, 0.03, 0.05, 0.05, 0.05, [0.90, 0.30, 0.20]);
       meshes.fp_kit = mbKit.build(gl);
+      fpBuilders.hay = mbHay;
+      fpBuilders.wool = mbWool;
+      fpBuilders.sack = mbSack;
+      fpBuilders.bouquet = mbBouquet;
+      fpBuilders.kit = mbKit;
       meshes.fp_scarecrow = protoBuilders.scarecrow.build(gl);
       meshes.mailbox_flag = buildMailboxFlag().build(gl);
       meshes.fp_fence = protoBuilders.wood_fence.build(gl);
       meshes.fp_mushroom = protoBuilders.mushroom.build(gl);
+      meshes.fp_glow_mushroom = protoBuilders.glow_mushroom.build(gl);
       meshes.fp_flower = protoBuilders.golden_flower.build(gl);
       meshes.fp_weed = protoBuilders.weed.build(gl);
 
@@ -3977,6 +5110,14 @@
       meshes.cart_body = buildCartBodyBuilder().build(gl);
       meshes.cart_wheel_l = buildCartWheelBuilder(-1).build(gl);
       meshes.cart_wheel_r = buildCartWheelBuilder(1).build(gl);
+
+      // Cavalo 3D articulado (fiel às artes multiview_0..3_*.jpeg)
+      meshes.horse_body = buildHorseBodyBuilder().build(gl);
+      meshes.horse_head = buildHorseNeckHeadBuilder().build(gl);
+      meshes.horse_leg_f = buildHorseLegBuilder(true).build(gl);
+      meshes.horse_leg_b = buildHorseLegBuilder(false).build(gl);
+      meshes.horse_tail = buildHorseTailBuilder().build(gl);
+      meshes.horse_strap = buildHorseStrapBuilder().build(gl);
 
       // Kenney Food Kit: itens na mão (1ª pessoa) e colheitas maduras nos canteiros
       if (FOOD_MODELS) {
@@ -4095,6 +5236,14 @@
       if (t === TILES.HOUSE_FLOOR || DATA.FURNITURE_TILES.has(t)) return HOUSE_FLOOR_Y + 0.012;
       if (t === TILES.DOOR) return HOUSE_FLOOR_Y * 0.7;
       const s = getTileWeightsAndHeight(wx, wz, tiles);
+      const insideB = WORLD.getInsideBuilding && WORLD.getInsideBuilding(wx - 0.5, wz - 0.5);
+      if (insideB) {
+        const bSpec = WORLD.getBuildingInterior && WORLD.getBuildingInterior(insideB);
+        if (bSpec) {
+          const baseY = Math.max(-0.02, getTileWeightsAndHeight(insideB.x, insideB.z, tiles).h) - 0.03;
+          return Math.max(s.h, baseY + (bSpec.floorY || 0.05) * (insideB.scale || 1) + 0.01);
+        }
+      }
       if (t === TILES.WATER) {
         // Os pés acompanham o leito desenhado: no raso ficam na areia, no fundo afundam até nadar
         const dep = Math.max(0, Math.min(1, (WATER_LEVEL - s.h) / 0.23));
@@ -4377,12 +5526,14 @@
       // Peças avulsas do mapa, montadas exatamente como no terreno
       const props = new MeshBuilder();
       const wellProto = buildIsolatedAssetBuilder('well');
+      const hasVendinhaModel = !!(TRIPO && TRIPO.models && TRIPO.models.vendinha);
       for (let y = 0; y < MAP_HEIGHT; y++) {
         for (let x = 0; x < MAP_WIDTH; x++) {
           const t = tiles[y][x];
           const cx = x + 0.5, cz = y + 0.5;
-          if (t === TILES.SHOP_COUNTER) appendShopCounter(props, cx, cz);
-          else if (t === TILES.SHIPPING_BIN) appendShippingBin(props, cx, cz);
+          if (t === TILES.SHOP_COUNTER) {
+            if (!hasVendinhaModel) appendShopCounter(props, cx, cz);
+          } else if (t === TILES.SHIPPING_BIN) appendShippingBin(props, cx, cz);
           else if (t === TILES.MAILBOX) appendMailbox(props, cx, cz);
           else if (t === TILES.WELL) props.appendBuilder(wellProto, cx, 0, cz);
           else if (t === TILES.LAMP) appendLampPost(props, cx, getTileWeightsAndHeight(cx, cz, tiles).h, cz);
@@ -4395,7 +5546,9 @@
         const farm = new MeshBuilder();
         for (const b of WORLD.FARM_BUILDINGS || []) {
           const baseY = Math.max(-0.02, getTileWeightsAndHeight(b.x, b.z, tiles).h) - 0.03;
-          appendFarmModelPart(farm, b.model, 'body', b.x, baseY, b.z, b.scale, b.rotY || 0, season);
+          if (!appendBuildingColliderWalls(farm, b, baseY)) {
+            appendFarmModelPart(farm, b.model, 'body', b.x, baseY, b.z, b.scale, b.rotY || 0, season);
+          }
         }
         for (const f of WORLD.FARM_FENCES || []) {
           const baseY = Math.max(-0.02, getTileWeightsAndHeight(f.x, f.z, tiles).h) - 0.02;
@@ -4421,21 +5574,36 @@
 
     function placedBuildingMesh(model, season) {
       const key = `${model}|${season}`;
-      let mesh = placedMeshCache.get(key);
-      if (mesh === undefined) {
-        const mb = new MeshBuilder();
-        mesh = appendFarmModelPart(mb, model, 'body', 0, 0, 0, 1, 0, season) ? mb.build(gl) : null;
-        placedMeshCache.set(key, mesh);
+      let entry = placedMeshCache.get(key);
+      if (entry === undefined) {
+        const spec = WORLD.BUILDING_INTERIORS && WORLD.BUILDING_INTERIORS[model];
+        if (spec && spec.customBarn) {
+          const mbBase = new MeshBuilder();
+          const mbRoof = new MeshBuilder();
+          buildCustomBarn3D(mbBase, mbRoof, 0, 0, 0, 1, 0, season);
+          entry = { base: mbBase.build(gl), roof: mbRoof.verts.length ? mbRoof.build(gl) : null };
+        } else if (spec) {
+          const mbBase = new MeshBuilder();
+          const ok = appendFarmModelPart(mbBase, model, 'body', 0, 0, 0, 1, 0, season, { partMode: 'base', interiorSpec: spec });
+          appendBuildingInterior(mbBase, model, 0, 0, 0, 1, 0);
+          const mbRoof = new MeshBuilder();
+          appendFarmModelPart(mbRoof, model, 'body', 0, 0, 0, 1, 0, season, { partMode: 'roof', interiorSpec: spec });
+          entry = ok ? { base: mbBase.build(gl), roof: mbRoof.verts.length ? mbRoof.build(gl) : null } : null;
+        } else {
+          const mb = new MeshBuilder();
+          const built = appendFarmModelPart(mb, model, 'body', 0, 0, 0, 1, 0, season) ? mb.build(gl) : null;
+          entry = built ? { base: built, roof: null } : null;
+        }
+        placedMeshCache.set(key, entry);
       }
-      return mesh;
+      return entry;
     }
 
     function placedBuildingBaseY(b, tiles) {
       return Math.max(-0.02, getTileWeightsAndHeight(b.x, b.z, tiles).h) - 0.03;
     }
 
-    // Hitbox dinâmica das construções do jogador: o mesmo corte na altura do corpo do resto do mapa,
-    // refeito só quando o registro muda (construir/desmontar)
+    // Hitbox dinâmica das construções do jogador: paredes fechadas com porta aberta (mesmo padrão da Casa/Vendinha)
     function ensurePlacedColliders(state, season) {
       if (!STATE.registerPlacedColliders || !WORLD.getPlacedVersion) return;
       const ver = WORLD.getPlacedVersion();
@@ -4444,7 +5612,10 @@
       const pieces = new Map();
       const mb = new MeshBuilder();
       for (const b of WORLD.getPlacedBuildings()) {
-        appendFarmModelPart(mb, b.model, 'body', b.x, placedBuildingBaseY(b, state.tiles), b.z, b.scale, b.rotY || 0, season);
+        const by = placedBuildingBaseY(b, state.tiles);
+        if (!appendBuildingColliderWalls(mb, b, by)) {
+          appendFarmModelPart(mb, b.model, 'body', b.x, by, b.z, b.scale, b.rotY || 0, season);
+        }
       }
       const bandFn = (tx, tz) => {
         if (tx < 0 || tz < 0 || tx >= MAP_WIDTH || tz >= MAP_HEIGHT) return null;
@@ -4481,17 +5652,24 @@
       return placedBlockers;
     }
 
-    function drawPlacedBuildings(state, season, planes, eye, shadowLoc, maxDist) {
+    function drawPlacedBuildings(state, season, planes, eye, shadowLoc, maxDist, cutawayBuildingId = null) {
       if (!WORLD.getPlacedBuildings) return;
       for (const b of WORLD.getPlacedBuildings()) {
         const fp = b.footprint;
         if (!isBoxVisible(fp.x0, -0.1, fp.y0, fp.x1 + 1, (b.ridge || 4) + 1.5, fp.y1 + 1, planes, eye, maxDist)) continue;
-        const mesh = placedBuildingMesh(b.model, season);
-        if (!mesh) continue;
+        const entry = placedBuildingMesh(b.model, season);
+        if (!entry || !entry.base) continue;
         const pos = [b.x, placedBuildingBaseY(b, state.tiles), b.z];
         const sc = [b.scale, b.scale, b.scale];
-        if (shadowLoc) bindShadowAndDraw(mesh, shadowLoc, pos, sc, b.rotY || 0);
-        else bindAttribAndDraw(mesh, pos, sc, b.rotY || 0);
+        if (shadowLoc) {
+          bindShadowAndDraw(entry.base, shadowLoc, pos, sc, b.rotY || 0);
+          if (entry.roof) bindShadowAndDraw(entry.roof, shadowLoc, pos, sc, b.rotY || 0);
+        } else {
+          bindAttribAndDraw(entry.base, pos, sc, b.rotY || 0);
+          if (entry.roof && cutawayBuildingId !== b.id) {
+            bindAttribAndDraw(entry.roof, pos, sc, b.rotY || 0);
+          }
+        }
       }
     }
 
@@ -4503,10 +5681,14 @@
       }
       disposeMesh(houseUpperMesh);
       disposeMesh(houseRoofMesh);
+      disposeMesh(shopRoofMesh);
+      for (const r of buildingRoofMeshes) disposeMesh(r.mesh);
+      buildingRoofMeshes = [];
       disposeMesh(caveRoofMesh);
       disposeMesh(caveMassifMesh);
       houseUpperMesh = null;
       houseRoofMesh = null;
+      shopRoofMesh = null;
       caveRoofMesh = null;
       caveMassifMesh = null;
       for (const c of objectChunks) disposeMesh(c && c.mesh);
@@ -4686,17 +5868,37 @@
         }
       }
 
-      // 2. Arquitetura Medieval Aconchegante (Casa da Fazenda com interior & Guilda/Armazém do Pedro)
+      // 2. Arquitetura Medieval Aconchegante (Casa da Fazenda com interior & Vendinha do Pedro)
       // Construídas no layout clássico e deslocadas para o centro do mundo aberto
       const colliderSources = []; // malhas sólidas que viram hitbox (corte na altura do corpo)
+      const vendinhaDef = TRIPO && TRIPO.models && TRIPO.models.vendinha;
       {
-        const shopMb = new MeshBuilder(MAT.ROUGH_WOOD);
-        const shopFol = new MeshBuilder(MAT.WAXY_FOLIAGE);
-        buildMerchantGuildShop(shopMb, shopFol, season);
-        const ci = chunkIndexOf(31.0 + VX, 6.0 + VY);
-        mbs[ci].appendBuilder(shopMb, VX, 0, VY);
-        colliderSources.push({ verts: shopMb.verts, ox: VX, oz: VY, raised: true });
-        fols[ci].appendBuilder(shopFol, VX, 0, VY);
+        const ci = chunkIndexOf(31.0 + VX, 5.0 + VY);
+        if (vendinhaDef && vendinhaDef.parts && vendinhaDef.parts.base) {
+          const shopBase = decodeNaturePart(vendinhaDef.parts.base, MAT.ROUGH_WOOD, 1);
+          if (shopBase) mbs[ci].appendBuilder(shopBase, VX, 0, VY);
+          const shopRoof = vendinhaDef.parts.roof
+            ? decodeNaturePart(vendinhaDef.parts.roof, MAT.ROUGH_WOOD, 1)
+            : null;
+          if (shopRoof) {
+            const shopRoofMb = new MeshBuilder();
+            shopRoofMb.appendBuilder(shopRoof, VX, 0, VY);
+            shopRoofMesh = shopRoofMb.build(gl);
+          }
+          const shopCol = vendinhaDef.parts.collider
+            ? decodeNaturePart(vendinhaDef.parts.collider, MAT.ROUGH_WOOD, 1)
+            : shopBase;
+          if (shopCol) {
+            colliderSources.push({ verts: shopCol.verts, ox: VX, oz: VY, raised: true });
+          }
+        } else {
+          const shopMb = new MeshBuilder(MAT.ROUGH_WOOD);
+          const shopFol = new MeshBuilder(MAT.WAXY_FOLIAGE);
+          buildMerchantGuildShop(shopMb, shopFol, season);
+          mbs[ci].appendBuilder(shopMb, VX, 0, VY);
+          colliderSources.push({ verts: shopMb.verts, ox: VX, oz: VY, raised: true });
+          fols[ci].appendBuilder(shopFol, VX, 0, VY);
+        }
 
         const hp = {
           base: new MeshBuilder(MAT.ROUGH_WOOD),
@@ -4721,10 +5923,41 @@
       worldSpinners = [];
       for (const b of Object.values(bladeMeshCache)) disposeMesh(b);
       bladeMeshCache = {};
+      const buildingInteriorLights = [];
       if (FARM_MODELS && FARM_MODELS.models) {
         for (const b of WORLD.FARM_BUILDINGS || []) {
           const baseY = Math.max(-0.02, getTileWeightsAndHeight(b.x, b.z, tiles).h) - 0.03;
-          const ok = appendFarmModelPart(mbs[chunkIndexOf(b.x, b.z)], b.model, 'body', b.x, baseY, b.z, b.scale, b.rotY || 0, season);
+          const spec = WORLD.getBuildingInterior && WORLD.getBuildingInterior(b);
+          const ci = chunkIndexOf(b.x, b.z);
+          let ok;
+          if (spec && spec.customBarn) {
+            const roofMb = new MeshBuilder(MAT.ROUGH_WOOD);
+            ok = buildCustomBarn3D(mbs[ci], roofMb, b.x, baseY, b.z, b.scale, b.rotY || 0, season);
+            if (roofMb.verts.length) {
+              buildingRoofMeshes.push({ building: b, mesh: roofMb.build(gl) });
+            }
+            const lList = spec.lights && spec.lights.length ? spec.lights : (spec.light ? [spec.light] : []);
+            for (const lt of lList) {
+              if (WORLD.buildingLocalToWorld) {
+                const [lx, lz] = WORLD.buildingLocalToWorld(b, lt.x, lt.z);
+                buildingInteriorLights.push([lx, baseY + lt.y * b.scale, lz]);
+              }
+            }
+          } else if (spec) {
+            ok = appendFarmModelPart(mbs[ci], b.model, 'body', b.x, baseY, b.z, b.scale, b.rotY || 0, season, { partMode: 'base', interiorSpec: spec });
+            appendBuildingInterior(mbs[ci], b.model, b.x, baseY, b.z, b.scale, b.rotY || 0);
+            const roofMb = new MeshBuilder(MAT.ROUGH_WOOD);
+            appendFarmModelPart(roofMb, b.model, 'body', b.x, baseY, b.z, b.scale, b.rotY || 0, season, { partMode: 'roof', interiorSpec: spec });
+            if (roofMb.verts.length) {
+              buildingRoofMeshes.push({ building: b, mesh: roofMb.build(gl) });
+            }
+            if (spec.light && WORLD.buildingLocalToWorld) {
+              const [lx, lz] = WORLD.buildingLocalToWorld(b, spec.light.x, spec.light.z);
+              buildingInteriorLights.push([lx, baseY + spec.light.y * b.scale, lz]);
+            }
+          } else {
+            ok = appendFarmModelPart(mbs[ci], b.model, 'body', b.x, baseY, b.z, b.scale, b.rotY || 0, season);
+          }
           const mDef = FARM_MODELS.models[b.model];
           if (ok && mDef && mDef.parts && mDef.parts.blades && mDef.bladePivot) {
             if (!bladeMeshCache[b.model]) {
@@ -4753,11 +5986,13 @@
 
       rebuildTileColliders(tiles, season, colliderSources);
 
-      // Pontos de luz quente: alpendre da casa, lustre de dentro, porta do armazém (a lareira entra só acesa)
+      // Pontos de luz quente: alpendre da casa, lustre de dentro, lanterna/interior da Vendinha e lanternas dos interiores rurais
       worldLights = [
         [VX + 8.32, 1.5, VY + 8.12],
         [VX + 6.0, 1.75, VY + 4.0],
-        [VX + 31.0, 1.25, VY + 8.3]
+        [VX + 33.15, 1.72, VY + 7.55],
+        [VX + 30.85, 1.95, VY + 5.18],
+        ...buildingInteriorLights
       ];
 
       // 3. Grama Densa, Arbustos, Flores, Ponte Arqueada, Água e Detalhes Artesanais por Bloco
@@ -4931,9 +6166,9 @@
             }
           }
 
-          // Estruturas individuais fora da Casa e do Armazém
+          // Estruturas individuais fora da Casa e da Vendinha
           if (t === TILES.SHOP_COUNTER) {
-            appendShopCounter(mb, cx, cz);
+            if (!vendinhaDef) appendShopCounter(mb, cx, cz);
           } else if (t === TILES.SHIPPING_BIN) {
             appendShippingBin(mb, cx, cz);
           } else if (t === TILES.MAILBOX) {
@@ -5483,15 +6718,17 @@
       const groundY = getPlayerWalkHeight(px, pz, state.tiles);
       const jumpY = camCfg.jumpY || 0;
       const landDip = camCfg.landDip || 0;
+      const mountLift = camCfg.horseMounted ? 0.78 : 0;
 
       if (camCfg.mode === 'first') {
         const onGroundFactor = jumpY > 0.02 ? 0.0 : 1.0;
-        const bobY = walkPhase > 0 ? Math.abs(Math.sin(walkPhase * 0.42)) * 0.036 * onGroundFactor : 0;
+        const bobAmp = camCfg.horseMounted ? 0.052 : 0.036;
+        const bobY = walkPhase > 0 ? Math.abs(Math.sin(walkPhase * 0.42)) * bobAmp * onGroundFactor : 0;
         const bobSide = walkPhase > 0 ? Math.cos(walkPhase * 0.42) * 0.020 * onGroundFactor : 0;
         const rx = Math.cos(yaw), rz = Math.sin(yaw);
         const eye = [
           px + rx * bobSide,
-          groundY + 1.02 + jumpY - landDip + bobY,
+          groundY + 1.02 + mountLift + jumpY - landDip + bobY,
           pz + rz * bobSide
         ];
         const fx = Math.sin(yaw) * Math.cos(pitch);
@@ -5501,12 +6738,16 @@
       }
 
       const ox = -Math.sin(yaw) * Math.cos(pitch) * dist;
-      const oy = Math.sin(-pitch) * dist + 0.85 + groundY;
+      const oy = Math.sin(-pitch) * dist + 0.85 + mountLift * 0.6 + groundY;
       const oz = Math.cos(yaw) * Math.cos(pitch) * dist;
       let eye = [px + ox, Math.max(0.75, oy), pz + oz];
-      const target = [px, groundY + 0.68 + jumpY, pz];
-      // Câmera não atravessa a casa nem o armazém (se o jogador estiver fora deles)
-      if (!WORLD.isInsideHouse(state.player.x, state.player.y)) {
+      const target = [px, groundY + 0.68 + mountLift * 0.65 + jumpY, pz];
+      // Câmera não atravessa a casa, a Vendinha nem construções rurais (se o jogador estiver fora delas)
+      const inInterior = WORLD.isInsideAnyInterior
+        ? WORLD.isInsideAnyInterior(state.player.x, state.player.y)
+        : (WORLD.isInsideHouse(state.player.x, state.player.y) ||
+          (WORLD.isInsideShop && WORLD.isInsideShop(state.player.x, state.player.y)));
+      if (!inInterior) {
         eye = clampCameraOutsideBuildings(target, eye);
         // ...nem entra num morro: sobe o suficiente para enxergar o jogador por cima do relevo
         let raise = 0;
@@ -5525,7 +6766,7 @@
     // Volumes sólidos para a câmera: corpo da construção + telhado em prisma (cumeeira ao longo de X)
     const CAMERA_BLOCKERS = [
       { x0: VX + 2.1, x1: VX + 9.9, z0: VY - 0.05, z1: VY + 8.2, wallTop: 2.15, ridge: 4.5, zMid: VY + 4.0, halfDepth: 4.2 },
-      { x0: VX + 27.8, x1: VX + 34.2, z0: VY + 3.8, z1: VY + 8.2, wallTop: 1.8, ridge: 3.6, zMid: VY + 6.0, halfDepth: 2.3 },
+      { x0: VX + 27.8, x1: VX + 34.0, z0: VY + 2.2, z1: VY + 8.1, wallTop: 2.1, ridge: 3.65, zMid: VY + 5.18, halfDepth: 3.0 },
       // Paredão da cachoeira: 3 linhas de pedra no meio (x 16..25), 2 linhas nas pontas (x 13..15 e 26..28)
       { x0: 15.6, x1: 25.4, z0: -3.0, z1: 3.05, wallTop: 4.7, ridge: 4.7, zMid: 0, halfDepth: 10 },
       { x0: 12.6, x1: 29.4, z0: -3.0, z1: 2.05, wallTop: 4.7, ridge: 4.7, zMid: 0, halfDepth: 10 },
@@ -5574,6 +6815,225 @@
       return eye;
     }
 
+    function resolveNonToolItemSpec(def) {
+      if (!def) return null;
+      if (def.category === 'seed') {
+        const cropCol = (def.cropId && CROPS[def.cropId])
+          ? hexToRgb(CROPS[def.cropId].color)
+          : [0.92, 0.82, 0.36];
+        return {
+          mesh: meshes.fp_seed_bag,
+          builder: fpBuilders.seed_bag,
+          foodId: null,
+          scale: 0.95,
+          tint: cropCol,
+          isSeed: true
+        };
+      }
+
+      let mesh = meshes.fp_fruit;
+      let builder = fpBuilders.fruit;
+      let scale = 0.95;
+      let tint = [1, 1, 1];
+
+      if (def.id === 'wood') {
+        mesh = meshes.fp_wood_log;
+        builder = fpBuilders.wood_log;
+      } else if (def.id === 'stone') {
+        mesh = meshes.fp_stone_block;
+        builder = fpBuilders.stone_block;
+      } else if (def.id === 'copper_ore') {
+        mesh = meshes.fp_crystal;
+        builder = fpBuilders.crystal;
+        tint = [0.90, 0.52, 0.24];
+      } else if (def.id === 'quartz') {
+        mesh = meshes.fp_crystal;
+        builder = fpBuilders.crystal;
+        tint = [0.88, 0.95, 1.0];
+      } else if (def.id === 'amethyst') {
+        mesh = meshes.fp_crystal;
+        builder = fpBuilders.crystal;
+        tint = [0.68, 0.34, 0.94];
+      } else if (def.id === 'fiber') {
+        mesh = meshes.fp_weed;
+        builder = protoBuilders.weed;
+        scale = 0.55;
+      } else if (def.id === 'sprinkler') {
+        mesh = meshes.fp_sprinkler;
+        builder = protoBuilders.sprinkler;
+        scale = 0.52;
+      } else if (def.id === 'scarecrow') {
+        mesh = meshes.fp_scarecrow;
+        builder = protoBuilders.scarecrow;
+        scale = 0.32;
+      } else if (def.placeType === 'wood_fence' || def.id === 'wood_fence') {
+        mesh = meshes.fp_fence;
+        builder = protoBuilders.wood_fence;
+        scale = 0.36;
+      } else if (def.id === 'pumpkin') {
+        mesh = meshes.ripe_pumpkin;
+        builder = protoBuilders.ripe_pumpkin;
+        scale = 0.46;
+      } else if (def.id === 'corn') {
+        mesh = meshes.ripe_corn;
+        builder = protoBuilders.ripe_corn;
+        scale = 0.42;
+      } else if (def.id === 'frost_bloom') {
+        mesh = meshes.ripe_frost;
+        builder = protoBuilders.ripe_frost;
+        scale = 0.65;
+      } else if (def.id === 'coffee') {
+        mesh = meshes.fp_mug;
+        builder = fpBuilders.mug;
+      } else if (def.id === 'berry_pie') {
+        mesh = meshes.fp_pie;
+        builder = fpBuilders.pie;
+      } else if (def.category === 'fish') {
+        mesh = meshes.fp_fish;
+        builder = fpBuilders.fish;
+        if (def.id === 'golden_carp') tint = [1.0, 0.84, 0.25];
+        else if (def.id === 'old_boot') tint = [0.45, 0.30, 0.18];
+      } else if (def.id === 'mushroom') {
+        mesh = meshes.fp_mushroom;
+        builder = protoBuilders.mushroom;
+        scale = 0.62;
+      } else if (def.id === 'glow_mushroom') {
+        mesh = meshes.fp_glow_mushroom;
+        builder = protoBuilders.glow_mushroom;
+        scale = 0.62;
+      } else if (def.id === 'golden_flower') {
+        mesh = meshes.fp_flower;
+        builder = protoBuilders.golden_flower;
+        scale = 0.68;
+      } else if (CROPS[def.id]) {
+        tint = hexToRgb(CROPS[def.id].color);
+      } else if (def.id === 'wild_berry') {
+        tint = [0.58, 0.24, 0.78];
+      } else if (def.id === 'hay') {
+        mesh = meshes.fp_hay;
+        builder = fpBuilders.hay;
+      } else if (def.id === 'wool') {
+        mesh = meshes.fp_wool;
+        builder = fpBuilders.wool;
+      } else if (def.id === 'truffle') {
+        mesh = meshes.fp_truffle;
+        builder = protoBuilders.truffle;
+        scale = 1.3;
+      } else if (def.category === 'fertilizer') {
+        mesh = meshes.fp_sack;
+        builder = fpBuilders.sack;
+        tint = def.fertilizer === 'speed' ? [0.80, 0.92, 1.10] : [1.10, 1.0, 0.72];
+      } else if (def.id === 'bouquet') {
+        mesh = meshes.fp_bouquet;
+        builder = fpBuilders.bouquet;
+      } else if (def.placeType === 'building') {
+        mesh = meshes.fp_kit;
+        builder = fpBuilders.kit;
+      }
+
+      // Modelo do Kenney Food Kit tem prioridade (já vem com as cores certas)
+      const foodMesh = meshes[`food_${def.id}`];
+      if (foodMesh) {
+        return { mesh: foodMesh, builder, foodId: def.id, scale: 1, tint: [1, 1, 1] };
+      }
+      return { mesh, builder, foodId: null, scale, tint };
+    }
+
+    function builderBounds(b) {
+      if (b._bounds) return b._bounds;
+      const v = b.verts;
+      let minX = Infinity, minY = Infinity, minZ = Infinity;
+      let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+      for (let i = 0; i < v.length; i += 13) {
+        const x = v[i], y = v[i + 1], z = v[i + 2];
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (y < minY) minY = y; if (y > maxY) maxY = y;
+        if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+      }
+      b._bounds = minX <= maxX ? [minX, minY, minZ, maxX, maxY, maxZ] : [0, 0, 0, 0.1, 0.1, 0.1];
+      return b._bounds;
+    }
+
+    const CART_CARGO_BAYS = [
+      [-0.155,  0.24], [0.155,  0.24],
+      [-0.155, -0.04], [0.155, -0.04],
+      [-0.155, -0.31], [0.155, -0.31]
+    ];
+    const CART_BED_FLOOR_Y = 0.132;
+
+    function appendCargoPiece(mb, itemId, bx, by, bz, targetFit, rotY) {
+      const def = ITEMS[itemId];
+      if (!def) return 0.16;
+      const foodParts = FOOD_ITEM_MODELS[itemId];
+      if (foodParts && FOOD_MODELS && FOOD_MODELS.models) {
+        let baseFit = 0;
+        let maxTop = 0;
+        for (const p of foodParts) {
+          baseFit = Math.max(baseFit, p.fit || 0);
+          maxTop = Math.max(maxTop, (p.y || 0) + (p.fit || 0.2) * 0.72);
+        }
+        const scaleMul = Math.max(0.55, Math.min(1.05, targetFit / Math.max(baseFit || 0.25, 0.22)));
+        appendFoodItem(mb, itemId, scaleMul, bx, by, bz, rotY);
+        return Math.max(0.11, Math.min(0.24, maxTop * scaleMul));
+      }
+      const spec = resolveNonToolItemSpec(def);
+      if (!spec || !spec.builder || !spec.builder.verts.length) return 0.16;
+      const b = builderBounds(spec.builder);
+      const maxD = Math.max(b[3] - b[0], b[4] - b[1], b[5] - b[2]) || 0.2;
+      const sc = Math.min(spec.scale, targetFit / maxD);
+      const cx = (b[0] + b[3]) * 0.5, cz = (b[2] + b[5]) * 0.5;
+      const c = Math.cos(rotY), s = Math.sin(rotY);
+      const ox = bx - (cx * c - cz * s) * sc;
+      const oz = bz - (cx * s + cz * c) * sc;
+      mb.appendBuilder(spec.builder, ox, by - b[1] * sc, oz, sc, rotY, { tint: spec.tint });
+      return Math.max(0.11, Math.min(0.24, (b[4] - b[1]) * sc));
+    }
+
+    function cargoVisualKey(cart) {
+      const cargo = cart && Array.isArray(cart.cargo) ? cart.cargo : null;
+      if (!cargo) return '';
+      let key = '';
+      for (let i = 0; i < cargo.length; i++) {
+        const s = cargo[i];
+        if (!s || !s.qty) continue;
+        const bucket = s.qty >= 5 ? 3 : s.qty >= 2 ? 2 : 1;
+        key += `${i}:${s.id}:${bucket}:${s.quality > 0 ? 1 : 0}|`;
+      }
+      return key;
+    }
+
+    function syncCartCargoMesh(cart) {
+      const key = cargoVisualKey(cart);
+      if (key === cartCargoKey) return;
+      cartCargoKey = key;
+      if (cartCargoMesh) {
+        if (cartCargoMesh.buf && gl.deleteBuffer) gl.deleteBuffer(cartCargoMesh.buf);
+        if (vaoExt && cartCargoMesh.vao && vaoExt.deleteVertexArrayOES) vaoExt.deleteVertexArrayOES(cartCargoMesh.vao);
+        if (vaoExt && cartCargoMesh.shadowVao && vaoExt.deleteVertexArrayOES) vaoExt.deleteVertexArrayOES(cartCargoMesh.shadowVao);
+        cartCargoMesh = null;
+      }
+      if (!key) return;
+      const mb = new MeshBuilder(MAT.ROUGH_WOOD);
+      for (let i = 0; i < CART_CARGO_BAYS.length && i < cart.cargo.length; i++) {
+        const slot = cart.cargo[i];
+        if (!slot || !slot.qty) continue;
+        const [bx, bz] = CART_CARGO_BAYS[i];
+        const baseYaw = (i * 1.15) + 0.25;
+        if (slot.qty === 1) {
+          appendCargoPiece(mb, slot.id, bx, CART_BED_FLOOR_Y, bz, 0.24, baseYaw);
+        } else if (slot.qty < 5) {
+          appendCargoPiece(mb, slot.id, bx - 0.055, CART_BED_FLOOR_Y, bz - 0.045, 0.175, baseYaw);
+          appendCargoPiece(mb, slot.id, bx + 0.055, CART_BED_FLOOR_Y, bz + 0.045, 0.175, baseYaw + 0.9);
+        } else {
+          const h1 = appendCargoPiece(mb, slot.id, bx - 0.055, CART_BED_FLOOR_Y, bz - 0.045, 0.175, baseYaw);
+          const h2 = appendCargoPiece(mb, slot.id, bx + 0.055, CART_BED_FLOOR_Y, bz + 0.045, 0.175, baseYaw + 0.9);
+          const topY = Math.min(0.32, CART_BED_FLOOR_Y + Math.min(h1, h2) * 0.72);
+          appendCargoPiece(mb, slot.id, bx, topY, bz, 0.17, baseYaw + 1.8);
+        }
+      }
+      if (mb.verts.length) cartCargoMesh = mb.build(gl);
+    }
+
     function drawFirstPersonViewModel(activeDef, runtime, camCfg, aspect) {
       gl.clear(gl.DEPTH_BUFFER_BIT);
       gl.uniform1f(loc.uNearFade, 0.0); // item na mão nunca some
@@ -5605,6 +7065,7 @@
 
       // Segurando a carroça: as duas mãos esticadas para frente, firmes nos varais (o esforço do
       // empurrão as projeta um pouco e o passo pesado balança uma de cada vez)
+      if (runtime.horseMounted) return;
       if (runtime.cartHeld) {
         const effort = Math.max(0, Math.min(1, runtime.cartEffort || 0));
         const heave = walk > 0 ? Math.sin(walk * 0.42) * 0.010 : 0;
@@ -5659,106 +7120,25 @@
         return;
       }
 
-      if (activeDef.category === 'seed') {
-        const cropCol = (activeDef.cropId && CROPS[activeDef.cropId])
-          ? hexToRgb(CROPS[activeDef.cropId].color)
-          : [0.92, 0.82, 0.36];
+      const spec = resolveNonToolItemSpec(activeDef);
+      if (spec.isSeed) {
         bindAttribAndDraw(
-          meshes.fp_seed_bag,
+          spec.mesh,
           [baseX - 0.02, baseY + 0.01, baseZ - 0.02],
-          [0.95, 0.95, 0.95],
+          [spec.scale, spec.scale, spec.scale],
           -0.42 + swingRotY,
-          cropCol,
+          spec.tint,
           { rotX: 0.18 + swingRotX * 0.5 }
         );
         return;
       }
 
-      // Blocos, recursos, comidas e colheitas segurados na mão!
-      let itemMesh = meshes.fp_fruit;
-      let itemScale = [0.95, 0.95, 0.95];
-      let itemTint = [1, 1, 1];
-      let itemRotY = -0.55 + swingRotY;
-
-      if (activeDef.id === 'wood') {
-        itemMesh = meshes.fp_wood_log;
-      } else if (activeDef.id === 'stone') {
-        itemMesh = meshes.fp_stone_block;
-      } else if (activeDef.id === 'copper_ore') {
-        itemMesh = meshes.fp_crystal;
-        itemTint = [0.90, 0.52, 0.24];
-      } else if (activeDef.id === 'quartz') {
-        itemMesh = meshes.fp_crystal;
-        itemTint = [0.88, 0.95, 1.0];
-      } else if (activeDef.id === 'fiber') {
-        itemMesh = meshes.fp_weed;
-        itemScale = [0.55, 0.55, 0.55];
-      } else if (activeDef.id === 'sprinkler') {
-        itemMesh = meshes.fp_sprinkler;
-        itemScale = [0.52, 0.52, 0.52];
-      } else if (activeDef.id === 'scarecrow') {
-        itemMesh = meshes.fp_scarecrow;
-        itemScale = [0.32, 0.32, 0.32];
-      } else if (activeDef.placeType === 'wood_fence' || activeDef.id === 'wood_fence') {
-        itemMesh = meshes.fp_fence;
-        itemScale = [0.36, 0.36, 0.36];
-      } else if (activeDef.id === 'pumpkin') {
-        itemMesh = meshes.ripe_pumpkin;
-        itemScale = [0.46, 0.46, 0.46];
-      } else if (activeDef.id === 'corn') {
-        itemMesh = meshes.ripe_corn;
-        itemScale = [0.42, 0.42, 0.42];
-      } else if (activeDef.id === 'frost_bloom') {
-        itemMesh = meshes.ripe_frost;
-        itemScale = [0.65, 0.65, 0.65];
-      } else if (activeDef.id === 'coffee') {
-        itemMesh = meshes.fp_mug;
-      } else if (activeDef.id === 'berry_pie') {
-        itemMesh = meshes.fp_pie;
-      } else if (activeDef.category === 'fish') {
-        itemMesh = meshes.fp_fish;
-        if (activeDef.id === 'golden_carp') itemTint = [1.0, 0.84, 0.25];
-        else if (activeDef.id === 'old_boot') itemTint = [0.45, 0.30, 0.18];
-      } else if (activeDef.id === 'mushroom') {
-        itemMesh = meshes.fp_mushroom;
-        itemScale = [0.62, 0.62, 0.62];
-      } else if (activeDef.id === 'golden_flower') {
-        itemMesh = meshes.fp_flower;
-        itemScale = [0.68, 0.68, 0.68];
-      } else if (CROPS[activeDef.id]) {
-        itemTint = hexToRgb(CROPS[activeDef.id].color);
-      } else if (activeDef.id === 'wild_berry') {
-        itemTint = [0.58, 0.24, 0.78];
-      } else if (activeDef.id === 'hay') {
-        itemMesh = meshes.fp_hay;
-      } else if (activeDef.id === 'wool') {
-        itemMesh = meshes.fp_wool;
-      } else if (activeDef.id === 'truffle') {
-        itemMesh = meshes.fp_truffle;
-        itemScale = [1.3, 1.3, 1.3];
-      } else if (activeDef.category === 'fertilizer') {
-        itemMesh = meshes.fp_sack;
-        itemTint = activeDef.fertilizer === 'speed' ? [0.80, 0.92, 1.10] : [1.10, 1.0, 0.72];
-      } else if (activeDef.id === 'bouquet') {
-        itemMesh = meshes.fp_bouquet;
-      } else if (activeDef.placeType === 'building') {
-        itemMesh = meshes.fp_kit;
-      }
-
-      // Modelo do Kenney Food Kit tem prioridade (já vem com as cores certas)
-      const foodMesh = meshes[`food_${activeDef.id}`];
-      if (foodMesh) {
-        itemMesh = foodMesh;
-        itemScale = [1, 1, 1];
-        itemTint = [1, 1, 1];
-      }
-
       bindAttribAndDraw(
-        itemMesh,
+        spec.mesh,
         [baseX - 0.03, baseY + 0.01, baseZ - 0.03],
-        itemScale,
-        itemRotY,
-        itemTint,
+        [spec.scale, spec.scale, spec.scale],
+        -0.55 + swingRotY,
+        spec.tint,
         { rotX: 0.15 + swingRotX * 0.5 }
       );
     }
@@ -5841,6 +7221,7 @@
       lastAnimTick = runtime.animTick || 0;
       lastCartRuntime.cartLift = runtime.cartLift || 0;
       lastCartRuntime.cartHandBob = runtime.cartHandBob || 0;
+      lastCartRuntime.horseMounted = !!runtime.horseMounted;
       const playerGroundY = getPlayerWalkHeight(state.player.x + 0.5, state.player.y + 0.5, state.tiles);
       const playerSwimming = playerGroundY < -0.2;
       const playerJumpY = camCfg.jumpY || 0;
@@ -5899,9 +7280,16 @@
         for (const [, pos] of Object.entries(state.npcStates)) {
           const nl = liftAt(pos.x, pos.y);
           if (!isBoxVisible(pos.x, nl - 0.2, pos.y, pos.x + 1, nl + 1.6, pos.y + 1, lightPlanes)) continue;
-          const nGy = Math.max(0, getTileWeightsAndHeight(pos.x + 0.5, pos.y + 0.5, state.tiles).h);
+          const nGy = Math.max(0, getPlayerWalkHeight(pos.x + 0.5, pos.y + 0.5, state.tiles));
           bindShadowAndDraw(meshes.char_torso, shadowFBO.sLoc, [pos.x + 0.5, nGy, pos.y + 0.5], [1, 1, 1], pos.rotY !== undefined ? pos.rotY : (dirToRotY[pos.dir] || 0));
           bindShadowAndDraw(meshes.char_head, shadowFBO.sLoc, [pos.x + 0.5, nGy, pos.y + 0.5]);
+        }
+        for (const h of state.helpers || []) {
+          const hl = liftAt(h.x, h.y);
+          if (!isBoxVisible(h.x, hl - 0.2, h.y, h.x + 1, hl + 1.6, h.y + 1, lightPlanes)) continue;
+          const hGy = Math.max(0, getPlayerWalkHeight(h.x + 0.5, h.y + 0.5, state.tiles));
+          bindShadowAndDraw(meshes.char_torso, shadowFBO.sLoc, [h.x + 0.5, hGy, h.y + 0.5], [1, 1, 1], h.rotY !== undefined ? h.rotY : (dirToRotY[h.dir] || 0));
+          bindShadowAndDraw(meshes.char_hat, shadowFBO.sLoc, [h.x + 0.5, hGy, h.y + 0.5]);
         }
         for (const ani of Object.values(state.animalStates || {})) {
           const amesh = meshes[`animal_${ani.species}`];
@@ -5915,23 +7303,36 @@
           const hop = ani.moving ? Math.abs(Math.sin((ani.walkPhase || 0) * 4.5)) * (ani.species === 'chicken' || ani.species === 'duck' ? 0.055 : 0.024) * gs : 0;
           bindShadowAndDraw(amesh, shadowFBO.sLoc, [ax, agy + hop, az], [gs, gs, gs], ani.rotY || 0);
         }
+        syncCartCargoMesh(state.cart);
+        const horseShadowPose = horsePose(state, runtime.animTick, runtime.horseMounted ? playerJumpY : 0);
+        if (horseShadowPose && isBoxVisible(state.horse.x - 1.2, -0.3, state.horse.y - 1.2, state.horse.x + 2.2, 2.2, state.horse.y + 2.2, lightPlanes)) {
+          drawHorse3D(horseShadowPose, shadowFBO.sLoc);
+        }
         const cartShadowPose = cartPose(state, runtime);
         if (cartShadowPose && isBoxVisible(state.cart.x - 1.2, -0.3, state.cart.y - 1.2, state.cart.x + 2.2, 1.2, state.cart.y + 2.2, lightPlanes)) {
           const cp = cartShadowPose;
           bindShadowAndDraw(meshes.cart_body, shadowFBO.sLoc, cp.body, WHITE, cp.rotY, 0, cp.pitch, cp.roll);
+          if (cartCargoMesh && cartCargoMesh.count > 0) {
+            bindShadowAndDraw(cartCargoMesh, shadowFBO.sLoc, cp.body, WHITE, cp.rotY, 0, cp.pitch, cp.roll);
+          }
           bindShadowAndDraw(meshes.cart_wheel_l, shadowFBO.sLoc, cp.wheelL, WHITE, cp.rotY, 0, cp.spinL);
           bindShadowAndDraw(meshes.cart_wheel_r, shadowFBO.sLoc, cp.wheelR, WHITE, cp.rotY, 0, cp.spinR);
         }
         bindShadowAndDraw(houseUpperMesh, shadowFBO.sLoc, [0, 0, 0]);
         bindShadowAndDraw(houseRoofMesh, shadowFBO.sLoc, [0, 0, 0]);
+        if (shopRoofMesh && isMeshVisible(shopRoofMesh, lightPlanes)) bindShadowAndDraw(shopRoofMesh, shadowFBO.sLoc, [0, 0, 0]);
+        for (const r of buildingRoofMeshes) {
+          if (r.mesh && isMeshVisible(r.mesh, lightPlanes)) bindShadowAndDraw(r.mesh, shadowFBO.sLoc, [0, 0, 0]);
+        }
         if (caveRoofMesh && isMeshVisible(caveRoofMesh, lightPlanes)) bindShadowAndDraw(caveRoofMesh, shadowFBO.sLoc, [0, 0, 0]);
         if (caveMassifMesh && isMeshVisible(caveMassifMesh, lightPlanes)) bindShadowAndDraw(caveMassifMesh, shadowFBO.sLoc, [0, 0, 0]);
         for (const sp of worldSpinners) {
           bindShadowAndDraw(sp.mesh, shadowFBO.sLoc, sp.pos, sp.scale, sp.rotY, 0, 0, uTimeVal * sp.speed);
         }
         drawPlacedBuildings(state, season, lightPlanes, null, shadowFBO.sLoc);
-        bindShadowAndDraw(meshes.char_torso, shadowFBO.sLoc, [state.player.x + 0.5, playerGroundY + playerJumpY, state.player.y + 0.5], [1, 1, 1], -(camCfg.yaw || 0) + Math.PI);
-        bindShadowAndDraw(meshes.char_hat, shadowFBO.sLoc, [state.player.x + 0.5, playerGroundY + playerJumpY, state.player.y + 0.5]);
+        const pShadowY = playerGroundY + playerJumpY + (runtime.horseMounted ? 0.72 : 0);
+        bindShadowAndDraw(meshes.char_torso, shadowFBO.sLoc, [state.player.x + 0.5, pShadowY, state.player.y + 0.5], [1, 1, 1], -(camCfg.yaw || 0) + Math.PI);
+        bindShadowAndDraw(meshes.char_hat, shadowFBO.sLoc, [state.player.x + 0.5, pShadowY, state.player.y + 0.5]);
 
         bindVao(null);
         if (shadowFBO.sLoc.aPos >= 0) gl.disableVertexAttribArray(shadowFBO.sLoc.aPos);
@@ -5972,7 +7373,28 @@
         gl.activeTexture(gl.TEXTURE2);
         gl.bindTexture(gl.TEXTURE_2D, natureTex);
         gl.uniform1i(loc.uNature, 2);
-        gl.activeTexture(gl.TEXTURE0);
+      }
+      // Panorama 360° do céu (assets/sky.png)
+      if (skyTex) {
+        gl.activeTexture(gl.TEXTURE3);
+        gl.bindTexture(gl.TEXTURE_2D, skyTex);
+        gl.uniform1i(loc.uSkyTex, 3);
+      }
+      gl.activeTexture(gl.TEXTURE0);
+      {
+        const mins = state.timeMinutes;
+        let skyDay = 1.0;
+        if (mins < 470) skyDay = 0.55 + 0.45 * Math.max(0, (mins - 360) / 110);
+        else if (mins >= 1010 && mins < 1185) skyDay = 1.0 - (mins - 1010) / 175;
+        else if (mins >= 1185) skyDay = 0.0;
+        const sunAz = Math.atan2(atm.sunDir[2], atm.sunDir[0]);
+        const skyYaw = -sunAz / (Math.PI * 2) + (runtime.animTick || 0) * 0.000018;
+        gl.uniform4fv(loc.uSkyParams, [
+          skyTexReady ? 1.0 : 0.0,
+          skyYaw,
+          state.weather === 'rainy' ? 1.0 : 0.0,
+          skyDay
+        ]);
       }
 
       gl.uniformMatrix4fv(loc.uViewProj, false, lastViewProj);
@@ -6004,14 +7426,28 @@
       gl.uniform1f(loc.uFogNear, FOG_NEAR);
       gl.uniform1f(loc.uFogFar, FOG_FAR);
       gl.uniform1f(loc.uTime, uTimeVal);
-      // Dentro de casa as luzes (lareira, lustre) ficam acesas mesmo de dia
-      const insideHouse = WORLD.isInsideHouse(state.player.x, state.player.y);
+      // Dentro de casa, da Vendinha ou de qualquer construção rural as lanternas internas ficam acesas mesmo de dia
+      const insideBld = WORLD.getInsideBuilding ? WORLD.getInsideBuilding(state.player.x, state.player.y) : null;
+      const insideHouse =
+        WORLD.isInsideHouse(state.player.x, state.player.y) ||
+        (WORLD.isInsideShop && WORLD.isInsideShop(state.player.x, state.player.y)) ||
+        !!insideBld;
       gl.uniform1f(loc.uPointStrength, playerInCave ? 0.55 : insideHouse ? Math.max(atm.pointStrength, 0.8) : atm.pointStrength);
       gl.uniform3fv(loc.uPointColor, playerInCave ? [0.58, 0.42, 1.0] : [1.0, 0.73, 0.36]);
 
       // Os 6 lampiões mais próximos do foco da câmera iluminam a noite do mundo aberto
       const fireOn = !state.house || state.house.fireOn !== false;
       let baseLights = placedLamps.length ? worldLights.concat(placedLamps) : worldLights;
+      if (insideBld && insideBld.placed && WORLD.getBuildingInterior && WORLD.buildingLocalToWorld) {
+        const bSpec = WORLD.getBuildingInterior(insideBld);
+        const lList = bSpec ? (bSpec.lights && bSpec.lights.length ? bSpec.lights : (bSpec.light ? [bSpec.light] : [])) : [];
+        const bLights = [];
+        for (const lt of lList) {
+          const [blx, blz] = WORLD.buildingLocalToWorld(insideBld, lt.x, lt.z);
+          bLights.push([blx, placedBuildingBaseY(insideBld, state.tiles) + lt.y * insideBld.scale, blz]);
+        }
+        if (bLights.length) baseLights = baseLights.concat(bLights);
+      }
       // Na caverna, quem ilumina são os cristais e cogumelos (só lá dentro: a luz não atravessa a pedra)
       if (playerInCave) {
         baseLights = [];
@@ -6035,11 +7471,11 @@
       }
       gl.uniform3fv(loc.uPointPos, lightPts);
 
-      // 1. Domo de Céu 360° + Estrelas + Sol/Lua
+      // 1. Domo de Céu 360° (textura sky.png + ciclo dia/noite) + Estrelas + Sol/Lua
       gl.depthMask(false);
-      bindAttribAndDraw(skyDomeMesh, [eye[0], 0, eye[2]], [1, 1, 1], 0, [1, 1, 1], { isSky: true });
+      bindAttribAndDraw(skyDomeMesh, [eye[0], eye[1], eye[2]], [1, 1, 1], 0, [1, 1, 1], { isSky: true });
       if (atm.starAlpha > 0.02) {
-        bindAttribAndDraw(starFieldMesh, [eye[0], 0, eye[2]], [1, 1, 1], runtime.animTick * 0.0002, [1, 1, 1], {
+        bindAttribAndDraw(starFieldMesh, [eye[0], eye[1], eye[2]], [1, 1, 1], runtime.animTick * 0.0002, [1, 1, 1], {
           unlit: true,
           alpha: atm.starAlpha
         });
@@ -6053,8 +7489,12 @@
           Math.max(7, atm.sunDir[1] * 84),
           cz + atm.sunDir[2] * 84
         ];
-        bindAttribAndDraw(meshes.sphere, sunPos, [3.4, 3.4, 3.4], 0, [1.0, 0.96, 0.76], { unlit: true });
-        bindAttribAndDraw(meshes.sphere, sunPos, [6.4, 6.4, 6.4], 0, atm.sunColor, { unlit: true, alpha: 0.24 });
+        if (!skyTexReady) {
+          bindAttribAndDraw(meshes.sphere, sunPos, [3.4, 3.4, 3.4], 0, [1.0, 0.96, 0.76], { unlit: true });
+          bindAttribAndDraw(meshes.sphere, sunPos, [6.4, 6.4, 6.4], 0, atm.sunColor, { unlit: true, alpha: 0.24 });
+        } else if (state.weather !== 'rainy') {
+          bindAttribAndDraw(meshes.sphere, sunPos, [4.6, 4.6, 4.6], 0, atm.sunColor, { unlit: true, alpha: 0.16 });
+        }
       } else {
         const moonPos = [cx - 38, 46, cz - 36];
         bindAttribAndDraw(meshes.sphere, moonPos, [2.5, 2.5, 2.5], 0, [0.95, 0.97, 1.0], { unlit: true });
@@ -6062,24 +7502,26 @@
       }
       gl.depthMask(true);
 
-      // Nuvens fofas Ghibli
-      const cloudT = runtime.animTick * 0.01;
-      const cloudTint = state.timeMinutes >= 1185
-        ? [0.22, 0.28, 0.44]
-        : state.timeMinutes >= 1010
-          ? [1.0, 0.80, 0.66]
-          : state.weather === 'rainy'
-            ? [0.58, 0.63, 0.7]
-            : [0.99, 0.98, 0.96];
-      const cloudCount = state.weather === 'rainy' ? 16 : 12;
-      for (let i = 0; i < cloudCount; i++) {
-        const ang = (i / cloudCount) * Math.PI * 2 + cloudT * (0.028 + (i % 3) * 0.007);
-        const dist = 32 + (i % 4) * 11;
-        const clX = cx + Math.cos(ang) * dist;
-        const clZ = cz + Math.sin(ang) * dist;
-        const clY = 19 + (i % 3) * 3.4;
-        const s = 0.9 + (i % 3) * 0.32;
-        bindAttribAndDraw(cloudClusterMesh, [clX, clY, clZ], [s, s, s], ang, cloudTint, { unlit: true, alpha: 0.90 });
+      // Nuvens procedurais 3D (fallback quando a textura panorâmica sky.png ainda não carregou)
+      if (!skyTexReady) {
+        const cloudT = runtime.animTick * 0.01;
+        const cloudTint = state.timeMinutes >= 1185
+          ? [0.22, 0.28, 0.44]
+          : state.timeMinutes >= 1010
+            ? [1.0, 0.80, 0.66]
+            : state.weather === 'rainy'
+              ? [0.58, 0.63, 0.7]
+              : [0.99, 0.98, 0.96];
+        const cloudCount = state.weather === 'rainy' ? 16 : 12;
+        for (let i = 0; i < cloudCount; i++) {
+          const ang = (i / cloudCount) * Math.PI * 2 + cloudT * (0.028 + (i % 3) * 0.007);
+          const dist = 32 + (i % 4) * 11;
+          const clX = cx + Math.cos(ang) * dist;
+          const clZ = cz + Math.sin(ang) * dist;
+          const clY = 19 + (i % 3) * 3.4;
+          const s = 0.9 + (i % 3) * 0.32;
+          bindAttribAndDraw(cloudClusterMesh, [clX, clY, clZ], [s, s, s], ang, cloudTint, { unlit: true, alpha: 0.90 });
+        }
       }
 
       // 2. Horizonte 360°, Terreno Contínuo + Arquitetura Medieval, Grama/Flores densas, Floresta Batched e Água
@@ -6107,7 +7549,12 @@
         });
       }
       for (const vc of visibleChunks) if (vc.stat) bindAttribAndDraw(vc.stat, [0, 0, 0]);
-      drawPlacedBuildings(state, season, viewPlanes, eye, null, CULL_DIST);
+      const cutawayBldId = insideBld && camCfg.mode !== 'first' ? insideBld.id : null;
+      drawPlacedBuildings(state, season, viewPlanes, eye, null, CULL_DIST, cutawayBldId);
+      for (const r of buildingRoofMeshes) {
+        if (r.building && cutawayBldId === r.building.id) continue;
+        if (r.mesh && isMeshVisible(r.mesh, viewPlanes, eye, CULL_DIST)) bindAttribAndDraw(r.mesh, [0, 0, 0]);
+      }
       for (const sp of worldSpinners) {
         if (Math.hypot(sp.pos[0] - eye[0], sp.pos[2] - eye[2]) <= CULL_DIST) {
           bindAttribAndDraw(sp.mesh, sp.pos, sp.scale, sp.rotY, [1, 1, 1], { rotZ: uTimeVal * sp.speed });
@@ -6124,6 +7571,10 @@
       if (!houseCutaway) {
         if (isMeshVisible(houseUpperMesh, viewPlanes, eye, CULL_DIST)) bindAttribAndDraw(houseUpperMesh, [0, 0, 0]);
         if (isMeshVisible(houseRoofMesh, viewPlanes, eye, CULL_DIST)) bindAttribAndDraw(houseRoofMesh, [0, 0, 0]);
+      }
+      const shopCutaway = WORLD.isInsideShop && WORLD.isInsideShop(state.player.x, state.player.y) && camCfg.mode !== 'first';
+      if (!shopCutaway && shopRoofMesh && isMeshVisible(shopRoofMesh, viewPlanes, eye, CULL_DIST)) {
+        bindAttribAndDraw(shopRoofMesh, [0, 0, 0]);
       }
       // Fogo da lareira (chamas tremeluzentes)
       if (fireOn && Math.hypot(eye[0] - (VX + 7.5), eye[2] - (VY + 1.1)) < 40) {
@@ -6274,7 +7725,7 @@
         const nl = liftAt(pos.x, pos.y);
         if (!isBoxVisible(pos.x, nl - 0.2, pos.y, pos.x + 1, nl + 1.7, pos.y + 1, viewPlanes, eye, CULL_DIST)) continue;
         const nx = pos.x + 0.5, nz = pos.y + 0.5;
-        const ny = getTileWeightsAndHeight(nx, nz, state.tiles).h;
+        const ny = getPlayerWalkHeight(nx, nz, state.tiles);
         drawCharacter3D(nx, Math.max(0, ny), nz, pos.rotY !== undefined ? pos.rotY : (dirToRotY[pos.dir] || 0), pos.moving ? (pos.walkPhase || 0) : 0, 0, {
           shirt: hexToRgb(npc.shirtColor),
           hair: hexToRgb(npc.hairColor),
@@ -6284,12 +7735,74 @@
         });
       }
 
-      // 5a. Animais da Fazenda (FarmAnimals_v1)
+      // 5-bis. Fazendeiros contratados (chapéu de palha + foice/sementes conforme a tarefa)
+      for (const h of state.helpers || []) {
+        const hl = liftAt(h.x, h.y);
+        if (!isBoxVisible(h.x, hl - 0.2, h.y, h.x + 1, hl + 1.7, h.y + 1, viewPlanes, eye, CULL_DIST)) continue;
+        const hx = h.x + 0.5, hz = h.y + 0.5;
+        const hy = getPlayerWalkHeight(hx, hz, state.tiles);
+        const toolMesh = h.taskKind === 'harvest'
+          ? (meshes.tool_scythe || meshes.tool_hoe || null)
+          : h.taskKind === 'plant'
+            ? (meshes.fp_seed_bag || null)
+            : null;
+        drawCharacter3D(hx, Math.max(0, hy), hz, h.rotY !== undefined ? h.rotY : (dirToRotY[h.dir] || 0), h.moving ? (h.walkPhase || 0) : 0, h.swingTimer || 0, {
+          shirt: hexToRgb(h.shirtColor || '#4b8646'),
+          hair: hexToRgb(h.hairColor || '#5c3b1e'),
+          hasHat: true,
+          hasPack: false,
+          toolMesh
+        });
+      }
+
+      // 5a. Animais da Fazenda (FarmAnimals_v1) — animais abrigados aparecem dentro das baias (visíveis pelas portas/janelas abertas!)
       let aniIdx = 0;
+      const indoorCounts = new Map();
+      const placedByUid = new Map();
+      if (WORLD.getPlacedBuildings) {
+        for (const pb of WORLD.getPlacedBuildings()) placedByUid.set(pb.uid, pb);
+      }
       for (const ani of Object.values(state.animalStates || {})) {
         const amesh = meshes[`animal_${ani.species}`];
-        const al = amesh && !ani.inside ? liftAt(ani.x, ani.y) : 0;
-        if (!amesh || ani.inside || !isBoxVisible(ani.x, al - 0.3, ani.y, ani.x + 1, al + 1.4, ani.y + 1, viewPlanes, eye, CULL_DIST)) {
+        if (!amesh) {
+          aniIdx++;
+          continue;
+        }
+        if (ani.inside) {
+          const homeBld = ani.buildingId ? placedByUid.get(ani.buildingId) : null;
+          if (homeBld && WORLD.getBuildingInterior && WORLD.buildingLocalToWorld) {
+            const bSpec = WORLD.getBuildingInterior(homeBld);
+            const seeInside = bSpec && (bSpec.customBarn || (insideBld && insideBld.uid === homeBld.uid));
+            if (seeInside && Math.hypot(homeBld.x - eye[0], homeBld.z - eye[2]) <= Math.min(CULL_DIST, 42)) {
+              const slotIdx = indoorCounts.get(homeBld.uid) || 0;
+              indoorCounts.set(homeBld.uid, slotIdx + 1);
+              let lx = 0, lz = 0, rotOff = 0;
+              if (bSpec.stalls && bSpec.stalls.length) {
+                const st = bSpec.stalls[slotIdx % bSpec.stalls.length];
+                lx = st.x;
+                lz = st.z;
+                rotOff = st.rotY || 0;
+              } else if (bSpec.room) {
+                const r = bSpec.room;
+                const cols = 2;
+                const col = slotIdx % cols;
+                const row = Math.floor(slotIdx / cols);
+                lx = r.x0 + 0.35 + ((r.x1 - r.x0 - 0.70) * col);
+                lz = r.z0 + 0.45 + Math.min(r.z1 - r.z0 - 0.90, row * 0.72);
+                rotOff = col % 2 ? -0.4 : 0.4;
+              }
+              const [wx, wz] = WORLD.buildingLocalToWorld(homeBld, lx, lz);
+              const gy = placedBuildingBaseY(homeBld, state.tiles) + (bSpec.floorY || 0.05) * homeBld.scale;
+              const gs = animalGrowth(ani) * (homeBld.ranchType === 'coop' ? 0.85 : 0.96);
+              const breathe = Math.sin(runtime.animTick * 0.05 + aniIdx * 1.3) * 0.02;
+              bindAttribAndDraw(amesh, [wx, gy, wz], [gs, gs * (1 + breathe), gs], (homeBld.rotY || 0) + rotOff, WHITE);
+            }
+          }
+          aniIdx++;
+          continue;
+        }
+        const al = liftAt(ani.x, ani.y);
+        if (!isBoxVisible(ani.x, al - 0.3, ani.y, ani.x + 1, al + 1.4, ani.y + 1, viewPlanes, eye, CULL_DIST)) {
           aniIdx++;
           continue;
         }
@@ -6298,30 +7811,47 @@
         aniIdx++;
       }
 
-      // 5a'. Carroça de mão (carcaça inclina com o terreno/varais; rodas giram pelo quanto andaram)
+      // 5a'. Cavalo montável (articulado, fiel às imagens multiview) + Carroça de mão (e arreio quando atrelada)
+      const hpose = horsePose(state, runtime.animTick, runtime.horseMounted ? playerJumpY : 0);
+      if (hpose && isBoxVisible(state.horse.x - 1.2, -0.3, state.horse.y - 1.2, state.horse.x + 2.2, 2.3, state.horse.y + 2.2, viewPlanes, eye, CULL_DIST)) {
+        drawHorse3D(hpose, null);
+      }
+
+      syncCartCargoMesh(state.cart);
       const cpose = cartPose(state, runtime);
       if (cpose && isBoxVisible(state.cart.x - 1.2, -0.3, state.cart.y - 1.2, state.cart.x + 2.2, 1.2, state.cart.y + 2.2, viewPlanes, eye, CULL_DIST)) {
         bindAttribAndDraw(meshes.cart_body, cpose.body, WHITE, cpose.rotY, WHITE, { rotX: cpose.pitch, rotZ: cpose.roll });
+        if (cartCargoMesh && cartCargoMesh.count > 0) {
+          bindAttribAndDraw(cartCargoMesh, cpose.body, WHITE, cpose.rotY, WHITE, { rotX: cpose.pitch, rotZ: cpose.roll });
+        }
         bindAttribAndDraw(meshes.cart_wheel_l, cpose.wheelL, WHITE, cpose.rotY, WHITE, { rotX: cpose.spinL });
         bindAttribAndDraw(meshes.cart_wheel_r, cpose.wheelR, WHITE, cpose.rotY, WHITE, { rotX: cpose.spinR });
+        if (hpose && state.horse && state.horse.hitched) {
+          drawHorseHarness(hpose, cpose);
+        }
       }
 
       if (camCfg.mode !== 'first' && !camCfg.hidePlayer) {
         const px = state.player.x + 0.5, pz = state.player.y + 0.5;
-        // Segurando a carroça: de frente para a caçamba, braços esticados nos varais e sem ferramenta
-        const holdingCart = !!(runtime.cartHeld && state.cart);
+        const mounted = !!(runtime.horseMounted && hpose);
+        // Segurando a carroça: de frente para a caçamba; montado no cavalo: sentado na sela segurando as rédeas
+        const holdingCart = !mounted && !!(runtime.cartHeld && state.cart);
+        const charY = mounted ? hpose.seatY : (playerGroundY + playerJumpY);
+        const charRot = mounted ? hpose.rotY : (holdingCart ? state.cart.rot + Math.PI : (dirToRotY[state.player.dir] || 0));
         drawCharacter3D(
-          px, playerGroundY + playerJumpY, pz,
-          holdingCart ? state.cart.rot + Math.PI : (dirToRotY[state.player.dir] || 0),
-          runtime.walkPhase,
-          holdingCart ? 0 : runtime.swingTimer,
+          mounted ? hpose.seatX : px,
+          charY,
+          mounted ? hpose.seatZ : pz,
+          charRot,
+          mounted ? 0 : runtime.walkPhase,
+          holdingCart || mounted ? 0 : runtime.swingTimer,
           {
             shirt: hexToRgb((state.player && state.player.shirtColor) || '#c94c38'),
             hair: hexToRgb('#4e2e14'),
             hasHat: true,
             hasPack: true,
-            armsForward: holdingCart,
-            toolMesh: heldToolKey && !holdingCart ? meshes[heldToolKey] : null
+            armsForward: holdingCart || mounted,
+            toolMesh: heldToolKey && !holdingCart && !mounted ? meshes[heldToolKey] : null
           }
         );
       }
@@ -6374,26 +7904,31 @@
     // Peças do personagem: { mesh, pos, scale, tint, rotX }. O desenho e a mira (NPCs) usam a mesma lista.
     const TOOL_SCALE = [0.82, 0.82, 0.82];
     function characterParts(wx, wy, wz, rotY, walkPhase, swingTimer, opts) {
-      const bob = walkPhase > 0 ? Math.abs(Math.sin(walkPhase * 0.45)) * 0.06 : 0;
-      const stride = walkPhase > 0 ? Math.sin(walkPhase * 0.45) * 0.09 : 0;
-      const armSwing = swingTimer > 0 ? 0.22 : -stride;
+      const bob = walkPhase > 0 ? Math.abs(Math.sin(walkPhase * 0.45)) * 0.055 : 0;
+      const stride = walkPhase > 0 ? Math.sin(walkPhase * 0.45) * 0.085 : 0;
+      const legAngle = walkPhase > 0 ? Math.sin(walkPhase * 0.45) * 0.42 : 0;
+      const armSwing = swingTimer > 0 ? 0.20 : -stride * 0.85;
+      const armAngle = swingTimer > 0 ? -0.75 : -legAngle * 0.75;
       const c = Math.cos(rotY), s = Math.sin(rotY);
       const off = (lx, ly, lz) => [wx + lx * c - lz * s, wy + ly, wz + lx * s + lz * c];
       const body = [wx, wy + bob, wz];
       // Segurando os varais: os dois braços esticados para frente e um pouco para baixo, sem balançar
-      const armL = opts.armsForward ? off(-0.24, 0.58 + bob, 0.02) : off(-0.26, 0.58 + bob, -armSwing);
-      const armR = opts.armsForward ? off(0.24, 0.58 + bob, 0.02) : off(0.26, 0.58 + bob, armSwing);
-      const armRotX = opts.armsForward ? -1.0 : 0;
+      const armL = opts.armsForward ? off(-0.20, 0.56 + bob, 0.02) : off(-0.205, 0.56 + bob, -armSwing * 0.5);
+      const armR = opts.armsForward ? off(0.20, 0.56 + bob, 0.02) : off(0.205, 0.56 + bob, armSwing * 0.5);
+      const armRotL = opts.armsForward ? -1.02 : -armAngle;
+      const armRotR = opts.armsForward ? -1.02 : armAngle;
 
       const parts = [
-        { mesh: meshes.char_leg, pos: off(-0.11, 0.28, stride), scale: WHITE, tint: WHITE, rotX: 0 },
-        { mesh: meshes.char_leg, pos: off(0.11, 0.28, -stride), scale: WHITE, tint: WHITE, rotX: 0 },
-        { mesh: meshes.char_arm, pos: armL, scale: WHITE, tint: opts.shirt, rotX: armRotX },
-        { mesh: meshes.char_arm, pos: armR, scale: WHITE, tint: opts.shirt, rotX: armRotX },
-        { mesh: meshes.char_torso, pos: body, scale: WHITE, tint: opts.shirt, rotX: 0 }
+        { mesh: meshes.char_leg, pos: off(-0.082, 0.275, stride * 0.45), scale: WHITE, tint: WHITE, rotX: legAngle },
+        { mesh: meshes.char_leg, pos: off(0.082, 0.275, -stride * 0.45), scale: WHITE, tint: WHITE, rotX: -legAngle },
+        { mesh: meshes.char_arm, pos: armL, scale: WHITE, tint: opts.shirt, rotX: armRotL },
+        { mesh: meshes.char_arm, pos: armR, scale: WHITE, tint: opts.shirt, rotX: armRotR },
+        { mesh: meshes.char_hand, pos: armL, scale: WHITE, tint: WHITE, rotX: armRotL },
+        { mesh: meshes.char_hand, pos: armR, scale: WHITE, tint: WHITE, rotX: armRotR },
+        { mesh: meshes.char_torso, pos: body, scale: WHITE, tint: opts.shirt, rotX: 0 },
+        { mesh: meshes.char_pack, pos: body, scale: WHITE, tint: WHITE, rotX: 0 }
       ];
       if (opts.hasPack) {
-        parts.push({ mesh: meshes.char_pack, pos: body, scale: WHITE, tint: WHITE, rotX: 0 });
         parts.push({ mesh: meshes.char_scarf, pos: body, scale: WHITE, tint: WHITE, rotX: 0 });
       }
       parts.push({ mesh: meshes.char_head, pos: body, scale: WHITE, tint: WHITE, rotX: 0 });
@@ -6401,7 +7936,7 @@
       if (opts.hasHat) parts.push({ mesh: meshes.char_hat, pos: body, scale: WHITE, tint: WHITE, rotX: 0 });
       if (opts.toolMesh) {
         const swingX = swingTimer > 0 ? 1.15 : 0.45;
-        parts.push({ mesh: opts.toolMesh, pos: off(0.28, 0.34 + bob, 0.14 + armSwing), scale: TOOL_SCALE, tint: WHITE, rotX: swingX });
+        parts.push({ mesh: opts.toolMesh, pos: off(0.22, 0.33 + bob, 0.14 + armSwing), scale: TOOL_SCALE, tint: WHITE, rotX: swingX });
       }
       return parts;
     }
@@ -6462,10 +7997,13 @@
 
       const tipGround = cartGroundY(state, ax - s * G.tipZ, az + c * G.tipZ);
       let pitch = cartPitchFor(CART_TIP_BOTTOM_Y, G.tipZ, tipGround - axleY);
-      const lift = Math.max(0, Math.min(1, (runtime && runtime.cartLift) || 0));
+      const hitchedHorse = state.horse && state.horse.hitched ? state.horse : null;
+      const lift = hitchedHorse ? 1.0 : Math.max(0, Math.min(1, (runtime && runtime.cartLift) || 0));
       if (lift > 0.001) {
-        const handGround = getPlayerWalkHeight(state.player.x + 0.5, state.player.y + 0.5, state.tiles);
-        const handY = handGround + CART_HAND_H + ((runtime && runtime.cartHandBob) || 0);
+        const handGround = hitchedHorse
+          ? cartGroundY(state, hitchedHorse.x + 0.5, hitchedHorse.y + 0.5)
+          : getPlayerWalkHeight(state.player.x + 0.5, state.player.y + 0.5, state.tiles);
+        const handY = handGround + (hitchedHorse ? 0.62 : (CART_HAND_H + ((runtime && runtime.cartHandBob) || 0)));
         const held = cartPitchFor(CART_SHAFT_Y, G.handleZ, handY - axleY);
         pitch += (held - pitch) * lift;
       }
@@ -6487,11 +8025,123 @@
     }
 
     function cartPickParts(pose) {
-      return [
+      const parts = [
         [meshes.cart_body, pose.body[0], pose.body[1], pose.body[2], 1, pose.rotY, pose.pitch],
         [meshes.cart_wheel_l, pose.wheelL[0], pose.wheelL[1], pose.wheelL[2], 1, pose.rotY, pose.spinL],
         [meshes.cart_wheel_r, pose.wheelR[0], pose.wheelR[1], pose.wheelR[2], 1, pose.rotY, pose.spinR]
       ];
+      if (cartCargoMesh && cartCargoMesh.count > 0) {
+        parts.push([cartCargoMesh, pose.body[0], pose.body[1], pose.body[2], 1, pose.rotY, pose.pitch]);
+      }
+      return parts;
+    }
+
+    // Pose articulada do cavalo (mesma no desenho, sombra e mira)
+    function horsePose(state, animTick, jumpY = 0) {
+      const horse = state && state.horse;
+      if (!horse || !Number.isFinite(horse.x) || !meshes.horse_body) return null;
+      const hx = horse.x + 0.5, hz = horse.y + 0.5;
+      const th = horse.rot || 0;
+      const c = Math.cos(th), s = Math.sin(th);
+      const gy = Math.max(-0.04, getPlayerWalkHeight(hx, hz, state.tiles));
+      const fY = Math.max(-0.04, getPlayerWalkHeight(hx - s * 0.45, hz + c * 0.45, state.tiles));
+      const bY = Math.max(-0.04, getPlayerWalkHeight(hx + s * 0.45, hz - c * 0.45, state.tiles));
+      const slopePitch = Math.max(-0.28, Math.min(0.28, Math.atan2(bY - fY, 0.90)));
+
+      const spd = horse.speed || 0;
+      const moveK = Math.min(1, spd / 5.5);
+      const gallopK = Math.max(0, Math.min(1, (spd - 5.8) / 4.0));
+      const ph = horse.gaitPhase || 0;
+      const bob = moveK > 0.05
+        ? Math.abs(Math.sin(ph)) * (0.045 + gallopK * 0.045) * moveK
+        : Math.sin((animTick || 0) * 0.045) * 0.008;
+      const gallopPitch = Math.sin(ph) * (0.04 + gallopK * 0.08) * moveK;
+      const headNod = moveK > 0.05
+        ? Math.sin(ph - 0.5) * (0.08 + gallopK * 0.11) * moveK
+        : Math.sin((animTick || 0) * 0.032) * 0.045;
+      const tailSway = moveK > 0.05
+        ? 0.24 + gallopK * 0.28 + Math.sin(ph * 1.1) * 0.10 * moveK
+        : 0.06 + Math.sin((animTick || 0) * 0.055) * 0.05;
+
+      // Ciclo das 4 patas: trote diagonal em baixa velocidade, galope assimétrico em alta velocidade
+      const amp = (0.34 + gallopK * 0.24) * moveK;
+      const legFL = Math.sin(ph) * amp;
+      const legFR = Math.sin(ph + (gallopK > 0.35 ? 0.85 : Math.PI)) * amp;
+      const legBL = Math.sin(ph + (gallopK > 0.35 ? Math.PI : Math.PI)) * amp;
+      const legBR = Math.sin(ph + (gallopK > 0.35 ? Math.PI + 0.85 : 0)) * amp;
+
+      const baseY = gy + bob + jumpY;
+      const toW = (lx, ly, lz) => [hx + lx * c - lz * s, baseY + ly, hz + lx * s + lz * c];
+
+      return {
+        body: [hx, baseY, hz],
+        rotY: th,
+        pitch: slopePitch + gallopPitch,
+        headPos: toW(0, 0.90, 0.40),
+        headRotX: slopePitch * 0.5 + headNod,
+        tailPos: toW(0, 0.88, -0.58),
+        tailRotX: tailSway,
+        legs: [
+          { mesh: meshes.horse_leg_f, pos: toW(-0.155, 0.68, 0.40), rotX: legFL },
+          { mesh: meshes.horse_leg_f, pos: toW(0.155, 0.68, 0.40), rotX: legFR },
+          { mesh: meshes.horse_leg_b, pos: toW(-0.160, 0.68, -0.40), rotX: legBL },
+          { mesh: meshes.horse_leg_b, pos: toW(0.160, 0.68, -0.40), rotX: legBR }
+        ],
+        seatX: hx + s * 0.04,
+        seatY: baseY + 0.72,
+        seatZ: hz - c * 0.04,
+        harnessL: toW(-0.24, 0.72, -0.10),
+        harnessR: toW(0.24, 0.72, -0.10)
+      };
+    }
+
+    function drawHorse3D(pose, shadowLoc) {
+      if (!pose || !meshes.horse_body) return;
+      if (shadowLoc) {
+        bindShadowAndDraw(meshes.horse_body, shadowLoc, pose.body, WHITE, pose.rotY, 0, pose.pitch);
+        bindShadowAndDraw(meshes.horse_head, shadowLoc, pose.headPos, WHITE, pose.rotY, 0, pose.headRotX);
+        bindShadowAndDraw(meshes.horse_tail, shadowLoc, pose.tailPos, WHITE, pose.rotY, 0, pose.tailRotX);
+        for (const l of pose.legs) bindShadowAndDraw(l.mesh, shadowLoc, l.pos, WHITE, pose.rotY, 0, l.rotX);
+      } else {
+        bindAttribAndDraw(meshes.horse_body, pose.body, WHITE, pose.rotY, WHITE, { rotX: pose.pitch });
+        bindAttribAndDraw(meshes.horse_head, pose.headPos, WHITE, pose.rotY, WHITE, { rotX: pose.headRotX });
+        bindAttribAndDraw(meshes.horse_tail, pose.tailPos, WHITE, pose.rotY, WHITE, { rotX: pose.tailRotX });
+        for (const l of pose.legs) bindAttribAndDraw(l.mesh, l.pos, WHITE, pose.rotY, WHITE, { rotX: l.rotX });
+      }
+    }
+
+    function drawHorseHarness(hpose, cpose) {
+      if (!meshes.horse_strap || !hpose || !cpose) return;
+      const G = CART_GEOM;
+      const cc = Math.cos(cpose.rotY), cs = Math.sin(cpose.rotY);
+      const cp = Math.cos(cpose.pitch), sp = Math.sin(cpose.pitch);
+      for (const side of [-1, 1]) {
+        const a = side < 0 ? hpose.harnessL : hpose.harnessR;
+        const lx = side * G.shaftX;
+        const ly = CART_SHAFT_Y * cp - G.handleZ * sp;
+        const lz = CART_SHAFT_Y * sp + G.handleZ * cp;
+        const bx = cpose.body[0] + lx * cc - lz * cs;
+        const by = cpose.body[1] + ly;
+        const bz = cpose.body[2] + lx * cs + lz * cc;
+        const dx = bx - a[0], dy = by - a[1], dz = bz - a[2];
+        const len = Math.hypot(dx, dy, dz);
+        if (len < 0.05 || len > 3.5) continue;
+        const mid = [(a[0] + bx) * 0.5, (a[1] + by) * 0.5, (a[2] + bz) * 0.5];
+        const yaw = Math.atan2(-dx, dz);
+        const horiz = Math.hypot(dx, dz) || 1e-4;
+        const pitch = -Math.atan2(dy, horiz);
+        bindAttribAndDraw(meshes.horse_strap, mid, [1, 1, len], yaw, WHITE, { rotX: pitch });
+      }
+    }
+
+    function horsePickParts(pose) {
+      if (!pose) return [];
+      const parts = [
+        [meshes.horse_body, pose.body[0], pose.body[1], pose.body[2], 1, pose.rotY, pose.pitch],
+        [meshes.horse_head, pose.headPos[0], pose.headPos[1], pose.headPos[2], 1, pose.rotY, pose.headRotX]
+      ];
+      for (const l of pose.legs) parts.push([l.mesh, l.pos[0], l.pos[1], l.pos[2], 1, pose.rotY, l.rotX]);
+      return parts;
     }
 
     // NPCs são desenhados parados (sem passada) e sem mochila/chapéu
@@ -6738,11 +8388,20 @@
 
       for (const [id, pos] of Object.entries(state.npcStates || {})) {
         const nx = pos.x + 0.5, nz = pos.y + 0.5;
-        const ny = Math.max(0, getTileWeightsAndHeight(nx, nz, state.tiles).h);
+        const ny = Math.max(0, getPlayerWalkHeight(nx, nz, state.tiles));
         const rotY = DIR_TO_ROT_Y[pos.dir] || 0;
         const parts = characterParts(nx, ny, nz, rotY, 0, 0, NPC_PICK_OPTS)
           .map((p) => [p.mesh, p.pos[0], p.pos[1], p.pos[2], p.scale, rotY, p.rotX]);
         consider(pickParts(ray, parts, bestT), { x: Math.round(pos.x), y: Math.round(pos.y), kind: 'npc', npcId: id }, parts);
+      }
+
+      for (const h of state.helpers || []) {
+        const hx = h.x + 0.5, hz = h.y + 0.5;
+        const hy = Math.max(0, getPlayerWalkHeight(hx, hz, state.tiles));
+        const rotY = h.rotY !== undefined ? h.rotY : (DIR_TO_ROT_Y[h.dir] || 0);
+        const parts = characterParts(hx, hy, hz, rotY, 0, 0, { shirt: WHITE, hair: WHITE, hasHat: true, hasPack: false, toolMesh: null })
+          .map((p) => [p.mesh, p.pos[0], p.pos[1], p.pos[2], p.scale, rotY, p.rotX]);
+        consider(pickParts(ray, parts, bestT), { x: Math.round(h.x), y: Math.round(h.y), kind: 'helper', helperId: h.id }, parts);
       }
 
       let aniIdx = 0;
@@ -6754,6 +8413,15 @@
           consider(pickParts(ray, parts, bestT), { x: Math.round(ani.x), y: Math.round(ani.y), kind: 'animal', animalId: id }, parts);
         }
         aniIdx++;
+      }
+
+      // Cavalo montável (quando não está montado, mirar nele seleciona para montar)
+      if (!lastCartRuntime.horseMounted && state.horse) {
+        const hpose = horsePose(state, lastAnimTick, 0);
+        if (hpose) {
+          const hparts = horsePickParts(hpose);
+          consider(pickParts(ray, hparts, bestT), { x: Math.round(state.horse.x), y: Math.round(state.horse.y), kind: 'horse' }, hparts);
+        }
       }
 
       // Carroça de mão (carcaça + rodas, na mesma pose do desenho)
@@ -6803,8 +8471,13 @@
             const box = [tx, 0, ty, tx + 1, 1.85, ty + 1.18];
             consider(intersectRayAABB(ray, box[0], box[1], box[2], box[3], box[4], box[5], bestT), { x: tx, y: ty, kind: 'door' }, null, box);
           } else if (tile === TILES.SHOP_COUNTER) {
-            const parts = [[pickProtos.shop_counter, cx, 0, cz, 1, 0]];
-            consider(pickParts(ray, parts, bestT), { x: tx, y: ty, kind: 'shop' }, parts);
+            if (TRIPO && TRIPO.models && TRIPO.models.vendinha) {
+              const box = [tx, HOUSE_FLOOR_Y, ty + 0.34, tx + 1.0, HOUSE_FLOOR_Y + 0.82, ty + 0.98];
+              consider(intersectRayAABB(ray, box[0], box[1], box[2], box[3], box[4], box[5], bestT), { x: tx, y: ty, kind: 'shop' }, null, box);
+            } else {
+              const parts = [[pickProtos.shop_counter, cx, 0, cz, 1, 0]];
+              consider(pickParts(ray, parts, bestT), { x: tx, y: ty, kind: 'shop' }, parts);
+            }
           } else if (tile === TILES.SHIPPING_BIN) {
             const parts = [[pickProtos.shipping_bin, cx, 0, cz, 1, 0]];
             consider(pickParts(ray, parts, bestT), { x: tx, y: ty, kind: 'shipping_bin' }, parts);

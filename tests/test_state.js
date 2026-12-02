@@ -779,7 +779,8 @@ function runTests() {
     const [plotKey, crowKey] = freeKeys;
     base.tilled[plotKey] = { watered: true, crop: { id: 'parsnip', stageDays: 2, ready: false } };
     base.objects[crowKey] = { type: 'scarecrow', hp: 1 };
-    const valleyBefore = Object.keys(base.objects).filter((k) => { const [x, y] = k.split(',').map(Number); return WORLD.isInLegacyValley(x, y); }).sort();
+    const inShopFootprint = (x, y) => WORLD.SHOP && x >= DATA.VILLAGE_OFFSET_X + WORLD.SHOP.x0 && x <= DATA.VILLAGE_OFFSET_X + WORLD.SHOP.x1 && y >= DATA.VILLAGE_OFFSET_Y + WORLD.SHOP.y0 && y <= DATA.VILLAGE_OFFSET_Y + WORLD.SHOP.y1;
+    const valleyBefore = Object.keys(base.objects).filter((k) => { const [x, y] = k.split(',').map(Number); return WORLD.isInLegacyValley(x, y) && !inShopFootprint(x, y); }).sort();
 
     const v6 = STATE.deserializeState(JSON.stringify(base));
     assert.strictEqual(v6.worldVersion, STATE.WORLD_VERSION);
@@ -1021,8 +1022,14 @@ function runTests() {
     }
   }
   assert.strictEqual(STATE.isTileBlockedForMovement(rs, coopGeo.door.x, coopGeo.door.y), false, 'Door stays walkable');
+  // Agora o jogador entra pela porta aberta do Galinheiro e encosta na parede dos fundos sem atravessar
   const walkIn = STATE.moveCircle(rs, coopGeo.door.x, coopGeo.door.y + 0.4, 0, -3, STATE.PLAYER_RADIUS);
-  assert.ok(walkIn.y > coopGeo.footprint.y1 + 0.5, 'Player cannot walk into the coop');
+  assert.ok(walkIn.y < coopGeo.footprint.y1, `Player walks through open coop doorway (ended at y=${walkIn.y.toFixed(2)})`);
+  assert.ok(walkIn.y > coopGeo.footprint.y0 - 0.1, `Coop back wall stops the player (ended at y=${walkIn.y.toFixed(2)})`);
+  assert.strictEqual(WORLD.getInsideBuilding(walkIn.x, walkIn.y)?.uid, coopUid, 'getInsideBuilding identifies the player inside the coop');
+  // Paredes fechadas (lateral e fundo) continuam bloqueando por fora
+  const sideTry = STATE.moveCircle(rs, coopGeo.footprint.x0 - 1.2, (coopGeo.footprint.y0 + coopGeo.footprint.y1) / 2, 2.5, 0, STATE.PLAYER_RADIUS);
+  assert.ok(sideTry.x < coopGeo.footprint.x0 + 0.2, `Coop side wall blocks entry from outside (ended at x=${sideTry.x.toFixed(2)})`);
   // Não dá para construir em cima de outra construção
   rs.player.x = coopSpot.x; rs.player.y = coopSpot.y + 3;
   assert.strictEqual(RANCH.computePlacement(rs, 'coop', coopSpot.x, coopSpot.y - 1).ok, false, 'Cannot overlap buildings');
@@ -1269,8 +1276,12 @@ function runTests() {
     }
     g.timeMinutes = 7 * 60;
     assert.ok(/Píer/.test(STATE.getNpcScheduleTarget(g, 'marina').label), 'Marina fishes on the pier in the morning');
+    for (const slot of DATA.NPC_SCHEDULES.pedro) {
+      assert.ok(WORLD.isInsideShop(slot.x, slot.y), `Pedro circulates inside the Vendinha (${slot.x},${slot.y})`);
+    }
     g.timeMinutes = 19 * 60;
-    for (const id of ['pedro', 'marina', 'luna']) assert.ok(/Praça/.test(STATE.getNpcScheduleTarget(g, id).label), `${id} meets at the plaza at night`);
+    for (const id of ['marina', 'luna']) assert.ok(/Praça/.test(STATE.getNpcScheduleTarget(g, id).label), `${id} meets at the plaza at night`);
+    assert.ok(WORLD.isInsideShop(STATE.getNpcScheduleTarget(g, 'pedro').x, STATE.getNpcScheduleTarget(g, 'pedro').y), 'Pedro tends the Vendinha at night');
     const p = STATE.findWalkPath(g, 57, 31, 48, 39);
     for (const step of p) assert.strictEqual(STATE.isTileBlockedForMovement(g, step.x, step.y, { npc: true }), false, 'NPC path avoids blocked tiles');
   }
@@ -1434,6 +1445,123 @@ function runTests() {
     up.timeMinutes = 360 + D; // mais 1 dia de cultivo molhado
     STATE.tickCrops(up);
     assert.strictEqual(op.crop.ready, true, 'Old 2/3 parsnip finishes after one more crop day');
+  }
+
+  // 22. Fazendeiros contratáveis: contratação, colheita, plantio, destino de entrega, pausa, virada de dia e save/load
+  {
+    const hs = STATE.createNewGameState(() => 0.5);
+    assert.ok(Array.isArray(DATA.FARM_HELPERS) && DATA.FARM_HELPERS.length >= 3, 'FARM_HELPERS catalog exists');
+    assert.ok(Array.isArray(hs.helpers) && hs.helpers.length === 0, 'New game starts with 0 helpers');
+
+    // Sem ouro suficiente não contrata
+    hs.gold = 100;
+    const tooPoor = STATE.hireHelper(hs, 'ze');
+    assert.strictEqual(tooPoor.ok, false, 'Cannot hire helper without enough gold');
+    assert.strictEqual(hs.helpers.length, 0);
+
+    // Contratação válida desconta ouro e impede duplicata
+    hs.gold = 1500;
+    const hired = STATE.hireHelper(hs, 'ze');
+    assert.strictEqual(hired.ok, true, 'Hiring Zé succeeds with enough gold');
+    assert.strictEqual(hs.gold, 1500 - DATA.FARM_HELPERS[0].cost, 'Gold deducted on hire');
+    assert.strictEqual(hs.helpers.length, 1);
+    assert.strictEqual(STATE.hireHelper(hs, 'ze').ok, false, 'Duplicate helper hire is rejected');
+
+    const ze = hs.helpers[0];
+    assert.strictEqual(ze.active, true);
+    assert.strictEqual(ze.delivery, 'shipping');
+
+    // Colheita automática para Caixa de Entregas (padrão)
+    const tx = DATA.VILLAGE_OFFSET_X + 7;
+    const ty = DATA.VILLAGE_OFFSET_Y + 12;
+    const k1 = WORLD.tileKey(tx, ty);
+    delete hs.objects[k1];
+    hs.tilled[k1] = { watered: true, crop: { id: 'parsnip', stageDays: 3, ready: true, lastTick: STATE.worldMinute(hs) } };
+    const shipBefore = hs.shippingBin.length;
+    const hRes = STATE.helperHarvestPlot(hs, ze, tx, ty, () => 0.9);
+    assert.strictEqual(hRes.ok, true, 'Helper harvests ripe crop');
+    assert.strictEqual(hRes.deliveredTo, 'shipping', 'Default delivery goes to shipping bin');
+    assert.strictEqual(hs.tilled[k1].crop, null, 'Non-regrow plot becomes empty after harvest');
+    assert.ok(hs.shippingBin.length > shipBefore, 'Harvested item appears in shippingBin');
+    assert.strictEqual(ze.harvestedToday, hRes.qty);
+    assert.strictEqual(ze.totalHarvested, hRes.qty);
+
+    // Entrega configurada para Baú da Casa + planta com rebrota (morango) permanece plantada
+    assert.strictEqual(STATE.setHelperDelivery(hs, 'ze', 'storage').delivery, 'storage');
+    const k2 = WORLD.tileKey(tx + 1, ty);
+    delete hs.objects[k2];
+    hs.tilled[k2] = { watered: true, crop: { id: 'strawberry', stageDays: 5, ready: true, lastTick: STATE.worldMinute(hs) } };
+    const hRes2 = STATE.helperHarvestPlot(hs, ze, tx + 1, ty, () => 0.9);
+    assert.strictEqual(hRes2.ok, true, 'Helper harvests regrow crop');
+    assert.strictEqual(hRes2.deliveredTo, 'storage', 'Configured delivery goes to storage chest');
+    assert.ok(hs.storage.some((s) => s && s.id === 'strawberry'), 'Strawberry stored in house chest');
+    assert.ok(hs.tilled[k2].crop && hs.tilled[k2].crop.ready === false && hs.tilled[k2].crop.isRegrow === true, 'Regrow crop stays planted');
+
+    // Fallback para Caixa de Entregas quando o Baú estiver completamente cheio
+    for (let i = 0; i < hs.storage.length; i++) {
+      if (!hs.storage[i]) hs.storage[i] = { id: 'wood', qty: 1, quality: 0 };
+    }
+    const k3 = WORLD.tileKey(tx + 2, ty);
+    delete hs.objects[k3];
+    hs.tilled[k3] = { watered: true, crop: { id: 'potato', stageDays: 4, ready: true, lastTick: STATE.worldMinute(hs) } };
+    const hRes3 = STATE.helperHarvestPlot(hs, ze, tx + 2, ty, () => 0.9);
+    assert.strictEqual(hRes3.ok, true);
+    assert.strictEqual(hRes3.deliveredTo, 'shipping', 'Falls back to shipping bin when storage is full');
+
+    // Plantio automático: consome primeiro do Baú da Casa, depois da Mochila, e respeita a estação
+    hs.storage.fill(null);
+    hs.inventory.fill(null);
+    hs.seasonIndex = 0; // Primavera
+    // Semente fora da estação (abóbora = Outono) não deve ser plantada na Primavera
+    hs.storage[0] = { id: 'pumpkin_seed', qty: 2, quality: 0 };
+    assert.strictEqual(STATE.findHelperSeed(hs), null, 'Off-season seeds are ignored by helper');
+    assert.strictEqual(STATE.helperPlantPlot(hs, ze, tx, ty).ok, false, 'Cannot plant without in-season seeds');
+
+    // Adiciona semente de Primavera no Baú e na Mochila -> usa Baú primeiro
+    hs.storage[1] = { id: 'parsnip_seed', qty: 1, quality: 0 };
+    hs.inventory[0] = { id: 'potato_seed', qty: 2, quality: 0 };
+    const p1 = STATE.helperPlantPlot(hs, ze, tx, ty);
+    assert.strictEqual(p1.ok, true, 'Helper plants seasonal seed on empty tilled plot');
+    assert.strictEqual(p1.source, 'storage', 'Takes seed from storage before inventory');
+    assert.strictEqual(p1.cropId, 'parsnip');
+    assert.strictEqual(hs.storage[1], null, 'Consumed last seed from storage slot');
+    assert.strictEqual(hs.tilled[k1].crop.id, 'parsnip');
+    assert.strictEqual(ze.plantedToday, 1);
+
+    // Próximo plantio busca da Mochila
+    const k4 = WORLD.tileKey(tx + 3, ty);
+    delete hs.objects[k4];
+    hs.tilled[k4] = { watered: false, crop: null };
+    const p2 = STATE.helperPlantPlot(hs, ze, tx + 3, ty);
+    assert.strictEqual(p2.ok, true);
+    assert.strictEqual(p2.source, 'inventory', 'Falls back to inventory seeds when storage has none');
+    assert.strictEqual(p2.cropId, 'potato');
+    assert.strictEqual(hs.inventory[0].qty, 1);
+
+    // Pausar e retomar trabalho
+    assert.strictEqual(STATE.toggleHelperActive(hs, 'ze').active, false);
+    assert.strictEqual(ze.active, false);
+    assert.strictEqual(STATE.toggleHelperActive(hs, 'ze').active, true);
+    assert.strictEqual(ze.active, true);
+
+    // Save/Load preserva fazendeiros e migra saves antigos sem `helpers`
+    const serialized = STATE.serializeState(hs);
+    const reloaded = STATE.deserializeState(serialized);
+    assert.strictEqual(reloaded.helpers.length, 1);
+    assert.strictEqual(reloaded.helpers[0].id, 'ze');
+    assert.strictEqual(reloaded.helpers[0].delivery, 'storage');
+    assert.strictEqual(reloaded.helpers[0].totalPlanted, 2);
+
+    const legacyObj = JSON.parse(serialized);
+    delete legacyObj.helpers;
+    const migrated = STATE.deserializeState(JSON.stringify(legacyObj));
+    assert.ok(Array.isArray(migrated.helpers) && migrated.helpers.length === 0, 'Legacy saves without helpers migrate cleanly');
+
+    // Virada de dia zera contadores diários mas mantém totais
+    STATE.advanceToNextDay(reloaded, { rng: () => 0.99 });
+    assert.strictEqual(reloaded.helpers[0].harvestedToday, 0, 'Daily harvest count resets on new day');
+    assert.strictEqual(reloaded.helpers[0].plantedToday, 0, 'Daily plant count resets on new day');
+    assert.strictEqual(reloaded.helpers[0].totalPlanted, 2, 'Total stats persist across days');
   }
 
   console.log('Todos os testes de simulação de Vale Dourado passaram com sucesso!');
