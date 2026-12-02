@@ -2257,7 +2257,7 @@
             customCodeInput.type = 'text';
             customCodeInput.maxLength = 24;
             customCodeInput.className = 'mp-input';
-            customCodeInput.placeholder = 'Código opcional (ex.: MARCO-ANA)';
+            customCodeInput.placeholder = 'Código opcional (ex.: MARCO)';
             const createBtn = document.createElement('button');
             createBtn.type = 'button';
             createBtn.className = 'game-btn green';
