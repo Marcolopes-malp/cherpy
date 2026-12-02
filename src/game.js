@@ -27,6 +27,7 @@
     RANCH_BUILDINGS,
     SHOP_STOCK,
     SILO_CAPACITY,
+    FARM_HELPERS,
     getShopSeedIdsForSeason
   } = DATA;
 
@@ -215,7 +216,7 @@
     particles3D: [],
     floatingTexts: [],
     ambientFlakes: [],
-    activeModal: null, // null | 'pause' | 'bag' | 'shop' | 'craft' | 'journal' | 'shipping' | 'cart' | 'sleep' | 'summary' | 'help' | 'studio'
+    activeModal: null, // null | 'pause' | 'bag' | 'shop' | 'craft' | 'journal' | 'shipping' | 'cart' | 'helper' | 'sleep' | 'summary' | 'help' | 'studio'
     pauseTab: 'geral',
     shopTab: 'buy',
     shopCategory: 'all',
@@ -224,6 +225,7 @@
     fishing: null,
     passingOut: false,
     npcTimers: { pedro: 2, marina: 3, luna: 1.5 },
+    helperNav: {},
     // Carroça de mão (o renderer lê cartHeld / cartLift / cartHandBob / cartEffort)
     cartHeld: false,
     cartLift: 0,        // 0 = varais no chão, 1 = nas mãos
@@ -256,6 +258,7 @@
 
   // Todo jogo tem a carroça de mão e o cavalo (saves antigos ganham ambos perto da casa)
   function withCart(st) {
+    if (STATE.ensureHelpers) STATE.ensureHelpers(st);
     if (CART) {
       CART.ensureCart(st);
       CART.settleCart(st, st.cart);
@@ -335,6 +338,7 @@
     state = withCart(loaded);
     if (WORLD.syncPlacedBuildings) WORLD.syncPlacedBuildings(state);
     runtime.npcNav = {};
+    runtime.helperNav = {};
     runtime.fishing = null;
     runtime.buildPreview = null;
     runtime.targetTile3D = null;
@@ -1916,6 +1920,7 @@
           dismountHorse(true);
           releaseCart(true);
           state = withCart(STATE.createNewGameState());
+          runtime.helperNav = {};
           saveGame(true);
           closeModal(false);
           renderHud();
@@ -2159,11 +2164,34 @@
   }
 
   const SHOP_TABS = [
-    { id: 'buy',      icon: '🛒', label: 'Comprar',   desc: 'Sementes da estação, ferramentas, insumos do rancho e presentes' },
-    { id: 'animals',  icon: '🐄', label: 'Animais',   desc: 'Aves e gado para os seus abrigos construídos na fazenda' },
-    { id: 'upgrades', icon: '⚒️', label: 'Melhorias', desc: 'Aprimore suas ferramentas e amplie a capacidade da fazenda' },
-    { id: 'sell',     icon: '💰', label: 'Vender',    desc: 'Venda colheitas, peixes e produtos na hora com ouro imediato' }
+    { id: 'buy',      icon: '🛒', label: 'Comprar',    desc: 'Sementes da estação, ferramentas, insumos do rancho e presentes' },
+    { id: 'animals',  icon: '🐄', label: 'Animais',    desc: 'Aves e gado para os seus abrigos construídos na fazenda' },
+    { id: 'upgrades', icon: '⚒️', label: 'Melhorias',  desc: 'Aprimore suas ferramentas e amplie a capacidade da fazenda' },
+    { id: 'sell',     icon: '💰', label: 'Vender',     desc: 'Venda colheitas, peixes e produtos na hora com ouro imediato' },
+    { id: 'helpers',  icon: '🧑‍🌾', label: 'Fazendeiros', desc: 'Contrate ajudantes para colher plantas prontas e replantar em ritmo calmo' }
   ];
+
+  function countSeasonalSeeds() {
+    const season = STATE.getSeasonName(state);
+    let storageQty = 0;
+    let bagQty = 0;
+    const isSeasonSeed = (slot) => {
+      if (!slot || slot.qty <= 0) return false;
+      const def = ITEMS[slot.id];
+      if (!def || def.category !== 'seed') return false;
+      if (def.cropId === 'mixed') return season !== 'Inverno';
+      const crop = CROPS[def.cropId];
+      return !!(crop && crop.seasons.includes(season));
+    };
+    const storage = Array.isArray(state.storage) ? state.storage : [];
+    for (let i = 0; i < storage.length; i++) {
+      if (isSeasonSeed(storage[i])) storageQty += storage[i].qty;
+    }
+    for (let i = 0; i < state.inventory.length; i++) {
+      if (isSeasonSeed(state.inventory[i])) bagQty += state.inventory[i].qty;
+    }
+    return { season, storageQty, bagQty, total: storageQty + bagQty };
+  }
 
   function countSellableSlots() {
     let slots = 0;
@@ -2226,7 +2254,10 @@
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = `vg-nav-item${t.id === activeTab ? ' active' : ''}`;
-      const badge = t.id === 'sell' && sellSummary.slots > 0 ? `<span class="shop-nav-badge">${sellSummary.slots}</span>` : '';
+      const hiredCount = (state.helpers || []).length;
+      const badge = t.id === 'sell' && sellSummary.slots > 0
+        ? `<span class="shop-nav-badge">${sellSummary.slots}</span>`
+        : (t.id === 'helpers' && hiredCount > 0 ? `<span class="shop-nav-badge">${hiredCount}</span>` : '');
       btn.innerHTML = `<span class="vg-nav-icon">${t.icon}</span><span class="vg-nav-text">${t.label}</span>${badge}<span class="vg-nav-key">${i + 1}</span>`;
       btn.addEventListener('click', () => {
         AUDIO.playClick();
@@ -2260,7 +2291,7 @@
 
     const sideHint = document.createElement('div');
     sideHint.className = 'vg-side-hint';
-    sideHint.textContent = 'ESC sair • 1–4 trocar seção';
+    sideHint.textContent = 'ESC sair • 1–5 trocar seção';
     sidebar.appendChild(sideHint);
 
     // -------- ÁREA PRINCIPAL DA VENDINHA --------
@@ -2617,9 +2648,203 @@
       }
     }
 
+    // ==================== ABA: FAZENDEIROS ====================
+    else if (activeTab === 'helpers') {
+      const helpersList = STATE.ensureHelpers ? STATE.ensureHelpers(state) : (state.helpers || []);
+      const seedsInfo = countSeasonalSeeds();
+      const banner = document.createElement('div');
+      banner.className = 'shop-info-banner';
+      banner.innerHTML = `
+        <div class="shop-banner-pills">
+          <span class="shop-vac-pill ok">🧑‍🌾 Equipe ativa: <b>${helpersList.length}/${(FARM_HELPERS || []).length}</b></span>
+          <span class="shop-vac-pill${seedsInfo.total > 0 ? ' ok' : ' warn'}">🌱 Sementes de ${seedsInfo.season}: <b>${seedsInfo.total}</b> (Baú: ${seedsInfo.storageQty} • Mochila: ${seedsInfo.bagQty})</span>
+        </div>
+        <div class="shop-banner-tip">
+          Fazendeiros caminham pela lavoura em <b>ritmo calmo</b>: colhem automaticamente plantas prontas e plantam sementes da estação nos canteiros vazios (buscam primeiro no <b>Baú da Casa</b>, depois na <b>Mochila</b>). Fale com eles na fazenda com <b>E</b> para pausar ou trocar o destino da colheita!
+        </div>
+      `;
+      body.appendChild(banner);
+
+      const grid = document.createElement('div');
+      grid.className = 'shop-upgrade-grid';
+      for (const def of (FARM_HELPERS || [])) {
+        const hired = helpersList.find((h) => h.id === def.id);
+        const card = document.createElement('div');
+        card.className = `shop-product-card shop-upgrade-card${hired ? ' owned' : ''}`;
+
+        const top = document.createElement('div');
+        top.className = 'shop-card-top';
+        const iconBox = document.createElement('div');
+        iconBox.className = 'shop-card-icon shop-animal-emoji';
+        iconBox.textContent = '🧑‍🌾';
+        iconBox.style.borderColor = def.shirtColor;
+        top.appendChild(iconBox);
+
+        const head = document.createElement('div');
+        head.className = 'shop-card-head';
+        const paceLabel = def.harvestTime >= 3.3 ? 'Ritmo bem calmo' : def.harvestTime >= 2.9 ? 'Ritmo tranquilo' : 'Ritmo firme';
+        const chips = hired
+          ? [
+              `<span class="shop-meta-chip ok">${hired.active ? '🟢 Trabalhando' : '⏸️ Pausado'}</span>`,
+              `<span class="shop-meta-chip">🌾 Colheu hoje: <b>${hired.harvestedToday || 0}</b></span>`,
+              `<span class="shop-meta-chip">🌱 Plantou hoje: <b>${hired.plantedToday || 0}</b></span>`,
+              `<span class="shop-meta-chip">${hired.delivery === 'storage' ? '🏠 Entrega: Baú' : '📦 Entrega: Caixa'}</span>`
+            ]
+          : [
+              `<span class="shop-meta-chip${state.gold >= def.cost ? ' ok' : ' warn'}">🪙 ${def.cost}g (pagamento único)</span>`,
+              `<span class="shop-meta-chip">🚶 ${paceLabel}</span>`,
+              `<span class="shop-meta-chip">🌾 Colhe e 🌱 Planta</span>`
+            ];
+        head.innerHTML = `
+          <div class="shop-card-title-row">
+            <span class="shop-card-name">${def.name}</span>
+            ${hired ? '<span class="shop-done-badge">✔ Contratado</span>' : `<span class="shop-price-pill">🪙 <span>${def.cost}g</span></span>`}
+          </div>
+          <div class="shop-card-desc">${def.bio}</div>
+          <div class="shop-meta-chips">${chips.join('')}</div>
+        `;
+        top.appendChild(head);
+        card.appendChild(top);
+
+        const foot = document.createElement('div');
+        foot.className = 'shop-card-foot';
+        if (!hired) {
+          const statusTxt = document.createElement('span');
+          statusTxt.className = 'shop-card-desc';
+          statusTxt.textContent = state.gold >= def.cost ? 'Pronto para começar hoje!' : `Faltam ${def.cost - state.gold}g`;
+          foot.appendChild(statusTxt);
+
+          const hireBtn = document.createElement('button');
+          hireBtn.type = 'button';
+          hireBtn.className = 'game-btn green shop-buy-btn';
+          hireBtn.textContent = `🤝 Contratar (${def.cost}g)`;
+          hireBtn.disabled = state.gold < def.cost;
+          hireBtn.addEventListener('click', () => {
+            const res = STATE.hireHelper(state, def.id);
+            if (res.ok) {
+              AUDIO.playFishCatch();
+              showToast(`🧑‍🌾 ${def.name} foi contratado e já está indo para a lavoura!`);
+              saveGame(true);
+              renderHud();
+              openShopModal('helpers');
+            } else {
+              showToast(res.message || 'Não foi possível contratar.');
+            }
+          });
+          foot.appendChild(hireBtn);
+        } else {
+          const actions = document.createElement('div');
+          actions.className = 'shop-card-actions';
+
+          const pauseBtn = document.createElement('button');
+          pauseBtn.type = 'button';
+          pauseBtn.className = `game-btn ${hired.active ? 'secondary' : 'green'} shop-buy-btn`;
+          pauseBtn.textContent = hired.active ? '⏸️ Pausar' : '▶️ Trabalhar';
+          pauseBtn.addEventListener('click', () => {
+            AUDIO.playClick();
+            STATE.toggleHelperActive(state, hired.id);
+            if (runtime.helperNav) delete runtime.helperNav[hired.id];
+            openShopModal('helpers');
+          });
+          actions.appendChild(pauseBtn);
+
+          const delivBtn = document.createElement('button');
+          delivBtn.type = 'button';
+          delivBtn.className = 'game-btn secondary shop-buy-btn';
+          delivBtn.textContent = hired.delivery === 'storage' ? '🏠 Entrega: Baú' : '📦 Entrega: Caixa';
+          delivBtn.addEventListener('click', () => {
+            AUDIO.playClick();
+            STATE.setHelperDelivery(state, hired.id, hired.delivery === 'storage' ? 'shipping' : 'storage');
+            openShopModal('helpers');
+          });
+          actions.appendChild(delivBtn);
+
+          foot.appendChild(actions);
+        }
+        card.appendChild(foot);
+        grid.appendChild(card);
+      }
+      body.appendChild(grid);
+    }
+
     shell.appendChild(sidebar);
     shell.appendChild(stage);
     elModalContent.appendChild(shell);
+  }
+
+  function openHelperModal(helperId) {
+    const list = STATE.ensureHelpers ? STATE.ensureHelpers(state) : (state.helpers || []);
+    const h = list.find((it) => it.id === helperId);
+    if (!h) return;
+    const def = (FARM_HELPERS || []).find((d) => d.id === h.id) || { role: 'Ajudante de Lavoura', bio: '' };
+    const seedsInfo = countSeasonalSeeds();
+
+    openModal('helper', `🧑‍🌾 ${h.name} — ${def.role}`);
+
+    const card = document.createElement('div');
+    card.className = 'shop-info-banner';
+    card.innerHTML = `
+      <div class="shop-banner-pills">
+        <span class="shop-vac-pill${h.active ? ' ok' : ' warn'}">${h.active ? '🟢 Trabalhando' : '⏸️ Pausado'}</span>
+        <span class="shop-vac-pill ok">📋 ${h.activity || 'Aguardando lavoura'}</span>
+        <span class="shop-vac-pill${seedsInfo.total > 0 ? ' ok' : ' warn'}">🌱 Sementes (${seedsInfo.season}): <b>${seedsInfo.total}</b></span>
+      </div>
+      <div class="shop-banner-tip">${def.bio}</div>
+    `;
+    elModalContent.appendChild(card);
+
+    const stats = document.createElement('div');
+    stats.className = 'help-card';
+    stats.innerHTML = `
+      <h3>📊 Produção de ${h.name}</h3>
+      • <b>Colheita hoje:</b> ${h.harvestedToday || 0} item(ns) (total: ${h.totalHarvested || 0})<br>
+      • <b>Plantio hoje:</b> ${h.plantedToday || 0} semente(s) (total: ${h.totalPlanted || 0})<br>
+      • <b>Destino das colheitas:</b> ${h.delivery === 'storage' ? '🏠 Baú da Casa (se encher, vai para a Caixa de Entregas)' : '📦 Caixa de Entregas (vende ao amanhecer)'}<br>
+      • <b>Sementes para plantar:</b> busca automaticamente no <b>Baú da Casa</b> (${seedsInfo.storageQty}) e depois na <b>Mochila</b> (${seedsInfo.bagQty}).
+    `;
+    elModalContent.appendChild(stats);
+
+    const controls = document.createElement('div');
+    controls.className = 'shop-card-actions';
+    controls.style.marginTop = '12px';
+
+    const toggleBtn = document.createElement('button');
+    toggleBtn.type = 'button';
+    toggleBtn.className = `game-btn ${h.active ? 'secondary' : 'green'}`;
+    toggleBtn.textContent = h.active ? '⏸️ Pausar Trabalho' : '▶️ Retomar Trabalho';
+    toggleBtn.addEventListener('click', () => {
+      AUDIO.playClick();
+      STATE.toggleHelperActive(state, h.id);
+      if (runtime.helperNav) delete runtime.helperNav[h.id];
+      showToast(h.active ? `🧑‍🌾 ${h.name} voltou para a lavoura!` : `🧑‍🌾 ${h.name} está descansando.`);
+      openHelperModal(h.id);
+    });
+    controls.appendChild(toggleBtn);
+
+    const deliveryBtn = document.createElement('button');
+    deliveryBtn.type = 'button';
+    deliveryBtn.className = 'game-btn secondary';
+    deliveryBtn.textContent = h.delivery === 'storage' ? '📦 Mudar entrega para Caixa de Entregas' : '🏠 Mudar entrega para Baú da Casa';
+    deliveryBtn.addEventListener('click', () => {
+      AUDIO.playClick();
+      const nextMode = h.delivery === 'storage' ? 'shipping' : 'storage';
+      STATE.setHelperDelivery(state, h.id, nextMode);
+      showToast(nextMode === 'storage'
+        ? `🏠 ${h.name} agora guarda as colheitas no Baú da Casa.`
+        : `📦 ${h.name} agora leva as colheitas para a Caixa de Entregas.`);
+      openHelperModal(h.id);
+    });
+    controls.appendChild(deliveryBtn);
+
+    elModalContent.appendChild(controls);
+
+    elModalFooter.classList.remove('hidden');
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'game-btn green';
+    closeBtn.textContent = 'Fechar';
+    closeBtn.addEventListener('click', () => closeModal(true));
+    elModalFooter.appendChild(closeBtn);
   }
 
   function materialsText(items) {
@@ -2880,6 +3105,7 @@
       dismountHorse(true);
       releaseCart(true);
       state = withCart(STATE.createNewGameState());
+      runtime.helperNav = {};
       saveGame(true);
       closeModal();
       renderHud();
@@ -3112,6 +3338,7 @@
           • Pesque mirando na água com a <b>Vara de Pesca (6)</b>.<br>
           • Cada estação dura <b>10 dias</b> — fique atento às sementes da estação!<br>
           • <b>Aspersores</b> regam automaticamente a área 3x3 em volta (8 blocos) toda manhã.<br>
+          • 🧑‍🌾 Contrate <b>Fazendeiros</b> na Vendinha do Pedro (aba <b>Fazendeiros</b>) para colher plantas prontas e replantar sementes do Baú/Mochila em ritmo calmo.<br>
           • 📰 O <b>Jornal do Vale</b> chega toda manhã: alguns produtos valem bem mais naquele dia.<br>
           • 📬 A <b>caixa de correio</b> ao lado da porta recebe cartas dos moradores (presentes e receitas secretas).<br>
           • ✨ Dizem que existe uma <b>caverna de cristais</b> atrás da Cachoeira do Vale, ao norte...
@@ -3780,6 +4007,7 @@
     dismountHorse(true);
     releaseCart(true);
     const summary = STATE.advanceToNextDay(state, { passedOut });
+    runtime.helperNav = {};
     runtime.cam.yaw = 2.68;
     runtime.cam.pitch = -0.10;
     syncCameraAngles();
@@ -4064,6 +4292,19 @@
     return null;
   }
 
+  function findHelperNearTile(tx, ty) {
+    let bestId = null;
+    let bestD = 1.05;
+    for (const h of (state.helpers || [])) {
+      const d = Math.hypot(h.x - tx, h.y - ty);
+      if (d <= bestD) {
+        bestD = d;
+        bestId = h.id;
+      }
+    }
+    return bestId;
+  }
+
   function findAnimalNearTile(tx, ty) {
     let bestId = null;
     let bestD = 1.05;
@@ -4104,6 +4345,17 @@
       faceTowards(tx, ty);
       openNpcDialogue(npcId);
       return true;
+    }
+
+    // 1a. Fazendeiro contratado
+    const helperId = exact ? (hit.kind === 'helper' ? hit.helperId : null) : findHelperNearTile(tx, ty);
+    if (helperId) {
+      const helper = (state.helpers || []).find((it) => it.id === helperId);
+      if (helper && isWithinReach(helper.x, helper.y, 4.4)) {
+        faceTowards(helper.x, helper.y);
+        openHelperModal(helper.id);
+        return true;
+      }
     }
 
     // 1b. Bichinho da fazenda (fazer carinho!)
@@ -5171,6 +5423,325 @@
     }
   }
 
+  // -------------------- IA DOS FAZENDEIROS CONTRATADOS (RITMO CALMO) --------------------
+  function getHelperHomeSpot(index) {
+    const spots = [
+      { x: VX + 7, y: VY + 10 },
+      { x: VX + 9, y: VY + 10 },
+      { x: VX + 6, y: VY + 11 }
+    ];
+    return spots[index % spots.length];
+  }
+
+  function helperFacePoint(h, tx, ty, dt) {
+    const dx = tx - h.x;
+    const dy = ty - h.y;
+    if (Math.hypot(dx, dy) > 0.01) {
+      const target = Math.atan2(-dx, dy);
+      let diff = target - (h.rotY || 0);
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      h.rotY = (h.rotY || 0) + diff * Math.min(1, dt * 8);
+      h.dir = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up');
+    }
+  }
+
+  function updateHelpers(dt) {
+    const helpers = state.helpers;
+    if (!Array.isArray(helpers) || !helpers.length) return;
+    if (!runtime.helperNav) runtime.helperNav = {};
+
+    const nowSec = runtime.animTick / 60;
+    const claimed = new Set();
+    for (const h of helpers) {
+      const n = runtime.helperNav[h.id];
+      if (h.active && n && n.targetKey) claimed.add(n.targetKey);
+    }
+
+    const helperDefs = FARM_HELPERS || [];
+    for (let idx = 0; idx < helpers.length; idx++) {
+      const h = helpers[idx];
+      const def = helperDefs.find((d) => d.id === h.id) || { walkSpeed: 1.15, harvestTime: 3.4, plantTime: 3.8, restTime: 2.2 };
+      const nav = runtime.helperNav[h.id] || (runtime.helperNav[h.id] = {
+        targetKey: null,
+        tx: 0,
+        ty: 0,
+        kind: null,
+        path: null,
+        workTimer: 0,
+        restTimer: 0,
+        wait: 0,
+        swingPulse: 0,
+        blockedUntil: {}
+      });
+
+      if (h.swingTimer > 0) h.swingTimer = Math.max(0, h.swingTimer - dt);
+
+      if (!h.active) {
+        h.moving = false;
+        h.taskKind = null;
+        h.activity = 'Descansando (pausado)';
+        if (nav.targetKey) {
+          claimed.delete(nav.targetKey);
+          nav.targetKey = null;
+          nav.kind = null;
+          nav.path = null;
+          nav.workTimer = 0;
+        }
+        continue;
+      }
+
+      // 1. Pausa calma entre um canteiro e outro
+      if (nav.restTimer > 0) {
+        nav.restTimer = Math.max(0, nav.restTimer - dt);
+        h.moving = false;
+        h.taskKind = null;
+        h.activity = 'Recuperando o fôlego...';
+        continue;
+      }
+
+      // 2. Executando colheita ou plantio no canteiro alvo
+      if (nav.workTimer > 0 && nav.targetKey) {
+        const plot = state.tilled[nav.targetKey];
+        if (plot && plot.crop && !plot.crop.ready && STATE.growPlot) STATE.growPlot(state, plot);
+        const stillValid = nav.kind === 'harvest'
+          ? !!(plot && plot.crop && plot.crop.ready)
+          : !!(plot && !plot.crop && STATE.findHelperSeed(state));
+
+        if (!stillValid) {
+          claimed.delete(nav.targetKey);
+          nav.targetKey = null;
+          nav.kind = null;
+          nav.path = null;
+          nav.workTimer = 0;
+          h.taskKind = null;
+          continue;
+        }
+
+        h.moving = false;
+        h.taskKind = nav.kind;
+        helperFacePoint(h, nav.tx, nav.ty, dt);
+        const cropName = nav.kind === 'harvest' && plot && plot.crop && ITEMS[plot.crop.id]
+          ? ITEMS[plot.crop.id].name
+          : '';
+        h.activity = nav.kind === 'harvest'
+          ? (cropName ? `Colhendo ${cropName}...` : 'Colhendo lavoura...')
+          : 'Plantando sementes...';
+
+        nav.swingPulse -= dt;
+        if (nav.swingPulse <= 0) {
+          nav.swingPulse = 0.95;
+          h.swingTimer = 0.42;
+        }
+
+        nav.workTimer -= dt;
+        if (nav.workTimer <= 0) {
+          const distPlayer = Math.hypot(h.x - state.player.x, h.y - state.player.y);
+          if (nav.kind === 'harvest') {
+            const res = STATE.helperHarvestPlot(state, h, nav.tx, nav.ty);
+            if (res.ok) {
+              const itemDef = ITEMS[res.itemId];
+              spawnParticles(nav.tx, nav.ty, '#9ff26b', 8);
+              if (distPlayer < 18) {
+                const destIcon = res.deliveredTo === 'storage' ? '🏠' : '📦';
+                spawnFloatingText(nav.tx, nav.ty, `🧑‍🌾 +${res.qty} ${itemDef ? itemDef.name : ''} ${destIcon}`, '#c8ff8c');
+              }
+              if (distPlayer < 14) AUDIO.playHarvest();
+              renderHud();
+            }
+          } else if (nav.kind === 'plant') {
+            const res = STATE.helperPlantPlot(state, h, nav.tx, nav.ty);
+            if (res.ok) {
+              const cropItem = ITEMS[res.cropId];
+              spawnParticles(nav.tx, nav.ty, '#e8d08e', 6);
+              if (distPlayer < 18) {
+                spawnFloatingText(nav.tx, nav.ty, `🌱 ${cropItem ? cropItem.name : 'Plantado'}`, '#ffe89e');
+              }
+              if (distPlayer < 14) AUDIO.playPlant();
+              renderHotbar();
+            }
+          }
+          claimed.delete(nav.targetKey);
+          nav.targetKey = null;
+          nav.kind = null;
+          nav.path = null;
+          nav.workTimer = 0;
+          nav.restTimer = def.restTime;
+          h.taskKind = null;
+        }
+        continue;
+      }
+
+      // 3. Se já tem alvo, valida e caminha devagar até ele
+      if (nav.targetKey) {
+        const plot = state.tilled[nav.targetKey];
+        if (plot && plot.crop && !plot.crop.ready && STATE.growPlot) STATE.growPlot(state, plot);
+        const stillValid = nav.kind === 'harvest'
+          ? !!(plot && plot.crop && plot.crop.ready)
+          : !!(plot && !plot.crop && STATE.findHelperSeed(state));
+
+        if (!stillValid) {
+          claimed.delete(nav.targetKey);
+          nav.targetKey = null;
+          nav.kind = null;
+          nav.path = null;
+          h.taskKind = null;
+        } else {
+          const distGoal = Math.hypot(h.x - nav.tx, h.y - nav.ty);
+          if (distGoal <= 1.25) {
+            nav.path = null;
+            nav.workTimer = nav.kind === 'harvest' ? def.harvestTime : def.plantTime;
+            nav.swingPulse = 0.15;
+            h.moving = false;
+            h.taskKind = nav.kind;
+            helperFacePoint(h, nav.tx, nav.ty, dt);
+            continue;
+          }
+          if (!nav.path) {
+            nav.path = STATE.findWalkPath(state, h.x, h.y, nav.tx, nav.ty, NPC_PATH_OPTS);
+            if (!nav.path) {
+              nav.blockedUntil[nav.targetKey] = nowSec + 8;
+              claimed.delete(nav.targetKey);
+              nav.targetKey = null;
+              nav.kind = null;
+              h.moving = false;
+              continue;
+            }
+          }
+        }
+      }
+
+      // 4. Sem alvo: procura primeiro plantas prontas para colher, depois canteiros vazios para plantar
+      if (!nav.targetKey) {
+        let bestHarvest = null;
+        let bestHarvestDist = Infinity;
+        let bestPlant = null;
+        let bestPlantDist = Infinity;
+        let hasEmptyPlots = false;
+        const canPlantNow = !!STATE.findHelperSeed(state);
+
+        for (const [key, plot] of Object.entries(state.tilled || {})) {
+          if (!plot) continue;
+          if (claimed.has(key)) continue;
+          if (nav.blockedUntil[key] && nav.blockedUntil[key] > nowSec) continue;
+          const parts = key.split(',');
+          const tx = Number(parts[0]);
+          const ty = Number(parts[1]);
+          if (!Number.isFinite(tx) || !Number.isFinite(ty)) continue;
+
+          if (plot.crop) {
+            if (!plot.crop.ready && STATE.growPlot) STATE.growPlot(state, plot);
+            if (plot.crop.ready) {
+              const d = Math.hypot(tx - h.x, ty - h.y);
+              if (d < bestHarvestDist) {
+                bestHarvestDist = d;
+                bestHarvest = { key, tx, ty };
+              }
+            }
+          } else {
+            hasEmptyPlots = true;
+            if (canPlantNow) {
+              const d = Math.hypot(tx - h.x, ty - h.y);
+              if (d < bestPlantDist) {
+                bestPlantDist = d;
+                bestPlant = { key, tx, ty };
+              }
+            }
+          }
+        }
+
+        const chosen = bestHarvest
+          ? { key: bestHarvest.key, tx: bestHarvest.tx, ty: bestHarvest.ty, kind: 'harvest' }
+          : (bestPlant ? { key: bestPlant.key, tx: bestPlant.tx, ty: bestPlant.ty, kind: 'plant' } : null);
+
+        if (chosen) {
+          const path = Math.hypot(h.x - chosen.tx, h.y - chosen.ty) <= 1.25
+            ? []
+            : STATE.findWalkPath(state, h.x, h.y, chosen.tx, chosen.ty, NPC_PATH_OPTS);
+          if (path) {
+            nav.targetKey = chosen.key;
+            nav.tx = chosen.tx;
+            nav.ty = chosen.ty;
+            nav.kind = chosen.kind;
+            nav.path = path.length ? path : null;
+            claimed.add(chosen.key);
+            h.taskKind = chosen.kind;
+            h.activity = chosen.kind === 'harvest' ? 'Indo colher' : 'Indo plantar';
+            if (!path.length) {
+              nav.workTimer = chosen.kind === 'harvest' ? def.harvestTime : def.plantTime;
+              nav.swingPulse = 0.15;
+              h.moving = false;
+              continue;
+            }
+          } else {
+            nav.blockedUntil[chosen.key] = nowSec + 8;
+          }
+        } else {
+          // Sem trabalho imediato: volta calmamente perto da varanda
+          h.taskKind = null;
+          h.activity = (hasEmptyPlots && !canPlantNow) ? 'Sem sementes (Baú/Mochila)' : 'Aguardando lavoura';
+          const home = getHelperHomeSpot(idx);
+          const distHome = Math.hypot(h.x - home.x, h.y - home.y);
+          if (distHome > 2.2) {
+            if (!nav.path) {
+              nav.path = STATE.findWalkPath(state, h.x, h.y, home.x, home.y, NPC_PATH_OPTS);
+            }
+          } else {
+            nav.path = null;
+            h.moving = false;
+            continue;
+          }
+        }
+      }
+
+      // 5. Caminhada em velocidade baixa (ritmo calmo)
+      if (nav.path && nav.path.length) {
+        const next = nav.path[0];
+        const pRound = [Math.round(state.player.x), Math.round(state.player.y)];
+        if ((pRound[0] === next.x && pRound[1] === next.y) || isInCart(next.x, next.y, 0.3) || isInHorse(next.x, next.y, 0.3)) {
+          nav.wait += dt;
+          h.moving = false;
+          if (nav.wait > 1.8) {
+            nav.wait = 0;
+            nav.path = null;
+          }
+          continue;
+        }
+        nav.wait = 0;
+        const dx = next.x - h.x;
+        const dy = next.y - h.y;
+        const d = Math.hypot(dx, dy);
+        const step = def.walkSpeed * dt;
+        if (d <= step) {
+          h.x = next.x;
+          h.y = next.y;
+          nav.path.shift();
+        } else {
+          h.x += (dx / d) * step;
+          h.y += (dy / d) * step;
+        }
+        if (d > 0.001) {
+          const target = Math.atan2(-dx, dy);
+          let diff = target - (h.rotY || 0);
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+          h.rotY = (h.rotY || 0) + diff * Math.min(1, dt * 8);
+          h.dir = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up');
+        }
+        h.moving = true;
+        h.walkPhase = (h.walkPhase || 0) + dt * 9;
+        if (nav.targetKey) {
+          h.activity = nav.kind === 'harvest' ? 'Indo colher' : 'Indo plantar';
+        }
+        if (!nav.path.length) {
+          nav.path = null;
+        }
+      } else {
+        h.moving = false;
+      }
+    }
+  }
+
   // Animais do jogador: saem do abrigo de manhã (sol), voltam à tarde ou quando chove e passeiam na frente da porta
   function updateOwnedAnimalShelter(ani, def, dt, outsideTime, geoById) {
     const geo = geoById.get(ani.buildingId);
@@ -5645,6 +6216,7 @@
       showToast('✨ Você descobriu a Caverna Cristalina! Minere a ametista com a picareta, colha os cogumelos que brilham e pesque no lago escondido.');
     }
     updateNpcs(dt);
+    updateHelpers(dt);
     updateAnimals(dt);
 
     // Relógio do jogo: 10 min a cada 4.2 segundos
@@ -5875,6 +6447,18 @@
       if (Math.hypot(pos.x - state.player.x, pos.y - state.player.y) < 7.5) {
         const pt = renderer3d.projectToScreen(pos.x + 0.5, groundY(pos.x + 0.5, pos.y + 0.5) + 1.32, pos.y + 0.5);
         if (pt) drawWorldTag(pt.x, pt.y, pos.activity ? `${NPCS[id].name} • ${pos.activity}` : NPCS[id].name);
+      }
+    }
+    // Fazendeiros contratados
+    for (const h of (state.helpers || [])) {
+      const distH = Math.hypot(h.x - state.player.x, h.y - state.player.y);
+      const aimedH = runtime.targetTile3D && runtime.targetTile3D.kind === 'helper' && runtime.targetTile3D.helperId === h.id;
+      if (aimedH || distH < 8) {
+        const pt = renderer3d.projectToScreen(h.x + 0.5, groundY(h.x + 0.5, h.y + 0.5) + 1.36, h.y + 0.5);
+        if (pt) {
+          const prefix = aimedH ? '[E] ' : '';
+          drawWorldTag(pt.x, pt.y, `${prefix}🧑‍🌾 ${h.name}${h.activity ? ` • ${h.activity}` : ''}`);
+        }
       }
     }
     for (const [id, ani] of Object.entries(state.animalStates || {})) {
@@ -6305,6 +6889,29 @@
             sun
           });
           if (nearNpc) drawWorldTag(cx, cy - 56, npc.name);
+        }
+      });
+    }
+
+    for (const h of (state.helpers || [])) {
+      const nearHelper = Math.hypot(h.x - state.player.x, h.y - state.player.y) < 8;
+      drawQueue.push({
+        sortY: (h.y + 0.88) * TILE_SIZE,
+        draw: () => {
+          const cx = (h.x + 0.5) * TILE_SIZE;
+          const cy = (h.y + 0.88) * TILE_SIZE;
+          SPRITES.drawCharacter(ctx, cx, cy, {
+            dir: h.dir || 'down',
+            walkPhase: h.moving ? (h.walkPhase || 0) : 0,
+            swingPhase: h.swingTimer || 0,
+            shirtColor: h.shirtColor || '#4b8646',
+            hairColor: h.hairColor || '#5c3b1e',
+            skinColor: h.skinColor || '#e8b88a',
+            hasHat: true,
+            hatColor: '#d9aa4b',
+            sun
+          });
+          if (nearHelper) drawWorldTag(cx, cy - 56, `🧑‍🌾 ${h.name}${h.activity ? ` • ${h.activity}` : ''}`);
         }
       });
     }
@@ -6792,7 +7399,8 @@
         Digit1: 'buy',
         Digit2: 'animals',
         Digit3: 'upgrades',
-        Digit4: 'sell'
+        Digit4: 'sell',
+        Digit5: 'helpers'
       };
       if (shopTabKeys[e.code]) {
         e.preventDefault();

@@ -1518,6 +1518,52 @@
     { id: 'chicken_4', species: 'chicken', name: 'Canela',     x: 62, y: 38, radius: 3.0 }
   ];
 
+  // Fazendeiros contratáveis na Vendinha do Pedro: colhem plantas maduras e replantam canteiros vazios em ritmo calmo
+  const FARM_HELPERS = [
+    {
+      id: 'ze',
+      name: 'Zé da Roça',
+      role: 'Ajudante de Lavoura',
+      cost: 650,
+      shirtColor: '#4b8646',
+      hairColor: '#5c3b1e',
+      skinColor: '#e8b88a',
+      walkSpeed: 1.15,
+      harvestTime: 3.4,
+      plantTime: 3.8,
+      restTime: 2.2,
+      bio: 'Trabalha em ritmo calmo, colhendo o que amadurece e plantando sementes do Baú ou Mochila nos canteiros vazios.'
+    },
+    {
+      id: 'rosa',
+      name: 'Rosa do Campo',
+      role: 'Ajudante de Lavoura',
+      cost: 1200,
+      shirtColor: '#3f76ad',
+      hairColor: '#7a3520',
+      skinColor: '#f3c69f',
+      walkSpeed: 1.24,
+      harvestTime: 3.0,
+      plantTime: 3.4,
+      restTime: 2.0,
+      bio: 'Dedicada na lavoura: divide as tarefas com a equipe para colher e replantar mais canteiros ao longo do dia.'
+    },
+    {
+      id: 'bento',
+      name: 'Bento da Colheita',
+      role: 'Mestre da Roça',
+      cost: 2000,
+      shirtColor: '#c98f30',
+      hairColor: '#3b2b20',
+      skinColor: '#d9a476',
+      walkSpeed: 1.32,
+      harvestTime: 2.7,
+      plantTime: 3.1,
+      restTime: 1.8,
+      bio: 'Veterano do vale: reforça o time para manter grandes plantações sempre colhidas e semeadas.'
+    }
+  ];
+
   const exportsObj = {
     TILE_SIZE,
     RENDER_SCALE,
@@ -1547,6 +1593,7 @@
     ANIMALS,
     ANIMAL_NAMES,
     FARM_ANIMALS_SPAWNS,
+    FARM_HELPERS,
     RANCH_BUILDINGS,
     SILO_CAPACITY,
     SHOP_STOCK,

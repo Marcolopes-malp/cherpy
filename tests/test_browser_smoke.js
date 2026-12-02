@@ -1053,16 +1053,43 @@ assert.ok(bootDrawCalls > drawsBefore, 'Frames within the FPS limit must render'
     // Alterna para 2D via diálogo/pausa se o raio 3D não estava apontado pro balcão
     dispatch(winListeners, 'keydown', { code: 'KeyE', preventDefault: () => {} });
   }
-  // Se abriu a Vendinha, testa as 4 abas; caso contrário verifica via abertura direta do balcão no modo 2D
+  // Se abriu a Vendinha, testa as 5 abas (incluindo Fazendeiros); caso contrário verifica via abertura direta do balcão no modo 2D
   if (elements['modal-title'].textContent.includes('Vendinha')) {
     assert.strictEqual(elements['modal-overlay'].classList.contains('modal-fullscreen-menu'), true, 'Shop opens in fullscreen videogame mode');
-    for (const code of ['Digit2', 'Digit3', 'Digit4', 'Digit1']) {
+    for (const code of ['Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit1']) {
       dispatch(winListeners, 'keydown', { code, preventDefault: () => {} });
       assert.strictEqual(elements['modal-overlay'].classList.contains('modal-fullscreen-menu'), true, `Shop tab ${code} stays in fullscreen mode`);
     }
     dispatch(winListeners, 'keydown', { code: 'Escape', preventDefault: () => {} });
     assert.strictEqual(elements['modal-overlay'].classList.contains('modal-fullscreen-menu'), false, 'Closing shop exits fullscreen mode');
   }
+}
+
+// Fazendeiros contratáveis: renderização 3D (colhendo/plantando) e mira raycast (`kind: 'helper'`)
+{
+  const S = sandbox.ValeDourado.STATE;
+  const hState = S.createNewGameState();
+  hState.gold = 5000;
+  assert.strictEqual(S.hireHelper(hState, 'ze').ok, true, 'Hire Zé in browser smoke state');
+  const h = hState.helpers[0];
+  h.x = hState.player.x;
+  h.y = hState.player.y + 2.5;
+  h.taskKind = 'harvest';
+  h.swingTimer = 0.25;
+  enabledAttrs.clear();
+  r3.renderScene(hState, testRuntime, { mode: 'first', yaw: 0, pitch: -0.1, dist: 9 });
+  h.taskKind = 'plant';
+  r3.renderScene(hState, testRuntime, { mode: 'orbit', yaw: 0.2, pitch: -0.4, dist: 9 });
+  // Raycast mirando diretamente no fazendeiro em frente ao jogador
+  const hBase = { mode: 'first', yaw: 0, pitch: 0, dist: 9 };
+  const hEye = r3.debugCameraVectors(hState, hBase).eye;
+  const hTargetY = r3.groundHeightAt(hState, h.x + 0.5, h.y + 0.5) + 0.8;
+  const hDx = (h.x + 0.5) - hEye[0];
+  const hDy = hTargetY - hEye[1];
+  const hDz = (h.y + 0.5) - hEye[2];
+  r3.renderScene(hState, testRuntime, Object.assign({}, hBase, { yaw: Math.atan2(hDx, -hDz), pitch: Math.atan2(hDy, Math.hypot(hDx, hDz)) }));
+  const hitH = r3.raycastTarget(480, 300, hState, 7.5);
+  assert.ok(hitH && hitH.kind === 'helper' && hitH.helperId === 'ze', `Raycast should pick hired helper (got ${JSON.stringify(hitH)})`);
 }
 
 console.log(`Browser + 1st-Person Pointer Lock + PBR V2Fun 3D/360 + GLB test OK: ${Object.keys(ITEMS).length} itens, ${A3D.ASSET_SPECS.length} ativos GLB e ${drawCalls} draw calls!`);

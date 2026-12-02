@@ -7284,6 +7284,13 @@
           bindShadowAndDraw(meshes.char_torso, shadowFBO.sLoc, [pos.x + 0.5, nGy, pos.y + 0.5], [1, 1, 1], pos.rotY !== undefined ? pos.rotY : (dirToRotY[pos.dir] || 0));
           bindShadowAndDraw(meshes.char_head, shadowFBO.sLoc, [pos.x + 0.5, nGy, pos.y + 0.5]);
         }
+        for (const h of state.helpers || []) {
+          const hl = liftAt(h.x, h.y);
+          if (!isBoxVisible(h.x, hl - 0.2, h.y, h.x + 1, hl + 1.6, h.y + 1, lightPlanes)) continue;
+          const hGy = Math.max(0, getPlayerWalkHeight(h.x + 0.5, h.y + 0.5, state.tiles));
+          bindShadowAndDraw(meshes.char_torso, shadowFBO.sLoc, [h.x + 0.5, hGy, h.y + 0.5], [1, 1, 1], h.rotY !== undefined ? h.rotY : (dirToRotY[h.dir] || 0));
+          bindShadowAndDraw(meshes.char_hat, shadowFBO.sLoc, [h.x + 0.5, hGy, h.y + 0.5]);
+        }
         for (const ani of Object.values(state.animalStates || {})) {
           const amesh = meshes[`animal_${ani.species}`];
           if (!amesh || ani.inside) continue;
@@ -7725,6 +7732,26 @@
           hasHat: false,
           hasPack: false,
           toolMesh: null
+        });
+      }
+
+      // 5-bis. Fazendeiros contratados (chapéu de palha + foice/sementes conforme a tarefa)
+      for (const h of state.helpers || []) {
+        const hl = liftAt(h.x, h.y);
+        if (!isBoxVisible(h.x, hl - 0.2, h.y, h.x + 1, hl + 1.7, h.y + 1, viewPlanes, eye, CULL_DIST)) continue;
+        const hx = h.x + 0.5, hz = h.y + 0.5;
+        const hy = getPlayerWalkHeight(hx, hz, state.tiles);
+        const toolMesh = h.taskKind === 'harvest'
+          ? (meshes.tool_scythe || meshes.tool_hoe || null)
+          : h.taskKind === 'plant'
+            ? (meshes.fp_seed_bag || null)
+            : null;
+        drawCharacter3D(hx, Math.max(0, hy), hz, h.rotY !== undefined ? h.rotY : (dirToRotY[h.dir] || 0), h.moving ? (h.walkPhase || 0) : 0, h.swingTimer || 0, {
+          shirt: hexToRgb(h.shirtColor || '#4b8646'),
+          hair: hexToRgb(h.hairColor || '#5c3b1e'),
+          hasHat: true,
+          hasPack: false,
+          toolMesh
         });
       }
 
@@ -8366,6 +8393,15 @@
         const parts = characterParts(nx, ny, nz, rotY, 0, 0, NPC_PICK_OPTS)
           .map((p) => [p.mesh, p.pos[0], p.pos[1], p.pos[2], p.scale, rotY, p.rotX]);
         consider(pickParts(ray, parts, bestT), { x: Math.round(pos.x), y: Math.round(pos.y), kind: 'npc', npcId: id }, parts);
+      }
+
+      for (const h of state.helpers || []) {
+        const hx = h.x + 0.5, hz = h.y + 0.5;
+        const hy = Math.max(0, getPlayerWalkHeight(hx, hz, state.tiles));
+        const rotY = h.rotY !== undefined ? h.rotY : (DIR_TO_ROT_Y[h.dir] || 0);
+        const parts = characterParts(hx, hy, hz, rotY, 0, 0, { shirt: WHITE, hair: WHITE, hasHat: true, hasPack: false, toolMesh: null })
+          .map((p) => [p.mesh, p.pos[0], p.pos[1], p.pos[2], p.scale, rotY, p.rotX]);
+        consider(pickParts(ray, parts, bestT), { x: Math.round(h.x), y: Math.round(h.y), kind: 'helper', helperId: h.id }, parts);
       }
 
       let aniIdx = 0;

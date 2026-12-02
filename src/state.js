@@ -204,6 +204,7 @@
       relationships,
       npcStates,
       animalStates: createInitialAnimalStates(),
+      helpers: [], // Fazendeiros contratados na Vendinha do Pedro
       ranch: createRanchState(),
       stats: {
         cropsHarvested: 0,
@@ -1427,6 +1428,236 @@
     return { ok: true, itemId: st.id, qty: st.qty };
   }
 
+  function addItemToStorage(state, itemId, qty = 1, quality = 0) {
+    if (!itemId || qty <= 0) return false;
+    const storage = ensureStorage(state);
+    const q = quality > 0 ? 1 : 0;
+    let target = storage.findIndex((st) => st && st.id === itemId && (st.quality || 0) === q);
+    if (target < 0) target = storage.findIndex((st) => !st);
+    if (target < 0) return false;
+    if (storage[target]) storage[target].qty += qty;
+    else storage[target] = { id: itemId, qty, quality: q };
+    return true;
+  }
+
+  // -------------------- FAZENDEIROS CONTRATÁVEIS (COLHEM E PLANTAM EM RITMO CALMO) --------------------
+  const HELPER_DEFS = Array.isArray(DATA.FARM_HELPERS) ? DATA.FARM_HELPERS : [];
+
+  function getHelperDef(helperId) {
+    return HELPER_DEFS.find((d) => d.id === helperId) || null;
+  }
+
+  function helperHomePos(index) {
+    const spots = [
+      { x: VILLAGE_OFFSET_X + 7, y: VILLAGE_OFFSET_Y + 10 },
+      { x: VILLAGE_OFFSET_X + 9, y: VILLAGE_OFFSET_Y + 10 },
+      { x: VILLAGE_OFFSET_X + 6, y: VILLAGE_OFFSET_Y + 11 }
+    ];
+    return spots[index % spots.length];
+  }
+
+  function ensureHelpers(state) {
+    if (!Array.isArray(state.helpers)) state.helpers = [];
+    const seen = new Set();
+    let writeIdx = 0;
+    for (let i = 0; i < state.helpers.length; i++) {
+      const h = state.helpers[i];
+      if (!h || !h.id || seen.has(h.id)) continue;
+      const def = getHelperDef(h.id);
+      if (!def) continue;
+      seen.add(h.id);
+      const home = helperHomePos(writeIdx);
+      h.id = def.id;
+      h.name = def.name;
+      h.shirtColor = def.shirtColor;
+      h.hairColor = def.hairColor;
+      h.skinColor = def.skinColor;
+      if (!Number.isFinite(h.x)) h.x = home.x;
+      if (!Number.isFinite(h.y)) h.y = home.y;
+      if (!h.dir) h.dir = 'down';
+      if (!Number.isFinite(h.rotY)) h.rotY = 0;
+      h.active = h.active !== false;
+      h.delivery = h.delivery === 'storage' ? 'storage' : 'shipping';
+      if (!Number.isFinite(h.harvestedToday)) h.harvestedToday = 0;
+      if (!Number.isFinite(h.plantedToday)) h.plantedToday = 0;
+      if (!Number.isFinite(h.totalHarvested)) h.totalHarvested = 0;
+      if (!Number.isFinite(h.totalPlanted)) h.totalPlanted = 0;
+      if (typeof h.moving !== 'boolean') h.moving = false;
+      if (!Number.isFinite(h.walkPhase)) h.walkPhase = 0;
+      if (!Number.isFinite(h.swingTimer)) h.swingTimer = 0;
+      if (h.taskKind === undefined) h.taskKind = null;
+      if (!h.activity) h.activity = h.active === false ? 'Descansando (pausado)' : 'Aguardando lavoura';
+      state.helpers[writeIdx++] = h;
+    }
+    state.helpers.length = writeIdx;
+    return state.helpers;
+  }
+
+  function hireHelper(state, helperId) {
+    const def = getHelperDef(helperId);
+    if (!def) return { ok: false, message: 'Fazendeiro não encontrado.' };
+    const list = ensureHelpers(state);
+    if (list.some((h) => h.id === def.id)) {
+      return { ok: false, message: `${def.name} já trabalha na sua fazenda!` };
+    }
+    if (state.gold < def.cost) {
+      return { ok: false, message: `Ouro insuficiente! Precisa de ${def.cost}g.` };
+    }
+    state.gold -= def.cost;
+    const home = helperHomePos(list.length);
+    const helper = {
+      id: def.id,
+      name: def.name,
+      shirtColor: def.shirtColor,
+      hairColor: def.hairColor,
+      skinColor: def.skinColor,
+      x: home.x,
+      y: home.y,
+      dir: 'down',
+      rotY: 0,
+      active: true,
+      delivery: 'shipping',
+      harvestedToday: 0,
+      plantedToday: 0,
+      totalHarvested: 0,
+      totalPlanted: 0,
+      moving: false,
+      walkPhase: 0,
+      swingTimer: 0,
+      taskKind: null,
+      activity: 'Pronto para a lavoura!'
+    };
+    list.push(helper);
+    return { ok: true, helper, cost: def.cost };
+  }
+
+  function toggleHelperActive(state, helperId) {
+    const list = ensureHelpers(state);
+    const h = list.find((it) => it.id === helperId);
+    if (!h) return { ok: false };
+    h.active = !h.active;
+    h.moving = false;
+    h.swingTimer = 0;
+    h.taskKind = null;
+    h.activity = h.active ? 'Voltando ao trabalho...' : 'Descansando (pausado)';
+    return { ok: true, active: h.active, helper: h };
+  }
+
+  function setHelperDelivery(state, helperId, mode) {
+    const list = ensureHelpers(state);
+    const h = list.find((it) => it.id === helperId);
+    if (!h) return { ok: false };
+    h.delivery = mode === 'storage' ? 'storage' : 'shipping';
+    return { ok: true, delivery: h.delivery, helper: h };
+  }
+
+  // Procura uma semente válida para a estação atual (primeiro no Baú da Casa, depois na Mochila)
+  function findHelperSeed(state, season = getSeasonName(state)) {
+    const isSeasonSeed = (slot) => {
+      if (!slot || slot.qty <= 0) return null;
+      const def = ITEMS[slot.id];
+      if (!def || def.category !== 'seed') return null;
+      if (def.cropId === 'mixed') return season !== 'Inverno' ? 'mixed' : null;
+      const crop = CROPS[def.cropId];
+      return crop && crop.seasons.includes(season) ? def.cropId : null;
+    };
+    const storage = ensureStorage(state);
+    for (let i = 0; i < storage.length; i++) {
+      const cropId = isSeasonSeed(storage[i]);
+      if (cropId) return { source: 'storage', index: i, itemId: storage[i].id, cropId };
+    }
+    for (let i = 0; i < state.inventory.length; i++) {
+      const cropId = isSeasonSeed(state.inventory[i]);
+      if (cropId) return { source: 'inventory', index: i, itemId: state.inventory[i].id, cropId };
+    }
+    return null;
+  }
+
+  function helperHarvestPlot(state, helper, tx, ty, rng = Math.random) {
+    const key = tileKey(tx, ty);
+    const plot = state.tilled[key];
+    if (plot && plot.crop && !plot.crop.ready) growPlot(state, plot);
+    if (!plot || !plot.crop || !plot.crop.ready) return { ok: false, reason: 'not_ready' };
+
+    const cropDef = CROPS[plot.crop.id];
+    if (!cropDef) return { ok: false, reason: 'invalid_crop' };
+
+    let qty = cropDef.yieldMin;
+    if (cropDef.yieldMax > cropDef.yieldMin) {
+      if (cropDef.bonusChance) {
+        if (rng() < cropDef.bonusChance) qty += 1;
+      } else {
+        qty = cropDef.yieldMax;
+      }
+    }
+    const starChance = (hasScarecrowBonus(state, tx, ty) ? 0.45 : 0) + (plot.fertilizer === 'quality' ? 0.4 : 0);
+    const quality = starChance > 0 && rng() < Math.min(0.85, starChance) ? 1 : 0;
+
+    let deliveredTo = helper && helper.delivery === 'storage' ? 'storage' : 'shipping';
+    let gold = 0;
+    if (deliveredTo === 'storage') {
+      if (!addItemToStorage(state, cropDef.id, qty, quality)) {
+        deliveredTo = 'shipping';
+      }
+    }
+    if (deliveredTo === 'shipping') {
+      const shipped = shipItemEntry(state, { id: cropDef.id, qty, quality });
+      gold = shipped.ok ? shipped.total : 0;
+    }
+
+    state.stats.cropsHarvested += qty;
+    if (helper) {
+      helper.harvestedToday = (helper.harvestedToday || 0) + qty;
+      helper.totalHarvested = (helper.totalHarvested || 0) + qty;
+    }
+
+    if (cropDef.regrowDays > 0) {
+      plot.crop.ready = false;
+      plot.crop.stageDays = 0;
+      plot.crop.isRegrow = true;
+      plot.crop.lastTick = worldMinute(state);
+    } else {
+      plot.crop = null;
+      delete plot.fertilizer;
+    }
+
+    return { ok: true, itemId: cropDef.id, qty, quality, deliveredTo, gold };
+  }
+
+  function helperPlantPlot(state, helper, tx, ty, rng = Math.random) {
+    if (!inBounds(tx, ty)) return { ok: false, reason: 'bounds' };
+    const key = tileKey(tx, ty);
+    const plot = state.tilled[key];
+    if (!plot || plot.crop) return { ok: false, reason: 'occupied' };
+
+    const season = getSeasonName(state);
+    const found = findHelperSeed(state, season);
+    if (!found) return { ok: false, reason: 'no_seeds' };
+
+    let cropId = found.cropId;
+    if (cropId === 'mixed') cropId = getMixedCropForSeason(season, rng);
+    const cropDef = CROPS[cropId];
+    if (!cropDef || !cropDef.seasons.includes(season)) return { ok: false, reason: 'wrong_season' };
+
+    if (found.source === 'storage') {
+      const storage = ensureStorage(state);
+      const sl = storage[found.index];
+      if (!sl || sl.qty <= 0) return { ok: false, reason: 'no_seeds' };
+      sl.qty -= 1;
+      if (sl.qty <= 0) storage[found.index] = null;
+    } else {
+      removeItemFromSlot(state, found.index, 1);
+    }
+
+    growPlot(state, plot);
+    plot.crop = { id: cropId, stageDays: 0, ready: false, isRegrow: false, lastTick: worldMinute(state) };
+    if (helper) {
+      helper.plantedToday = (helper.plantedToday || 0) + 1;
+      helper.totalPlanted = (helper.totalPlanted || 0) + 1;
+    }
+    return { ok: true, itemId: found.itemId, cropId, source: found.source };
+  }
+
   function toggleFireplace(state) {
     state.house = state.house || { fireOn: true, warmedToday: false };
     state.house.fireOn = !state.house.fireOn;
@@ -1558,6 +1789,21 @@
     const endedSeason = getSeasonName(state);
 
     // 1. Liquidar Caixa de Entregas
+    const helpers = ensureHelpers(state);
+    for (let i = 0; i < helpers.length; i++) {
+      const h = helpers[i];
+      const home = helperHomePos(i);
+      h.x = home.x;
+      h.y = home.y;
+      h.dir = 'down';
+      h.rotY = 0;
+      h.moving = false;
+      h.swingTimer = 0;
+      h.taskKind = null;
+      h.harvestedToday = 0;
+      h.plantedToday = 0;
+      h.activity = h.active ? 'Aguardando lavoura' : 'Descansando (pausado)';
+    }
     const grouped = {};
     let shippingTotal = 0;
     for (const entry of state.shippingBin) {
@@ -2250,6 +2496,7 @@
       // Campos novos (saves antigos)
       ensureStorage(parsed);
       ensureAnimalStates(parsed);
+      ensureHelpers(parsed);
       ensureRanchState(parsed);
       ensureMailboxAndCave(parsed);
       const boostCount = Array.isArray(parsed.upgradesPurchased)
@@ -2360,6 +2607,13 @@
     talkToNpc,
     petAnimal,
     ensureAnimalStates,
+    ensureHelpers,
+    hireHelper,
+    toggleHelperActive,
+    setHelperDelivery,
+    findHelperSeed,
+    helperHarvestPlot,
+    helperPlantPlot,
     ensureRanchState,
     findAnimalNear,
     getIngredientCount,
