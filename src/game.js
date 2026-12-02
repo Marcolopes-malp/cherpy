@@ -159,7 +159,7 @@
       if (parsed && typeof parsed.masterVolume === 'number') defaults.masterVolume = Math.max(0, Math.min(1, parsed.masterVolume));
       if (parsed && typeof parsed.sfxVolume === 'number') defaults.sfxVolume = Math.max(0, Math.min(1, parsed.sfxVolume));
       if (parsed && typeof parsed.ambienceVolume === 'number') defaults.ambienceVolume = Math.max(0, Math.min(1, parsed.ambienceVolume));
-    } catch (_) {}
+    } catch (_) { }
     return defaults;
   }
 
@@ -180,7 +180,7 @@
   function saveSettings() {
     try {
       localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
-    } catch (_) {}
+    } catch (_) { }
   }
 
   let state = loadOrInitState();
@@ -282,7 +282,7 @@
     try {
       const saved = localStorage.getItem(STATE.SAVE_KEY);
       loaded = STATE.deserializeState(saved);
-    } catch (_) {}
+    } catch (_) { }
     return withCart(loaded || STATE.createNewGameState());
   }
 
@@ -599,7 +599,7 @@
       document.activeElement.blur();
     }
     if (canvas && typeof canvas.focus === 'function') {
-      try { canvas.focus({ preventScroll: true }); } catch (_) {}
+      try { canvas.focus({ preventScroll: true }); } catch (_) { }
     }
     runtime.gameplayEngaged = true;
     runtime.lastFallbackMouseX = null;
@@ -1239,50 +1239,50 @@
   }
 
   const PAUSE_TABS = [
-    { id: 'geral',       icon: '⚙️', label: 'Geral',            desc: 'Câmera, interface e atalhos rápidos do jogo' },
-    { id: 'controles',   icon: '🎮', label: 'Controles',        desc: 'Sensibilidade do mouse, eixo vertical e mapa de teclas' },
-    { id: 'som',         icon: '🔊', label: 'Som',              desc: 'Volume geral, efeitos sonoros e ambiente do vale' },
-    { id: 'graficos',    icon: '🖥️', label: 'Gráficos',         desc: 'Taxa de quadros, resolução 3D e distância de visão' },
-    { id: 'save',        icon: '💾', label: 'Save & Progresso', desc: 'Salvar no navegador, exportar/importar backup .json' },
-    { id: 'multiplayer', icon: '🌐', label: 'Multijogador',     desc: 'Fazenda compartilhada na nuvem em tempo real (Firebase)' }
+    { id: 'geral', icon: '⚙️', label: 'Geral', desc: 'Câmera, interface e atalhos rápidos do jogo' },
+    { id: 'controles', icon: '🎮', label: 'Controles', desc: 'Sensibilidade do mouse, eixo vertical e mapa de teclas' },
+    { id: 'som', icon: '🔊', label: 'Som', desc: 'Volume geral, efeitos sonoros e ambiente do vale' },
+    { id: 'graficos', icon: '🖥️', label: 'Gráficos', desc: 'Taxa de quadros, resolução 3D e distância de visão' },
+    { id: 'save', icon: '💾', label: 'Save & Progresso', desc: 'Salvar no navegador, exportar/importar backup .json' },
+    { id: 'multiplayer', icon: '🌐', label: 'Multijogador', desc: 'Fazenda compartilhada na nuvem em tempo real (Firebase)' }
   ];
 
   // -------------------- MULTIJOGADOR ONLINE (FIREBASE REALTIME DB) --------------------
   const mp = MULTIPLAYER
     ? MULTIPLAYER.createMultiplayerClient({
-        getState: () => state,
-        onStatusChange: (info) => {
-          renderMpHud(info);
-          if (runtime.activeModal === 'pause' && runtime.pauseTab === 'multiplayer' && runtime.refreshMpPanel) {
-            runtime.refreshMpPanel();
-          }
-        },
-        onWorldUpdated: (ev) => {
-          if (ev.dayChanged) {
-            runtime.helperNav = {};
-            AUDIO.playMorning();
-            showToast(`🌅 Amanheceu na fazenda compartilhada! ${STATE.getSeasonName(state)}, Dia ${state.dayOfSeason}`);
-          }
-          renderHud();
-          renderHotbar();
-        },
-        onClockSync: () => {
-          renderHud();
-        },
-        onPlayerJoined: (rp) => {
-          AUDIO.playCoin();
-          showToast(`🌐 ${rp.name} entrou na fazenda!`);
-        },
-        onPlayerLeft: (rp) => {
-          showToast(`👋 ${rp.name} saiu da fazenda.`);
-        },
-        onChatMessage: (msg) => {
-          renderMpChatFeed();
-          if (msg.uid !== (mp && mp.getStatus().uid)) {
-            AUDIO.playClick();
-          }
+      getState: () => state,
+      onStatusChange: (info) => {
+        renderMpHud(info);
+        if (runtime.activeModal === 'pause' && runtime.pauseTab === 'multiplayer' && runtime.refreshMpPanel) {
+          runtime.refreshMpPanel();
         }
-      })
+      },
+      onWorldUpdated: (ev) => {
+        if (ev.dayChanged) {
+          runtime.helperNav = {};
+          AUDIO.playMorning();
+          showToast(`🌅 Amanheceu na fazenda compartilhada! ${STATE.getSeasonName(state)}, Dia ${state.dayOfSeason}`);
+        }
+        renderHud();
+        renderHotbar();
+      },
+      onClockSync: () => {
+        renderHud();
+      },
+      onPlayerJoined: (rp) => {
+        AUDIO.playCoin();
+        showToast(`🌐 ${rp.name} entrou na fazenda!`);
+      },
+      onPlayerLeft: (rp) => {
+        showToast(`👋 ${rp.name} saiu da fazenda.`);
+      },
+      onChatMessage: (msg) => {
+        renderMpChatFeed();
+        if (msg.uid !== (mp && mp.getStatus().uid)) {
+          AUDIO.playClick();
+        }
+      }
+    })
     : null;
 
   root.ValeDourado.GAME_MP = mp;
@@ -1355,7 +1355,7 @@
         showToast(okMsg || 'Copiado!');
         return true;
       }
-    } catch (_) {}
+    } catch (_) { }
     showToast(`Link da sala: ${text}`);
     return false;
   }
@@ -1566,7 +1566,7 @@
         const camModes = [
           { value: 'first', label: '1ª Pessoa', disabled: !renderer3d },
           { value: 'orbit', label: '3ª Pessoa', disabled: !renderer3d },
-          { value: '2d',    label: 'Mapa 2D' }
+          { value: '2d', label: 'Mapa 2D' }
         ];
         body.appendChild(makeSettingRow(
           '🎥 Perspectiva da Câmera',
@@ -2114,7 +2114,7 @@
           nameInput.type = 'text';
           nameInput.maxLength = 18;
           nameInput.className = 'mp-input';
-          nameInput.placeholder = 'Seu nome (ex.: Marco, Ana)';
+          nameInput.placeholder = 'Seu nome (ex.: Marco)';
           nameInput.value = prof.name || '';
           nameInput.addEventListener('change', () => {
             mp.updateProfile({ name: nameInput.value });
@@ -2603,11 +2603,11 @@
   }
 
   const SHOP_TABS = [
-    { id: 'buy',      icon: '🛒', label: 'Comprar',    desc: 'Sementes da estação, ferramentas, insumos do rancho e presentes' },
-    { id: 'animals',  icon: '🐄', label: 'Animais',    desc: 'Aves e gado para os seus abrigos construídos na fazenda' },
-    { id: 'upgrades', icon: '⚒️', label: 'Melhorias',  desc: 'Aprimore suas ferramentas e amplie a capacidade da fazenda' },
-    { id: 'sell',     icon: '💰', label: 'Vender',     desc: 'Venda colheitas, peixes e produtos na hora com ouro imediato' },
-    { id: 'helpers',  icon: '🧑‍🌾', label: 'Fazendeiros', desc: 'Contrate ajudantes para colher plantas prontas e replantar em ritmo calmo' }
+    { id: 'buy', icon: '🛒', label: 'Comprar', desc: 'Sementes da estação, ferramentas, insumos do rancho e presentes' },
+    { id: 'animals', icon: '🐄', label: 'Animais', desc: 'Aves e gado para os seus abrigos construídos na fazenda' },
+    { id: 'upgrades', icon: '⚒️', label: 'Melhorias', desc: 'Aprimore suas ferramentas e amplie a capacidade da fazenda' },
+    { id: 'sell', icon: '💰', label: 'Vender', desc: 'Venda colheitas, peixes e produtos na hora com ouro imediato' },
+    { id: 'helpers', icon: '🧑‍🌾', label: 'Fazendeiros', desc: 'Contrate ajudantes para colher plantas prontas e replantar em ritmo calmo' }
   ];
 
   function countSeasonalSeeds() {
@@ -3126,16 +3126,16 @@
         const paceLabel = def.harvestTime >= 3.3 ? 'Ritmo bem calmo' : def.harvestTime >= 2.9 ? 'Ritmo tranquilo' : 'Ritmo firme';
         const chips = hired
           ? [
-              `<span class="shop-meta-chip ok">${hired.active ? '🟢 Trabalhando' : '⏸️ Pausado'}</span>`,
-              `<span class="shop-meta-chip">🌾 Colheu hoje: <b>${hired.harvestedToday || 0}</b></span>`,
-              `<span class="shop-meta-chip">🌱 Plantou hoje: <b>${hired.plantedToday || 0}</b></span>`,
-              `<span class="shop-meta-chip">${hired.delivery === 'storage' ? '🏠 Entrega: Baú' : '📦 Entrega: Caixa'}</span>`
-            ]
+            `<span class="shop-meta-chip ok">${hired.active ? '🟢 Trabalhando' : '⏸️ Pausado'}</span>`,
+            `<span class="shop-meta-chip">🌾 Colheu hoje: <b>${hired.harvestedToday || 0}</b></span>`,
+            `<span class="shop-meta-chip">🌱 Plantou hoje: <b>${hired.plantedToday || 0}</b></span>`,
+            `<span class="shop-meta-chip">${hired.delivery === 'storage' ? '🏠 Entrega: Baú' : '📦 Entrega: Caixa'}</span>`
+          ]
           : [
-              `<span class="shop-meta-chip${state.gold >= def.cost ? ' ok' : ' warn'}">🪙 ${def.cost}g (pagamento único)</span>`,
-              `<span class="shop-meta-chip">🚶 ${paceLabel}</span>`,
-              `<span class="shop-meta-chip">🌾 Colhe e 🌱 Planta</span>`
-            ];
+            `<span class="shop-meta-chip${state.gold >= def.cost ? ' ok' : ' warn'}">🪙 ${def.cost}g (pagamento único)</span>`,
+            `<span class="shop-meta-chip">🚶 ${paceLabel}</span>`,
+            `<span class="shop-meta-chip">🌾 Colhe e 🌱 Planta</span>`
+          ];
         head.innerHTML = `
           <div class="shop-card-title-row">
             <span class="shop-card-name">${def.name}</span>
@@ -4310,8 +4310,8 @@
     state.inventory.forEach((slot, i) => {
       const tip = slot
         ? (CART.canCarryItem(slot.id)
-            ? `${ITEMS[slot.id].name}${slot.quality > 0 ? ' ★' : ''} (x${slot.qty}) — clique para carregar`
-            : `${ITEMS[slot.id].name} — ferramentas ficam com você`)
+          ? `${ITEMS[slot.id].name}${slot.quality > 0 ? ' ★' : ''} (x${slot.qty}) — clique para carregar`
+          : `${ITEMS[slot.id].name} — ferramentas ficam com você`)
         : '';
       invGrid.appendChild(makeSlotCell(slot, () => {
         if (!slot) return;
