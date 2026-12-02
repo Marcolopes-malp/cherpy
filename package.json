@@ -11,6 +11,8 @@
     "desktop": "electron .",
     "dist:mac": "electron-builder --mac dmg",
     "dist:mac:universal": "electron-builder --mac dmg --universal",
+    "dist:win": "electron-builder --win nsis --x64",
+    "dist:win:portable": "electron-builder --win portable --x64",
     "test": "node tests/test_state.js && node tests/test_cart.js && node tests/test_horse.js && node tests/test_multiplayer.js && node tests/test_browser_smoke.js"
   },
   "build": {
@@ -27,6 +29,27 @@
       "assets/**/*",
       "electron/**/*"
     ],
+    "win": {
+      "icon": "build/icon.ico",
+      "signAndEditExecutable": false,
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Cherpy",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico"
+    },
     "mac": {
       "category": "public.app-category.simulation-games",
       "icon": "build/icon.png",
