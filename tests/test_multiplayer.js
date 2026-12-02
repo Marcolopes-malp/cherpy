@@ -157,7 +157,7 @@ async function runTests() {
   marcoState.gold = 990;
   let anaState = STATE.createNewGameState(() => 0.4);
 
-  const events = { anaWorldUpdates: 0, marcoChats: [], anaJoined: [], marcoLeft: [] };
+  const events = { anaWorldUpdates: 0, anaStatusChanges: 0, anaClockSyncs: 0, marcoChats: [], anaJoined: [], marcoLeft: [] };
 
   MP.setSdkLoader(() => makeSdk('uid_marco'));
   const marcoMp = MP.createMultiplayerClient({
@@ -175,7 +175,9 @@ async function runTests() {
   MP.setSdkLoader(() => makeSdk('uid_ana'));
   const anaMp = MP.createMultiplayerClient({
     getState: () => anaState,
+    onStatusChange: () => { events.anaStatusChanges++; },
     onWorldUpdated: () => { events.anaWorldUpdates++; },
+    onClockSync: () => { events.anaClockSyncs++; },
     onPlayerLeft: (rp) => events.marcoLeft.push(rp.name)
   });
 
@@ -186,11 +188,24 @@ async function runTests() {
   assert.strictEqual(anaMp.isHost(), false, 'Marco remains active host while online');
   assert.ok(events.anaJoined.includes('Ana'), 'Marco receives join event for Ana');
 
-  // Ana vê Marco nos jogadores remotos e interpola posição
+  // Ana vê Marco nos jogadores remotos, movimento do Marco NÃO dispara reconstrução de HUD/status!
+  const statusCountAfterJoin = events.anaStatusChanges;
+  marcoMp.publishPose({ x: 10, y: 12, rotY: 0.5, dir: 'right', moving: true, swingTimer: 0, heldItem: 'hoe', shirtColor: '#3c77b8' });
+  assert.strictEqual(events.anaStatusChanges, statusCountAfterJoin, 'Pose movement updates must not trigger HUD status rebuilds');
   const remotesForAna = anaMp.getRemotePlayers();
   assert.strictEqual(remotesForAna.length, 1);
   assert.strictEqual(remotesForAna[0].name, 'Marco');
-  anaMp.stepInterpolation(0.1);
+  const beforeX = remotesForAna[0].x;
+  anaMp.stepInterpolation(0.05);
+  assert.notStrictEqual(remotesForAna[0].x, beforeX, 'Remote player interpolates smoothly toward new pose');
+
+  // Relógio do host atualiza `timeMinutes` na Ana SEM disparar reload do snapshot `world`!
+  const worldUpdatesBeforeClock = events.anaWorldUpdates;
+  marcoState.timeMinutes = 420;
+  marcoMp.pushClockTick(marcoState);
+  assert.strictEqual(anaState.timeMinutes, 420, 'Clock tick syncs timeMinutes to guest');
+  assert.strictEqual(events.anaWorldUpdates, worldUpdatesBeforeClock, 'Clock tick must not trigger full world snapshot reload');
+  assert.ok(events.anaClockSyncs >= 1);
 
   // Marco altera o mundo compartilhado e sincroniza -> Ana recebe imediatamente
   marcoState.gold = 1500;

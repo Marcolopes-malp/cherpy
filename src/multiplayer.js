@@ -14,11 +14,12 @@
   const SDK_VERSION = '10.14.1';
   const PROFILE_KEY = 'cherpy_mp_profile_v1';
   const ROOM_INV_PREFIX = 'cherpy_mp_player_v1_';
-  const POSE_INTERVAL_MS = 85;
+  const POSE_INTERVAL_MS = 50; // 20 Hz para movimento bem mais fluido mesmo com ping US
   const HEARTBEAT_MS = 4000;
   const STALE_PLAYER_MS = 22000;
   const WORLD_DEBOUNCE_MS = 180;
   const MAX_CHAT_HISTORY = 24;
+  const MAX_LEAD_SEC = 0.16; // Extrapolação leve para absorver jitter/latência sem atravessar paredes
 
   // Campos do mundo compartilhados entre todos os jogadores da fazenda na nuvem
   const SHARED_WORLD_KEYS = [
@@ -332,6 +333,12 @@
 
     let lastPoseSentAt = 0;
     let lastPoseKey = '';
+    let lastPoseX = null;
+    let lastPoseY = null;
+    let lastPoseMoving = false;
+    let profileDirty = false;
+    let lastRosterSig = '';
+    let lastMetaName = '';
     let worldSyncTimer = null;
     let pendingWorldReason = null;
     let currentStateGetter = callbacks.getState || null;
@@ -411,93 +418,167 @@
       roomMeta = null;
       lastPoseSentAt = 0;
       lastPoseKey = '';
+      lastPoseX = null;
+      lastPoseY = null;
+      lastPoseMoving = false;
+      profileDirty = false;
+      lastRosterSig = '';
+      lastMetaName = '';
+    }
+
+    function computeRosterSig(now) {
+      const list = Object.values(rawPlayers || {})
+        .filter((p) => p && p.uid && p.online !== false && (!Number.isFinite(p.lastSeen) || now - p.lastSeen <= STALE_PLAYER_MS))
+        .sort((a, b) => String(a.uid).localeCompare(String(b.uid)));
+      return `${hostUid || ''}|${list.map((p) => `${p.uid}:${p.name || ''}:${p.shirtColor || ''}`).join(',')}`;
+    }
+
+    function upsertRemotePlayer(uid, p, now, announceJoin) {
+      if (!p || uid === myUid || p.online === false) return;
+      if (Number.isFinite(p.lastSeen) && now - p.lastSeen > STALE_PLAYER_MS) return;
+      const px = Number.isFinite(p.x) ? p.x : 7;
+      const py = Number.isFinite(p.y) ? p.y : 9;
+      const rot = Number.isFinite(p.rotY) ? p.rotY : 0;
+      const vx = Number.isFinite(p.vx) ? Math.max(-12, Math.min(12, p.vx)) : 0;
+      const vy = Number.isFinite(p.vy) ? Math.max(-12, Math.min(12, p.vy)) : 0;
+      const existing = remoteInterp[uid];
+      if (!existing) {
+        remoteInterp[uid] = {
+          uid,
+          name: p.name || 'Fazendeiro',
+          shirtColor: p.shirtColor || '#3c77b8',
+          hairColor: p.hairColor || '#5e391b',
+          skinColor: p.skinColor || '#f5c79e',
+          x: px,
+          y: py,
+          netX: px,
+          netY: py,
+          targetX: px,
+          targetY: py,
+          vx,
+          vy,
+          netAt: now,
+          rotY: rot,
+          targetRotY: rot,
+          dir: p.dir || 'down',
+          moving: !!p.moving,
+          walkPhase: Number.isFinite(p.walkPhase) ? p.walkPhase : 0,
+          swingTimer: Number.isFinite(p.swingTimer) ? p.swingTimer : 0,
+          heldItem: p.heldItem || null,
+          ridingHorse: !!p.ridingHorse,
+          pushingCart: !!p.pushingCart
+        };
+        if (announceJoin && callbacks.onPlayerJoined) {
+          callbacks.onPlayerJoined(remoteInterp[uid]);
+        }
+      } else {
+        // Se o pacote não trouxe vx/vy explícitos, estima a velocidade pela diferença de posição
+        const dtSec = Math.max(0.03, Math.min(0.4, (now - (existing.netAt || now)) / 1000));
+        const estVx = Number.isFinite(p.vx) ? vx : ((px - existing.netX) / dtSec);
+        const estVy = Number.isFinite(p.vy) ? vy : ((py - existing.netY) / dtSec);
+        existing.name = p.name || existing.name;
+        existing.shirtColor = p.shirtColor || existing.shirtColor;
+        existing.hairColor = p.hairColor || existing.hairColor;
+        existing.skinColor = p.skinColor || existing.skinColor;
+        existing.netX = px;
+        existing.netY = py;
+        existing.targetX = px;
+        existing.targetY = py;
+        existing.vx = p.moving ? Math.max(-10, Math.min(10, estVx)) : 0;
+        existing.vy = p.moving ? Math.max(-10, Math.min(10, estVy)) : 0;
+        existing.netAt = now;
+        existing.targetRotY = rot;
+        existing.dir = p.dir || existing.dir;
+        existing.moving = !!p.moving;
+        if (Number.isFinite(p.swingTimer) && p.swingTimer > existing.swingTimer) {
+          existing.swingTimer = p.swingTimer;
+        }
+        existing.heldItem = p.heldItem || null;
+        existing.ridingHorse = !!p.ridingHorse;
+        existing.pushingCart = !!p.pushingCart;
+      }
     }
 
     function attachRoomListeners(code) {
       const { dbMod } = sdk;
       const roomBase = `rooms/${code}`;
 
-      // 1. Presença de jogadores
+      // 1. Presença de jogadores (usa onChild* quando disponível para processar só o jogador alterado, e só emite status quando lista/host muda)
       const playersRef = dbMod.ref(db, `${roomBase}/players`);
-      const unsubPlayers = dbMod.onValue(playersRef, (snap) => {
-        const val = snap.val() || {};
-        const prevUids = new Set(Object.keys(rawPlayers));
-        rawPlayers = val;
-
-        const now = Date.now();
-        // Atualiza mapa de interpolação para jogadores remotos
-        for (const [uid, p] of Object.entries(val)) {
-          if (!p || uid === myUid || p.online === false) continue;
-          if (Number.isFinite(p.lastSeen) && now - p.lastSeen > STALE_PLAYER_MS) continue;
-          const existing = remoteInterp[uid];
-          if (!existing) {
-            remoteInterp[uid] = {
-              uid,
-              name: p.name || 'Fazendeiro',
-              shirtColor: p.shirtColor || '#3c77b8',
-              hairColor: p.hairColor || '#5e391b',
-              skinColor: p.skinColor || '#f5c79e',
-              x: Number.isFinite(p.x) ? p.x : 7,
-              y: Number.isFinite(p.y) ? p.y : 9,
-              targetX: Number.isFinite(p.x) ? p.x : 7,
-              targetY: Number.isFinite(p.y) ? p.y : 9,
-              rotY: Number.isFinite(p.rotY) ? p.rotY : 0,
-              targetRotY: Number.isFinite(p.rotY) ? p.rotY : 0,
-              dir: p.dir || 'down',
-              moving: !!p.moving,
-              walkPhase: Number.isFinite(p.walkPhase) ? p.walkPhase : 0,
-              swingTimer: Number.isFinite(p.swingTimer) ? p.swingTimer : 0,
-              heldItem: p.heldItem || null,
-              ridingHorse: !!p.ridingHorse,
-              pushingCart: !!p.pushingCart
-            };
-            if (!prevUids.has(uid) && callbacks.onPlayerJoined) {
-              callbacks.onPlayerJoined(remoteInterp[uid]);
-            }
-          } else {
-            existing.name = p.name || existing.name;
-            existing.shirtColor = p.shirtColor || existing.shirtColor;
-            existing.hairColor = p.hairColor || existing.hairColor;
-            existing.skinColor = p.skinColor || existing.skinColor;
-            if (Number.isFinite(p.x)) existing.targetX = p.x;
-            if (Number.isFinite(p.y)) existing.targetY = p.y;
-            if (Number.isFinite(p.rotY)) existing.targetRotY = p.rotY;
-            existing.dir = p.dir || existing.dir;
-            existing.moving = !!p.moving;
-            if (Number.isFinite(p.swingTimer) && p.swingTimer > existing.swingTimer) {
-              existing.swingTimer = p.swingTimer;
-            }
-            existing.heldItem = p.heldItem || null;
-            existing.ridingHorse = !!p.ridingHorse;
-            existing.pushingCart = !!p.pushingCart;
-          }
-        }
-
-        // Remove quem saiu
-        for (const uid of Object.keys(remoteInterp)) {
-          const cur = val[uid];
-          const gone = !cur || cur.online === false || (Number.isFinite(cur.lastSeen) && now - cur.lastSeen > STALE_PLAYER_MS);
-          if (gone) {
-            const leftPlayer = remoteInterp[uid];
-            delete remoteInterp[uid];
-            if (callbacks.onPlayerLeft) callbacks.onPlayerLeft(leftPlayer);
-          }
-        }
-
+      const syncRosterIfChanged = (now) => {
         hostUid = electHostUid(rawPlayers, now) || myUid;
-        emitStatus();
-      });
-      unsubscribers.push(unsubPlayers);
+        const sig = computeRosterSig(now);
+        if (sig !== lastRosterSig) {
+          lastRosterSig = sig;
+          emitStatus();
+        }
+      };
 
-      // 2. Mundo compartilhado na nuvem
+      if (dbMod.onChildAdded && dbMod.onChildChanged && dbMod.onChildRemoved) {
+        const handleChild = (snap, isNew) => {
+          const uid = snap.key;
+          const p = snap.val();
+          if (!uid || !p) return;
+          const now = Date.now();
+          const wasKnown = !!rawPlayers[uid];
+          rawPlayers[uid] = p;
+          if (uid !== myUid) {
+            if (p.online === false) {
+              const left = remoteInterp[uid];
+              delete remoteInterp[uid];
+              if (left && callbacks.onPlayerLeft) callbacks.onPlayerLeft(left);
+            } else {
+              upsertRemotePlayer(uid, p, now, isNew && !wasKnown);
+            }
+          }
+          syncRosterIfChanged(now);
+        };
+        unsubscribers.push(dbMod.onChildAdded(playersRef, (s) => handleChild(s, true)));
+        unsubscribers.push(dbMod.onChildChanged(playersRef, (s) => handleChild(s, false)));
+        unsubscribers.push(dbMod.onChildRemoved(playersRef, (s) => {
+          const uid = s.key;
+          if (!uid) return;
+          delete rawPlayers[uid];
+          const left = remoteInterp[uid];
+          if (left) {
+            delete remoteInterp[uid];
+            if (callbacks.onPlayerLeft) callbacks.onPlayerLeft(left);
+          }
+          syncRosterIfChanged(Date.now());
+        }));
+      } else {
+        const unsubPlayers = dbMod.onValue(playersRef, (snap) => {
+          const val = snap.val() || {};
+          const prevUids = new Set(Object.keys(rawPlayers));
+          rawPlayers = val;
+
+          const now = Date.now();
+          for (const [uid, p] of Object.entries(val)) {
+            upsertRemotePlayer(uid, p, now, !prevUids.has(uid));
+          }
+          for (const uid of Object.keys(remoteInterp)) {
+            const cur = val[uid];
+            const gone = !cur || cur.online === false || (Number.isFinite(cur.lastSeen) && now - cur.lastSeen > STALE_PLAYER_MS);
+            if (gone) {
+              const leftPlayer = remoteInterp[uid];
+              delete remoteInterp[uid];
+              if (callbacks.onPlayerLeft) callbacks.onPlayerLeft(leftPlayer);
+            }
+          }
+          syncRosterIfChanged(now);
+        });
+        unsubscribers.push(unsubPlayers);
+      }
+
+      // 2. Mundo compartilhado na nuvem (só aplica quando `rev` realmente avançar — sem reload desnecessário!)
       const worldRef = dbMod.ref(db, `${roomBase}/world`);
       const unsubWorld = dbMod.onValue(worldRef, (snap) => {
         const data = snap.val();
         if (!data || !data.snapshot) return;
         const rev = Number(data.rev || 0);
-        if (data.updatedBy === myUid && rev <= worldRev) return;
-        if (rev < worldRev) return;
+        if (rev <= worldRev) return;
         worldRev = rev;
+        if (data.updatedBy === myUid) return;
 
         const st = currentStateGetter ? currentStateGetter() : null;
         if (!st) return;
@@ -515,12 +596,11 @@
         } finally {
           applyingRemote = false;
         }
-        emitStatus();
       });
       unsubscribers.push(unsubWorld);
 
-      // 3. Relógio sincronizado pelo host (evita tempo correndo 2x/3x com vários jogadores)
-      const clockRef = dbMod.ref(db, `${roomBase}/world/clock`);
+      // 3. Relógio sincronizado pelo host (em `meta/clock`, separado de `world` para não disparar reload do snapshot!)
+      const clockRef = dbMod.ref(db, `${roomBase}/meta/clock`);
       const unsubClock = dbMod.onValue(clockRef, (snap) => {
         const clk = snap.val();
         if (!clk || clk.updatedBy === myUid) return;
@@ -535,13 +615,17 @@
       });
       unsubscribers.push(unsubClock);
 
-      // 4. Metadados da sala
+      // 4. Metadados da sala (só notifica UI se o nome da sala mudar)
       const metaRef = dbMod.ref(db, `${roomBase}/meta`);
       const unsubMeta = dbMod.onValue(metaRef, (snap) => {
         const m = snap.val();
         if (m) {
           roomMeta = m;
-          emitStatus();
+          const nextName = m.name || '';
+          if (nextName !== lastMetaName) {
+            lastMetaName = nextName;
+            emitStatus();
+          }
         }
       });
       unsubscribers.push(unsubMeta);
@@ -645,7 +729,13 @@
           hostUid: uid,
           dayTotal: st.dayTotal || 1,
           season: STATE ? STATE.getSeasonName(st) : 'Primavera',
-          dayOfSeason: st.dayOfSeason || 1
+          dayOfSeason: st.dayOfSeason || 1,
+          clock: {
+            dayTotal: st.dayTotal || 1,
+            timeMinutes: st.timeMinutes || 360,
+            updatedBy: uid,
+            updatedAt: now
+          }
         };
 
         await dbMod.set(dbMod.ref(db, `rooms/${desiredCode}/meta`), meta);
@@ -654,13 +744,7 @@
           rev: 1,
           updatedBy: uid,
           updatedAt: now,
-          reason: 'create',
-          clock: {
-            dayTotal: st.dayTotal || 1,
-            timeMinutes: st.timeMinutes || 360,
-            updatedBy: uid,
-            updatedAt: now
-          }
+          reason: 'create'
         });
 
         roomCode = desiredCode;
@@ -858,7 +942,7 @@
       if (hostUid && hostUid !== myUid) return;
       const { dbMod } = sdk;
       try {
-        dbMod.set(dbMod.ref(db, `rooms/${roomCode}/world/clock`), {
+        dbMod.set(dbMod.ref(db, `rooms/${roomCode}/meta/clock`), {
           dayTotal: st.dayTotal || 1,
           timeMinutes: st.timeMinutes || 360,
           updatedBy: myUid,
@@ -870,64 +954,91 @@
     function publishPose(pose) {
       if (status !== 'online' || !roomCode || !db || !sdk || !myUid) return;
       const now = Date.now();
-      if (now - lastPoseSentAt < POSE_INTERVAL_MS) return;
+      const movingNow = !!pose.moving;
+      const stoppedNow = lastPoseMoving && !movingNow;
+      if (!stoppedNow && !profileDirty && now - lastPoseSentAt < POSE_INTERVAL_MS) return;
 
       const px = Number((pose.x || 0).toFixed(2));
       const py = Number((pose.y || 0).toFixed(2));
       const rot = Number((pose.rotY || 0).toFixed(2));
       const swing = Number((pose.swingTimer || 0).toFixed(2));
-      const key = `${px}|${py}|${rot}|${pose.dir}|${pose.moving ? 1 : 0}|${swing > 0 ? 1 : 0}|${pose.heldItem || ''}|${pose.shirtColor || ''}|${pose.ridingHorse ? 1 : 0}|${pose.pushingCart ? 1 : 0}`;
-      if (key === lastPoseKey && now - lastPoseSentAt < HEARTBEAT_MS) return;
+      const key = `${px}|${py}|${rot}|${pose.dir}|${movingNow ? 1 : 0}|${swing > 0 ? 1 : 0}|${pose.heldItem || ''}|${pose.shirtColor || ''}|${pose.ridingHorse ? 1 : 0}|${pose.pushingCart ? 1 : 0}`;
+      if (!profileDirty && key === lastPoseKey && now - lastPoseSentAt < HEARTBEAT_MS) return;
+
+      const dtSec = lastPoseSentAt > 0 ? Math.max(0.025, Math.min(0.4, (now - lastPoseSentAt) / 1000)) : 0.05;
+      const rawVx = lastPoseX !== null && movingNow ? (px - lastPoseX) / dtSec : 0;
+      const rawVy = lastPoseY !== null && movingNow ? (py - lastPoseY) / dtSec : 0;
+      const vx = Number(Math.max(-10, Math.min(10, rawVx)).toFixed(2));
+      const vy = Number(Math.max(-10, Math.min(10, rawVy)).toFixed(2));
 
       lastPoseKey = key;
       lastPoseSentAt = now;
+      lastPoseX = px;
+      lastPoseY = py;
+      lastPoseMoving = movingNow;
 
       const { dbMod } = sdk;
+      // Pacote enxuto de movimento (só envia nome/cores quando o perfil muda)
       const payload = {
-        uid: myUid,
-        name: profile.name || 'Fazendeiro',
-        shirtColor: pose.shirtColor || profile.shirtColor || '#c94c38',
-        hairColor: profile.hairColor || '#5e391b',
-        skinColor: profile.skinColor || '#f5c79e',
         x: px,
         y: py,
+        vx,
+        vy,
         rotY: rot,
         dir: pose.dir || 'down',
-        moving: !!pose.moving,
-        walkPhase: Number((pose.walkPhase || 0).toFixed(2)),
+        moving: movingNow,
         swingTimer: swing,
         heldItem: pose.heldItem || null,
         ridingHorse: !!pose.ridingHorse,
         pushingCart: !!pose.pushingCart,
-        online: true,
-        joinedAt: myJoinedAt,
         lastSeen: now
       };
+      if (profileDirty) {
+        payload.name = profile.name || 'Fazendeiro';
+        payload.shirtColor = pose.shirtColor || profile.shirtColor || '#c94c38';
+        payload.hairColor = profile.hairColor || '#5e391b';
+        payload.skinColor = profile.skinColor || '#f5c79e';
+        profileDirty = false;
+      }
       try {
         dbMod.update(dbMod.ref(db, `rooms/${roomCode}/players/${myUid}`), payload);
       } catch (_) {}
     }
 
     function stepInterpolation(dt) {
-      const k = Math.min(1, dt * 12);
+      const now = Date.now();
+      // Amortecimento exponencial independente do FPS (60–180 Hz igualmente lisos)
+      const posAlpha = 1 - Math.exp(-14 * dt);
+      const rotAlpha = 1 - Math.exp(-16 * dt);
+
       for (const rp of Object.values(remoteInterp)) {
-        const dx = rp.targetX - rp.x;
-        const dy = rp.targetY - rp.y;
+        const elapsedSec = Math.max(0, (now - (rp.netAt || now)) / 1000);
+        const lead = rp.moving ? Math.min(MAX_LEAD_SEC, elapsedSec) : 0;
+        const goalX = (rp.netX !== undefined ? rp.netX : rp.targetX) + (rp.vx || 0) * lead;
+        const goalY = (rp.netY !== undefined ? rp.netY : rp.targetY) + (rp.vy || 0) * lead;
+
+        const prevX = rp.x;
+        const prevY = rp.y;
+        const dx = goalX - rp.x;
+        const dy = goalY - rp.y;
         const dist = Math.hypot(dx, dy);
         if (dist > 6) {
-          rp.x = rp.targetX;
-          rp.y = rp.targetY;
+          rp.x = goalX;
+          rp.y = goalY;
         } else {
-          rp.x += dx * k;
-          rp.y += dy * k;
+          rp.x += dx * posAlpha;
+          rp.y += dy * posAlpha;
         }
+
         let diff = rp.targetRotY - rp.rotY;
         while (diff > Math.PI) diff -= Math.PI * 2;
         while (diff < -Math.PI) diff += Math.PI * 2;
-        rp.rotY += diff * k;
+        rp.rotY += diff * rotAlpha;
 
-        if (rp.moving || dist > 0.04) {
-          rp.walkPhase = (rp.walkPhase || 0) + dt * 13;
+        const visualSpeed = dt > 0 ? Math.hypot(rp.x - prevX, rp.y - prevY) / dt : 0;
+        if (rp.moving || visualSpeed > 0.35 || dist > 0.05) {
+          const strideRate = Math.max(7, Math.min(18, visualSpeed * 3.0 || 12));
+          rp.walkPhase = (rp.walkPhase || 0) + dt * strideRate;
         } else {
           rp.walkPhase = 0;
         }
@@ -966,6 +1077,7 @@
         profile.shirtColor = patch.shirtColor;
       }
       saveProfile(profile);
+      profileDirty = true;
       lastPoseKey = ''; // força reenvio do perfil na presença
       return Object.assign({}, profile);
     }
