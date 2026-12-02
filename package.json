@@ -1,12 +1,60 @@
 {
   "name": "vale-dourado",
+  "productName": "Cherpy",
   "version": "1.0.0",
-  "description": "Vale Dourado — Simulador de Fazenda Stylized 3D / Cozy Fantasy 360° para navegador (WebGL + Canvas)",
+  "description": "Cherpy (Vale Dourado) — Simulador de Fazenda Stylized 3D / Cozy Fantasy 360° Co-op",
+  "main": "electron/main.js",
   "private": true,
   "scripts": {
     "start": "node scripts/server.js",
     "dev": "node scripts/server.js",
+    "desktop": "electron .",
+    "dist:mac": "electron-builder --mac dmg",
+    "dist:mac:universal": "electron-builder --mac dmg --universal",
     "test": "node tests/test_state.js && node tests/test_cart.js && node tests/test_horse.js && node tests/test_multiplayer.js && node tests/test_browser_smoke.js"
+  },
+  "build": {
+    "appId": "com.cherpy.valedourado",
+    "productName": "Cherpy",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "index.html",
+      "style.css",
+      "src/**/*",
+      "assets/**/*",
+      "electron/**/*"
+    ],
+    "mac": {
+      "category": "public.app-category.simulation-games",
+      "icon": "build/icon.png",
+      "identity": null,
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64"
+          ]
+        }
+      ]
+    },
+    "dmg": {
+      "title": "Cherpy — Vale Dourado",
+      "contents": [
+        {
+          "x": 140,
+          "y": 170
+        },
+        {
+          "x": 400,
+          "y": 170,
+          "type": "link",
+          "path": "/Applications"
+        }
+      ]
+    }
   },
   "keywords": [
     "cozy-fantasy",
@@ -18,5 +66,9 @@
   ],
   "engines": {
     "node": ">=18.0.0"
+  },
+  "devDependencies": {
+    "electron": "^45.6.0",
+    "electron-builder": "^26.18.0"
   }
 }

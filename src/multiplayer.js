@@ -269,6 +269,17 @@
     if (!norm) return '';
     try {
       if (typeof window !== 'undefined' && window.location) {
+        const host = window.location.hostname || '';
+        const isLocal = host === '127.0.0.1' || host === 'localhost' || window.location.protocol === 'file:';
+        if (isLocal) {
+          const pub = window.CHERPY_PUBLIC_URL || '';
+          if (pub) {
+            const url = new URL(pub);
+            url.searchParams.set('sala', norm);
+            return url.toString();
+          }
+          return norm;
+        }
         const url = new URL(window.location.href);
         url.searchParams.set('sala', norm);
         return url.toString();

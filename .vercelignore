@@ -1,0 +1,14 @@
+# Arquivos não utilizados em produção na Vercel (mantém o deploy web leve ~11 MB)
+Pacotes/
+dist/
+build/
+electron/
+scripts/
+tests/
+node_modules/
+introduction.pdf
+README.md
+*.dmg
+*.zip
+*.log
+
