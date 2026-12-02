@@ -7291,6 +7291,13 @@
           bindShadowAndDraw(meshes.char_torso, shadowFBO.sLoc, [h.x + 0.5, hGy, h.y + 0.5], [1, 1, 1], h.rotY !== undefined ? h.rotY : (dirToRotY[h.dir] || 0));
           bindShadowAndDraw(meshes.char_hat, shadowFBO.sLoc, [h.x + 0.5, hGy, h.y + 0.5]);
         }
+        for (const rp of (runtime && runtime.remotePlayers) || []) {
+          const rl = liftAt(rp.x, rp.y);
+          if (!isBoxVisible(rp.x, rl - 0.2, rp.y, rp.x + 1, rl + 1.7, rp.y + 1, lightPlanes)) continue;
+          const rGy = Math.max(0, getPlayerWalkHeight(rp.x + 0.5, rp.y + 0.5, state.tiles));
+          bindShadowAndDraw(meshes.char_torso, shadowFBO.sLoc, [rp.x + 0.5, rGy, rp.y + 0.5], [1, 1, 1], rp.rotY !== undefined ? rp.rotY : (dirToRotY[rp.dir] || 0));
+          bindShadowAndDraw(meshes.char_hat, shadowFBO.sLoc, [rp.x + 0.5, rGy, rp.y + 0.5]);
+        }
         for (const ani of Object.values(state.animalStates || {})) {
           const amesh = meshes[`animal_${ani.species}`];
           if (!amesh || ani.inside) continue;
@@ -7752,6 +7759,27 @@
           hasHat: true,
           hasPack: false,
           toolMesh
+        });
+      }
+
+      // 5-ter. Jogadores remotos conectados na mesma fazenda (Multijogador Firebase)
+      for (const rp of (runtime && runtime.remotePlayers) || []) {
+        const rl = liftAt(rp.x, rp.y);
+        if (!isBoxVisible(rp.x, rl - 0.2, rp.y, rp.x + 1, rl + 1.8, rp.y + 1, viewPlanes, eye, CULL_DIST)) continue;
+        const rx = rp.x + 0.5, rz = rp.y + 0.5;
+        const ry = Math.max(0, getPlayerWalkHeight(rx, rz, state.tiles)) + (rp.ridingHorse ? 0.55 : 0);
+        const heldDef = rp.heldItem ? ITEMS[rp.heldItem] : null;
+        const rpToolMesh = (heldDef && heldDef.category === 'tool')
+          ? (meshes[`tool_${heldDef.toolType}`] || null)
+          : (heldDef && heldDef.category === 'seed')
+            ? (meshes.fp_seed_bag || null)
+            : null;
+        drawCharacter3D(rx, ry, rz, rp.rotY !== undefined ? rp.rotY : (dirToRotY[rp.dir] || 0), rp.moving ? (rp.walkPhase || 0) : 0, rp.swingTimer || 0, {
+          shirt: hexToRgb(rp.shirtColor || '#3c77b8'),
+          hair: hexToRgb(rp.hairColor || '#5e391b'),
+          hasHat: true,
+          hasPack: true,
+          toolMesh: rpToolMesh
         });
       }
 

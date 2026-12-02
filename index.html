@@ -5,7 +5,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Cherpy</title>
-  <link rel="stylesheet" href="style.css?v=menu3" />
+  <link rel="stylesheet" href="style.css?v=mp1" />
 </head>
 
 <body>
@@ -33,6 +33,7 @@
         <button id="btn-craft" class="mini-btn" title="Fabricação (C)">🔨</button>
         <button id="btn-map-info" class="mini-btn" title="Diário e Relações (Tab)">📖</button>
         <button id="btn-studio" class="mini-btn" title="Estúdio 3D (G)">🎲</button>
+        <button id="btn-multiplayer" class="mini-btn" title="Multijogador Online (Fazenda na Nuvem)">🌐</button>
         <button id="btn-pause" class="mini-btn" title="Menu de Pausa e Sensibilidade (ESC)">⏸️</button>
       </div>
     </aside>
@@ -43,6 +44,7 @@
         <span id="hud-location">Fazenda Sol Nascente</span>
         <span id="hud-compass" class="compass-pill" title="Direção do Olhar">S • 180°</span>
         <span id="hud-fps" class="compass-pill fps-pill hidden" title="Quadros por segundo (F3)">-- FPS</span>
+        <button id="hud-mp-pill" class="compass-pill mp-pill hidden" type="button" title="Fazenda Compartilhada Online (clique para abrir)">🌐 Online</button>
       </div>
       <div id="hud-tip">WASD mover • Espaço pular • Esq usar • Dir/E interagir • ESC pausa</div>
     </aside>
@@ -118,6 +120,14 @@
       </div>
     </div>
 
+    <!-- Chat rápido Multijogador (tecla T quando online) -->
+    <aside id="mp-chat-box" class="mp-chat-box hidden" aria-label="Chat da fazenda">
+      <div id="mp-chat-feed" class="mp-chat-feed"></div>
+      <form id="mp-chat-form" class="mp-chat-form hidden">
+        <input id="mp-chat-input" type="text" maxlength="140" placeholder="Mensagem para a fazenda... (Enter envia, ESC cancela)" autocomplete="off" />
+      </form>
+    </aside>
+
     <!-- Notificações / Toasts -->
     <div id="toast-container" aria-live="polite"></div>
   </div>
@@ -136,8 +146,9 @@
   <script src="src/models_food.js?v=vale7"></script>
   <script src="src/models_nature.js?v=vale7"></script>
   <script src="src/models_tripo.js?v=vale7"></script>
-  <script src="src/renderer3d.js?v=helpers1"></script>
-  <script src="src/game.js?v=helpers1"></script>
+  <script src="src/renderer3d.js?v=mp1"></script>
+  <script src="src/multiplayer.js?v=mp1"></script>
+  <script src="src/game.js?v=mp1"></script>
 </body>
 
 </html>

@@ -2350,3 +2350,191 @@ body.photo-mode #dialogue-box { display: none !important; }
     grid-template-columns: 1fr;
   }
 }
+
+/* ==================== MULTIJOGADOR ONLINE (FIREBASE CO-OP) ==================== */
+
+.mp-pill {
+  background: linear-gradient(180deg, rgba(35, 110, 62, 0.92), rgba(22, 74, 42, 0.94));
+  border-color: rgba(128, 240, 160, 0.65);
+  color: #e6ffed;
+  cursor: pointer;
+  font-weight: 800;
+  pointer-events: auto;
+  transition: transform 0.12s ease, filter 0.12s ease;
+}
+
+.mp-pill:hover {
+  filter: brightness(1.12);
+  transform: translateY(-1px);
+}
+
+.mp-pill.connecting {
+  background: rgba(140, 96, 20, 0.9);
+  border-color: rgba(255, 214, 102, 0.7);
+  color: #fff6d6;
+}
+
+.mp-chat-box {
+  position: fixed;
+  left: 16px;
+  bottom: 92px;
+  width: min(360px, calc(100vw - 32px));
+  z-index: 25;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.mp-chat-feed {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 160px;
+  overflow: hidden;
+}
+
+.mp-chat-line {
+  background: rgba(17, 11, 7, 0.72);
+  border: 1px solid rgba(245, 184, 46, 0.22);
+  border-radius: 8px;
+  padding: 5px 9px;
+  font-size: 12px;
+  line-height: 1.35;
+  color: #f7e9cc;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.65);
+  backdrop-filter: blur(4px);
+  word-break: break-word;
+}
+
+.mp-chat-author {
+  font-weight: 900;
+  margin-right: 5px;
+}
+
+.mp-chat-form {
+  pointer-events: auto;
+  display: flex;
+}
+
+.mp-chat-form input {
+  width: 100%;
+  padding: 8px 11px;
+  border-radius: 10px;
+  border: 2px solid rgba(245, 184, 46, 0.65);
+  background: rgba(16, 10, 6, 0.92);
+  color: #fff5df;
+  font-size: 13px;
+  outline: none;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+.mp-input {
+  padding: 9px 12px;
+  border-radius: 9px;
+  border: 1px solid rgba(245, 184, 46, 0.34);
+  background: rgba(14, 9, 5, 0.8);
+  color: #fff4d8;
+  font-size: 13px;
+  font-weight: 700;
+  outline: none;
+  min-width: 180px;
+}
+
+.mp-input:focus {
+  border-color: #f5b82e;
+  box-shadow: 0 0 0 2px rgba(245, 184, 46, 0.2);
+}
+
+.mp-color-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.mp-color-swatch {
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  border: 2px solid rgba(255, 255, 255, 0.28);
+  cursor: pointer;
+  transition: transform 0.12s ease, border-color 0.12s ease;
+}
+
+.mp-color-swatch:hover {
+  transform: scale(1.1);
+}
+
+.mp-color-swatch.active {
+  border-color: #ffe388;
+  box-shadow: 0 0 0 2px rgba(245, 184, 46, 0.45);
+  transform: scale(1.12);
+}
+
+.mp-code-card {
+  background: linear-gradient(135deg, rgba(28, 56, 36, 0.72), rgba(24, 16, 11, 0.88));
+  border: 1px solid rgba(110, 231, 140, 0.45);
+  border-radius: 14px;
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mp-code-big {
+  font-size: 24px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  color: #9effb8;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.mp-player-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mp-player-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: rgba(20, 12, 8, 0.7);
+  border: 1px solid rgba(245, 184, 46, 0.2);
+  font-size: 13px;
+  color: #f6e7c8;
+}
+
+.mp-player-left {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-weight: 800;
+}
+
+.mp-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  flex-shrink: 0;
+}
+
+.mp-recent-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.mp-status-error {
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: rgba(128, 30, 26, 0.55);
+  border: 1px solid rgba(255, 128, 120, 0.55);
+  color: #ffd8d4;
+  font-size: 13px;
+  line-height: 1.45;
+}

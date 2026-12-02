@@ -5,6 +5,7 @@
   const RANCH = root.ValeDourado.RANCH;
   const CART = root.ValeDourado.CART;
   const HORSE = root.ValeDourado.HORSE;
+  const MULTIPLAYER = root.ValeDourado.MULTIPLAYER || null;
   const {
     TILE_SIZE,
     RENDER_SCALE,
@@ -76,8 +77,14 @@
   const btnBag = document.getElementById('btn-bag');
   const btnCraft = document.getElementById('btn-craft');
   const btnMapInfo = document.getElementById('btn-map-info');
+  const btnMultiplayer = document.getElementById('btn-multiplayer');
   const btnPause = document.getElementById('btn-pause');
   const elCompass = document.getElementById('hud-compass');
+  const elMpPill = document.getElementById('hud-mp-pill');
+  const elMpChatBox = document.getElementById('mp-chat-box');
+  const elMpChatFeed = document.getElementById('mp-chat-feed');
+  const elMpChatForm = document.getElementById('mp-chat-form');
+  const elMpChatInput = document.getElementById('mp-chat-input');
   const btnStudio = document.getElementById('btn-studio');
   const elNews = document.getElementById('hud-news');
   const elMail = document.getElementById('hud-mail');
@@ -244,7 +251,11 @@
     horseMounted: false,
     horseStepped: false,
     horseHoofAcc: 0,
-    horseSettleTimer: 0
+    horseSettleTimer: 0,
+    // Multijogador Firebase (jogadores remotos interpolados + chat rápido)
+    remotePlayers: [],
+    mpChatOpen: false,
+    mpPendingInviteCode: ''
   };
 
   function loadOrInitState() {
@@ -283,6 +294,7 @@
   }
 
   function saveGame(silent = true) {
+    if (mp && mp.isOnline()) mp.savePersonalBackup();
     try {
       const compact = serializeCurrentState({ compact: true });
       localStorage.setItem(STATE.SAVE_KEY, compact);
@@ -512,7 +524,7 @@
   }
 
   function isUiBlocked() {
-    return Boolean(runtime.activeModal || runtime.activeNpcId || runtime.fishing || runtime.passingOut || runtime.photo);
+    return Boolean(runtime.activeModal || runtime.activeNpcId || runtime.fishing || runtime.passingOut || runtime.photo || runtime.mpChatOpen);
   }
 
   function isGameplayActive() {
@@ -1208,12 +1220,126 @@
   }
 
   const PAUSE_TABS = [
-    { id: 'geral',     icon: '⚙️', label: 'Geral',            desc: 'Câmera, interface e atalhos rápidos do jogo' },
-    { id: 'controles', icon: '🎮', label: 'Controles',        desc: 'Sensibilidade do mouse, eixo vertical e mapa de teclas' },
-    { id: 'som',       icon: '🔊', label: 'Som',              desc: 'Volume geral, efeitos sonoros e ambiente do vale' },
-    { id: 'graficos',  icon: '🖥️', label: 'Gráficos',         desc: 'Taxa de quadros, resolução 3D e distância de visão' },
-    { id: 'save',      icon: '💾', label: 'Save & Progresso', desc: 'Salvar no navegador, exportar/importar backup .json' }
+    { id: 'geral',       icon: '⚙️', label: 'Geral',            desc: 'Câmera, interface e atalhos rápidos do jogo' },
+    { id: 'controles',   icon: '🎮', label: 'Controles',        desc: 'Sensibilidade do mouse, eixo vertical e mapa de teclas' },
+    { id: 'som',         icon: '🔊', label: 'Som',              desc: 'Volume geral, efeitos sonoros e ambiente do vale' },
+    { id: 'graficos',    icon: '🖥️', label: 'Gráficos',         desc: 'Taxa de quadros, resolução 3D e distância de visão' },
+    { id: 'save',        icon: '💾', label: 'Save & Progresso', desc: 'Salvar no navegador, exportar/importar backup .json' },
+    { id: 'multiplayer', icon: '🌐', label: 'Multijogador',     desc: 'Fazenda compartilhada na nuvem em tempo real (Firebase)' }
   ];
+
+  // -------------------- MULTIJOGADOR ONLINE (FIREBASE REALTIME DB) --------------------
+  const mp = MULTIPLAYER
+    ? MULTIPLAYER.createMultiplayerClient({
+        getState: () => state,
+        onStatusChange: (info) => {
+          renderMpHud(info);
+          if (runtime.activeModal === 'pause' && runtime.pauseTab === 'multiplayer' && runtime.refreshMpPanel) {
+            runtime.refreshMpPanel();
+          }
+        },
+        onWorldUpdated: (ev) => {
+          if (ev.dayChanged) {
+            runtime.helperNav = {};
+            AUDIO.playMorning();
+            showToast(`🌅 Amanheceu na fazenda compartilhada! ${STATE.getSeasonName(state)}, Dia ${state.dayOfSeason}`);
+          }
+          renderHud();
+          renderHotbar();
+        },
+        onClockSync: () => {
+          renderHud();
+        },
+        onPlayerJoined: (rp) => {
+          AUDIO.playCoin();
+          showToast(`🌐 ${rp.name} entrou na fazenda!`);
+        },
+        onPlayerLeft: (rp) => {
+          showToast(`👋 ${rp.name} saiu da fazenda.`);
+        },
+        onChatMessage: (msg) => {
+          renderMpChatFeed();
+          if (msg.uid !== (mp && mp.getStatus().uid)) {
+            AUDIO.playClick();
+          }
+        }
+      })
+    : null;
+
+  root.ValeDourado.GAME_MP = mp;
+
+  function markMpDirty(reason = 'action', immediate = false) {
+    if (mp && mp.isOnline()) mp.markWorldDirty(reason, immediate);
+  }
+
+  function renderMpHud(info = mp ? mp.getStatus() : null) {
+    if (!elMpPill) return;
+    if (!info || (info.status !== 'online' && info.status !== 'connecting')) {
+      elMpPill.classList.add('hidden');
+      elMpPill.classList.remove('connecting');
+      if (elMpChatBox) elMpChatBox.classList.add('hidden');
+      return;
+    }
+    elMpPill.classList.remove('hidden');
+    if (info.status === 'connecting') {
+      elMpPill.classList.add('connecting');
+      elMpPill.textContent = '🌐 Conectando...';
+    } else {
+      elMpPill.classList.remove('connecting');
+      const n = Math.max(1, info.onlineCount || 1);
+      elMpPill.textContent = `🌐 ${info.roomCode} • ${n} online`;
+      elMpPill.title = `Fazenda compartilhada (${info.roomName}) • Aperte T para conversar ou clique para gerenciar`;
+      if (elMpChatBox) elMpChatBox.classList.remove('hidden');
+      renderMpChatFeed();
+    }
+  }
+
+  function renderMpChatFeed() {
+    if (!elMpChatFeed || !mp) return;
+    const msgs = mp.getChatMessages().slice(-5);
+    elMpChatFeed.innerHTML = '';
+    for (const m of msgs) {
+      const line = document.createElement('div');
+      line.className = 'mp-chat-line';
+      const author = document.createElement('span');
+      author.className = 'mp-chat-author';
+      author.style.color = m.color || '#ffe394';
+      author.textContent = `${m.name || 'Fazendeiro'}:`;
+      const body = document.createElement('span');
+      body.textContent = m.text || '';
+      line.appendChild(author);
+      line.appendChild(body);
+      elMpChatFeed.appendChild(line);
+    }
+  }
+
+  function openMpChat() {
+    if (!mp || !mp.isOnline() || !elMpChatForm || !elMpChatInput) return;
+    releasePointerLock();
+    runtime.mpChatOpen = true;
+    elMpChatForm.classList.remove('hidden');
+    elMpChatInput.value = '';
+    elMpChatInput.focus();
+  }
+
+  function closeMpChat(resumeLock = true) {
+    runtime.mpChatOpen = false;
+    if (elMpChatForm) elMpChatForm.classList.add('hidden');
+    if (elMpChatInput) elMpChatInput.blur();
+    if (resumeLock && !runtime.activeModal) requestGameplayPointerLock();
+  }
+
+  async function copyTextToClipboard(text, okMsg) {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        showToast(okMsg || 'Copiado!');
+        return true;
+      }
+    } catch (_) {}
+    showToast(`Link da sala: ${text}`);
+    return false;
+  }
 
   function openPauseMenu(tabId) {
     const activeTab = PAUSE_TABS.some((t) => t.id === tabId)
@@ -1291,7 +1417,7 @@
 
     const sideFooter = document.createElement('div');
     sideFooter.className = 'vg-side-hint';
-    sideFooter.textContent = 'ESC voltar ao jogo • 1–5 trocar aba';
+    sideFooter.textContent = 'ESC voltar ao jogo • 1–6 trocar aba';
     sidebar.appendChild(sideFooter);
 
     // -------- ÁREA PRINCIPAL (CONTEÚDO DA ABA) --------
@@ -1933,6 +2059,298 @@
           resetFarmBtn
         ));
       }
+
+      // ==================== ABA: MULTIJOGADOR (FIREBASE NUVEM) ====================
+      else if (tabId === 'multiplayer') {
+        runtime.refreshMpPanel = () => {
+          if (runtime.activeModal === 'pause' && runtime.pauseTab === 'multiplayer') {
+            renderStage('multiplayer');
+          }
+        };
+
+        if (!mp) {
+          const msg = document.createElement('div');
+          msg.className = 'mp-status-error';
+          msg.textContent = 'Módulo de multijogador indisponível.';
+          body.appendChild(msg);
+        } else {
+          const info = mp.getStatus();
+          const prof = mp.getProfile();
+
+          if (info.lastError) {
+            const errBox = document.createElement('div');
+            errBox.className = 'mp-status-error';
+            errBox.textContent = `⚠️ ${info.lastError}`;
+            body.appendChild(errBox);
+          }
+
+          // Perfil do jogador (nome + cor da camisa)
+          const gProf = document.createElement('div');
+          gProf.className = 'vg-group-label';
+          gProf.textContent = 'SEU PERFIL NA FAZENDA';
+          body.appendChild(gProf);
+
+          const nameInput = document.createElement('input');
+          nameInput.type = 'text';
+          nameInput.maxLength = 18;
+          nameInput.className = 'mp-input';
+          nameInput.placeholder = 'Seu nome (ex.: Marco, Ana)';
+          nameInput.value = prof.name || '';
+          nameInput.addEventListener('change', () => {
+            mp.updateProfile({ name: nameInput.value });
+          });
+          body.appendChild(makeSettingRow(
+            '🪪 Nome do Jogador',
+            'Aparece acima do seu personagem em 3D e nas mensagens do chat (tecla T).',
+            nameInput
+          ));
+
+          const colorRow = document.createElement('div');
+          colorRow.className = 'mp-color-row';
+          const currentShirt = (state.player && state.player.shirtColor) || prof.shirtColor || SHIRT_COLORS[0];
+          for (const col of SHIRT_COLORS) {
+            const sw = document.createElement('button');
+            sw.type = 'button';
+            sw.className = `mp-color-swatch${currentShirt === col ? ' active' : ''}`;
+            sw.style.background = col;
+            sw.title = 'Escolher cor da camisa';
+            sw.addEventListener('click', () => {
+              AUDIO.playClick();
+              STATE.setShirtColor(state, col);
+              mp.updateProfile({ shirtColor: col });
+              renderStage('multiplayer');
+            });
+            colorRow.appendChild(sw);
+          }
+          body.appendChild(makeSettingRow(
+            '👕 Cor da Camisa',
+            'Diferencia você e seus amigos andando pela fazenda.',
+            colorRow
+          ));
+
+          if (info.status === 'online') {
+            const gRoom = document.createElement('div');
+            gRoom.className = 'vg-group-label';
+            gRoom.textContent = 'FAZENDA COMPARTILHADA ATIVA (NUVEM)';
+            body.appendChild(gRoom);
+
+            const codeCard = document.createElement('div');
+            codeCard.className = 'mp-code-card';
+            codeCard.innerHTML = `
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+                <div>
+                  <div class="vg-setting-desc">CÓDIGO DA SALA • ${info.roomName}</div>
+                  <div class="mp-code-big">${info.roomCode}</div>
+                </div>
+                <span class="shop-vac-pill ok">🟢 ${info.onlineCount} online ${info.isHost ? '• 👑 Anfitrião do relógio' : ''}</span>
+              </div>
+              <div class="vg-setting-desc">Envie o link de convite no WhatsApp — a fazenda fica salva na nuvem, então sua namorada ou amigos podem entrar e cuidar da fazenda mesmo quando você estiver offline!</div>
+            `;
+
+            const roomActions = document.createElement('div');
+            roomActions.className = 'vg-inline-actions';
+            roomActions.style.justifyContent = 'flex-start';
+
+            const copyLinkBtn = document.createElement('button');
+            copyLinkBtn.type = 'button';
+            copyLinkBtn.className = 'game-btn green';
+            copyLinkBtn.textContent = '🔗 Copiar Link de Convite';
+            copyLinkBtn.addEventListener('click', () => {
+              AUDIO.playClick();
+              copyTextToClipboard(info.inviteUrl, `🔗 Link copiado! Mande para entrar em ${info.roomCode}`);
+            });
+
+            const copyCodeBtn = document.createElement('button');
+            copyCodeBtn.type = 'button';
+            copyCodeBtn.className = 'game-btn secondary';
+            copyCodeBtn.textContent = `📋 Copiar Código (${info.roomCode})`;
+            copyCodeBtn.addEventListener('click', () => {
+              AUDIO.playClick();
+              copyTextToClipboard(info.roomCode, `📋 Código ${info.roomCode} copiado!`);
+            });
+
+            const syncNowBtn = document.createElement('button');
+            syncNowBtn.type = 'button';
+            syncNowBtn.className = 'game-btn secondary';
+            syncNowBtn.textContent = '☁️ Salvar na Nuvem';
+            syncNowBtn.addEventListener('click', async () => {
+              AUDIO.playClick();
+              const ok = await mp.flushWorldSync('manual');
+              showToast(ok ? '☁️ Fazenda salva na nuvem!' : 'Não foi possível sincronizar agora.');
+            });
+
+            const leaveBtn = document.createElement('button');
+            leaveBtn.type = 'button';
+            leaveBtn.className = 'game-btn danger';
+            leaveBtn.textContent = '🚪 Sair da Sala';
+            leaveBtn.addEventListener('click', async () => {
+              AUDIO.playClick();
+              await mp.leaveRoom();
+              runtime.remotePlayers = [];
+              showToast('Você saiu da fazenda compartilhada.');
+              renderStage('multiplayer');
+            });
+
+            roomActions.appendChild(copyLinkBtn);
+            roomActions.appendChild(copyCodeBtn);
+            roomActions.appendChild(syncNowBtn);
+            roomActions.appendChild(leaveBtn);
+            codeCard.appendChild(roomActions);
+            body.appendChild(codeCard);
+
+            const gPlayers = document.createElement('div');
+            gPlayers.className = 'vg-group-label';
+            gPlayers.textContent = `JOGADORES ONLINE (${info.onlineCount})`;
+            body.appendChild(gPlayers);
+
+            const plist = document.createElement('div');
+            plist.className = 'mp-player-list';
+            for (const p of info.players) {
+              const row = document.createElement('div');
+              row.className = 'mp-player-row';
+              const isMe = p.uid === info.uid;
+              const isHostP = p.uid === info.hostUid;
+              row.innerHTML = `
+                <div class="mp-player-left">
+                  <span class="mp-dot" style="background:${p.shirtColor || '#c94c38'}"></span>
+                  <span>${p.name || 'Fazendeiro'}${isMe ? ' (Você)' : ''}</span>
+                </div>
+                <span class="vg-setting-desc">${isHostP ? '👑 Anfitrião' : '🌾 Online'}</span>
+              `;
+              plist.appendChild(row);
+            }
+            body.appendChild(plist);
+
+            const tipChat = document.createElement('div');
+            tipChat.className = 'vg-setting-desc';
+            tipChat.textContent = '💬 Dica: Aperte a tecla T durante o jogo para abrir o chat rápido da fazenda. Itens podem ser compartilhados pelo Baú da Casa ou pela Carroça!';
+            body.appendChild(tipChat);
+          } else {
+            const gCreate = document.createElement('div');
+            gCreate.className = 'vg-group-label';
+            gCreate.textContent = 'CRIAR OU ENTRAR EM UMA FAZENDA NA NUVEM';
+            body.appendChild(gCreate);
+
+            const createWrap = document.createElement('div');
+            createWrap.className = 'vg-inline-actions';
+            const customCodeInput = document.createElement('input');
+            customCodeInput.type = 'text';
+            customCodeInput.maxLength = 24;
+            customCodeInput.className = 'mp-input';
+            customCodeInput.placeholder = 'Código opcional (ex.: MARCO-ANA)';
+            const createBtn = document.createElement('button');
+            createBtn.type = 'button';
+            createBtn.className = 'game-btn green';
+            createBtn.textContent = info.status === 'connecting' ? '⏳ Conectando...' : '🌱 Criar Fazenda na Nuvem';
+            createBtn.disabled = info.status === 'connecting';
+            createBtn.addEventListener('click', async () => {
+              AUDIO.playClick();
+              const nm = nameInput.value.trim() || 'Fazendeiro';
+              const res = await mp.createRoom({
+                code: customCodeInput.value.trim(),
+                name: nm,
+                shirtColor: (state.player && state.player.shirtColor) || prof.shirtColor,
+                state
+              });
+              if (res.ok) {
+                AUDIO.playFishCatch();
+                showToast(`🌐 Fazenda ${res.roomCode} pronta na nuvem! Copie o link para convidar.`);
+                renderStage('multiplayer');
+              } else {
+                showToast(res.message || 'Erro ao criar sala.');
+                renderStage('multiplayer');
+              }
+            });
+            createWrap.appendChild(customCodeInput);
+            createWrap.appendChild(createBtn);
+            body.appendChild(makeSettingRow(
+              '🌱 Compartilhar Minha Fazenda Atual',
+              'Envia sua fazenda atual para o Firebase e gera um código/link para jogar junto.',
+              createWrap
+            ));
+
+            const joinWrap = document.createElement('div');
+            joinWrap.className = 'vg-inline-actions';
+            const joinCodeInput = document.createElement('input');
+            joinCodeInput.type = 'text';
+            joinCodeInput.maxLength = 24;
+            joinCodeInput.className = 'mp-input';
+            joinCodeInput.placeholder = 'Código da sala (ex.: VALE-4829)';
+            if (runtime.mpPendingInviteCode) {
+              joinCodeInput.value = runtime.mpPendingInviteCode;
+            }
+            const joinBtn = document.createElement('button');
+            joinBtn.type = 'button';
+            joinBtn.className = 'game-btn green';
+            joinBtn.textContent = info.status === 'connecting' ? '⏳ Entrando...' : '🤝 Entrar na Fazenda';
+            joinBtn.disabled = info.status === 'connecting';
+            joinBtn.addEventListener('click', async () => {
+              AUDIO.playClick();
+              const nm = nameInput.value.trim() || 'Fazendeiro';
+              const res = await mp.joinRoom(joinCodeInput.value.trim(), {
+                name: nm,
+                shirtColor: (state.player && state.player.shirtColor) || prof.shirtColor,
+                state
+              });
+              if (res.ok) {
+                runtime.mpPendingInviteCode = '';
+                AUDIO.playFishCatch();
+                renderHud();
+                renderHotbar();
+                showToast(`🌾 Conectado à fazenda ${res.roomCode}!`);
+                closeModal(true);
+              } else {
+                showToast(res.message || 'Não foi possível entrar na sala.');
+                renderStage('multiplayer');
+              }
+            });
+            joinWrap.appendChild(joinCodeInput);
+            joinWrap.appendChild(joinBtn);
+            body.appendChild(makeSettingRow(
+              '🤝 Entrar com Código de Convite',
+              'Você entra com sua própria mochila e compartilha a fazenda, animais, ouro e plantações.',
+              joinWrap
+            ));
+
+            if (prof.recentRooms && prof.recentRooms.length) {
+              const gRec = document.createElement('div');
+              gRec.className = 'vg-group-label';
+              gRec.textContent = 'FAZENDAS RECENTES (1 CLIQUE)';
+              body.appendChild(gRec);
+
+              const recRow = document.createElement('div');
+              recRow.className = 'mp-recent-list';
+              for (const r of prof.recentRooms) {
+                const rb = document.createElement('button');
+                rb.type = 'button';
+                rb.className = 'game-btn secondary';
+                rb.textContent = `🌾 ${r.code}${r.label && r.label !== r.code ? ` (${r.label})` : ''}`;
+                rb.addEventListener('click', async () => {
+                  AUDIO.playClick();
+                  const nm = nameInput.value.trim() || 'Fazendeiro';
+                  const res = await mp.joinRoom(r.code, {
+                    name: nm,
+                    shirtColor: (state.player && state.player.shirtColor) || prof.shirtColor,
+                    state
+                  });
+                  if (res.ok) {
+                    AUDIO.playFishCatch();
+                    renderHud();
+                    renderHotbar();
+                    showToast(`🌾 De volta à fazenda ${res.roomCode}!`);
+                    closeModal(true);
+                  } else {
+                    showToast(res.message || 'Sala não encontrada.');
+                    renderStage('multiplayer');
+                  }
+                });
+                recRow.appendChild(rb);
+              }
+              body.appendChild(recRow);
+            }
+          }
+        }
+      }
     }
 
     renderStage(activeTab);
@@ -2109,6 +2527,7 @@
       const res = STATE.buyItem(state, itemId, qty);
       if (res.ok) {
         AUDIO.playCoin();
+        markMpDirty('buy');
         renderHud();
         renderHotbar();
         openShopModal('buy');
@@ -2425,6 +2844,7 @@
             if (res.ok) {
               AUDIO.playCoin();
               AUDIO.playAnimalSound(species);
+              markMpDirty('buy_animal');
               showToast(`${def.emoji} ${res.animal.name} (${RANCH.sexLabel(res.animal)}) foi para o seu abrigo!`);
               renderHud();
               openShopModal('animals');
@@ -2499,6 +2919,7 @@
             const res = STATE.purchaseUpgrade(state, upg.id);
             if (res.ok) {
               AUDIO.playFishCatch();
+              markMpDirty('upgrade');
               showToast(`${upg.name} adquirido!`);
               renderHud();
               renderHotbar();
@@ -2725,6 +3146,7 @@
               AUDIO.playFishCatch();
               showToast(`🧑‍🌾 ${def.name} foi contratado e já está indo para a lavoura!`);
               saveGame(true);
+              markMpDirty('hire_helper');
               renderHud();
               openShopModal('helpers');
             } else {
@@ -3043,6 +3465,7 @@
         const res = STATE.shipSlot(state, i);
         if (res.ok) {
           AUDIO.playCoin();
+          markMpDirty('ship');
           renderHotbar();
           openShippingModal();
         }
@@ -3764,7 +4187,8 @@
       chestGrid.appendChild(makeSlotCell(slot, () => {
         if (!slot) return;
         const res = STATE.moveFromStorage(state, i);
-        if (!res.ok && res.message) showToast(res.message);
+        if (res.ok) markMpDirty('storage');
+        else if (res.message) showToast(res.message);
         renderHotbar();
         openStorageModal();
       }, slot ? `${ITEMS[slot.id].name} — clique para pegar` : ''));
@@ -3781,7 +4205,8 @@
       invGrid.appendChild(makeSlotCell(slot, () => {
         if (!slot) return;
         const res = STATE.moveToStorage(state, i);
-        if (!res.ok && res.message) showToast(res.message);
+        if (res.ok) markMpDirty('storage');
+        else if (res.message) showToast(res.message);
         renderHotbar();
         openStorageModal();
       }, slot ? `${ITEMS[slot.id].name} — clique para guardar` : ''));
@@ -4012,6 +4437,7 @@
     runtime.cam.pitch = -0.10;
     syncCameraAngles();
     saveGame(true);
+    markMpDirty('new_day', true);
     AUDIO.playMorning();
     renderHud();
     renderHotbar();
@@ -4379,6 +4805,7 @@
           spawnParticles(ani.x, ani.y, '#ff73a8', 7);
           const heartTag = res.firstPetToday ? ' 💕 +1' : '';
           spawnFloatingText(ani.x, ani.y, `${res.name}: ${res.soundText}${heartTag}`, '#ffb3d1');
+          markMpDirty('pet');
           if (res.energyGain > 0) renderHud();
           return true;
         }
@@ -4462,6 +4889,7 @@
         AUDIO.playHarvest();
         spawnParticles(tx, ty, res.product ? '#fff3d6' : '#ffe47a', 6);
         spawnFloatingText(tx, ty, `+1 ${ITEMS[res.itemId].name}${res.quality > 0 ? ' ★' : ''}`, '#d9ff8f');
+        markMpDirty('forage');
         renderHotbar();
         return true;
       } else if (res && res.reason === 'inventory_full') {
@@ -4479,6 +4907,7 @@
         AUDIO.playHarvest();
         spawnParticles(tx, ty, CROPS[res.itemId].color, 8);
         spawnFloatingText(tx, ty, `+${res.qty} ${ITEMS[res.itemId].name}${res.quality > 0 ? ' ★' : ''}`, '#b4ff7a');
+        markMpDirty('harvest');
         renderHotbar();
         return true;
       } else if (res && res.reason === 'inventory_full') {
@@ -4606,6 +5035,9 @@
       spawnFloatingText(tx, ty, `+${res.qty} ${ITEMS[res.itemId].name}`, '#b4ff7a');
     }
 
+    if (res.action !== 'eat' && res.action !== 'start_fishing') {
+      markMpDirty(res.action || 'use');
+    }
     renderHud();
     renderHotbar();
   }
@@ -5536,8 +5968,9 @@
 
         nav.workTimer -= dt;
         if (nav.workTimer <= 0) {
+          const isHostAuth = !mp || !mp.isOnline() || mp.isHost();
           const distPlayer = Math.hypot(h.x - state.player.x, h.y - state.player.y);
-          if (nav.kind === 'harvest') {
+          if (isHostAuth && nav.kind === 'harvest') {
             const res = STATE.helperHarvestPlot(state, h, nav.tx, nav.ty);
             if (res.ok) {
               const itemDef = ITEMS[res.itemId];
@@ -5547,9 +5980,10 @@
                 spawnFloatingText(nav.tx, nav.ty, `🧑‍🌾 +${res.qty} ${itemDef ? itemDef.name : ''} ${destIcon}`, '#c8ff8c');
               }
               if (distPlayer < 14) AUDIO.playHarvest();
+              markMpDirty('helper_harvest');
               renderHud();
             }
-          } else if (nav.kind === 'plant') {
+          } else if (isHostAuth && nav.kind === 'plant') {
             const res = STATE.helperPlantPlot(state, h, nav.tx, nav.ty);
             if (res.ok) {
               const cropItem = ITEMS[res.cropId];
@@ -5558,6 +5992,7 @@
                 spawnFloatingText(nav.tx, nav.ty, `🌱 ${cropItem ? cropItem.name : 'Plantado'}`, '#ffe89e');
               }
               if (distPlayer < 14) AUDIO.playPlant();
+              markMpDirty('helper_plant');
               renderHotbar();
             }
           }
@@ -6180,6 +6615,35 @@
     updateJumpAndViewmodel(dt);
     updateCameraSmoothing(dt);
 
+    // Multijogador: interpola jogadores remotos continuamente mesmo com menus abertos
+    if (mp && mp.isOnline()) {
+      mp.stepInterpolation(dt);
+      runtime.remotePlayers = mp.getRemotePlayers();
+      const heldSlotMp = state.inventory[state.selectedSlot];
+      const movingNow = !isUiBlocked() && (
+        runtime.keys.has('KeyW') || runtime.keys.has('KeyS') ||
+        runtime.keys.has('KeyA') || runtime.keys.has('KeyD') ||
+        runtime.keys.has('ArrowUp') || runtime.keys.has('ArrowDown') ||
+        runtime.keys.has('ArrowLeft') || runtime.keys.has('ArrowRight') ||
+        runtime.touchDir.x !== 0 || runtime.touchDir.y !== 0
+      );
+      mp.publishPose({
+        x: state.player.x,
+        y: state.player.y,
+        rotY: is3DView() ? (Math.PI - runtime.cam.yaw) : (state.player.dir === 'left' ? Math.PI / 2 : state.player.dir === 'right' ? -Math.PI / 2 : state.player.dir === 'up' ? Math.PI : 0),
+        dir: state.player.dir,
+        moving: movingNow,
+        walkPhase: runtime.walkPhase,
+        swingTimer: runtime.swingTimer,
+        heldItem: heldSlotMp ? heldSlotMp.id : null,
+        shirtColor: state.player.shirtColor,
+        ridingHorse: !!runtime.horseMounted,
+        pushingCart: !!runtime.cartHeld
+      });
+    } else if (runtime.remotePlayers.length) {
+      runtime.remotePlayers = [];
+    }
+
     if (runtime.fishing) {
       updateFishing(dt);
       return;
@@ -6219,26 +6683,29 @@
     updateHelpers(dt);
     updateAnimals(dt);
 
-    // Relógio do jogo: 10 min a cada 4.2 segundos
-    runtime.timeAccumulator += dt;
-    if (runtime.timeAccumulator >= 4.2) {
-      runtime.timeAccumulator -= 4.2;
-      state.timeMinutes += 10;
-      // Plantas molhadas crescem com o relógio (a rega vale até o próximo amanhecer)
-      const readyNow = STATE.tickCrops(state);
-      if (readyNow.length) announceReadyCrops(readyNow);
-      renderHud();
+    // Relógio do jogo: 10 min a cada 4.2 segundos (no multijogador, apenas o anfitrião avança e transmite o relógio)
+    if (!mp || !mp.isOnline() || mp.isHost()) {
+      runtime.timeAccumulator += dt;
+      if (runtime.timeAccumulator >= 4.2) {
+        runtime.timeAccumulator -= 4.2;
+        state.timeMinutes += 10;
+        // Plantas molhadas crescem com o relógio (a rega vale até o próximo amanhecer)
+        const readyNow = STATE.tickCrops(state);
+        if (readyNow.length) announceReadyCrops(readyNow);
+        if (mp && mp.isOnline()) mp.pushClockTick(state);
+        renderHud();
 
-      // Aviso às 00:00 e desmaio às 02:00 (1560 min)
-      if (state.timeMinutes === 1440) {
-        showToast('Está ficando bem tarde... Melhor ir dormir!');
-      } else if (state.timeMinutes >= 1560) {
-        runtime.passingOut = true;
-        showToast('02:00 — Você caiu no sono de cansaço!');
-        setTimeout(() => {
-          runtime.passingOut = false;
-          performNewDay(true);
-        }, 900);
+        // Aviso às 00:00 e desmaio às 02:00 (1560 min)
+        if (state.timeMinutes === 1440) {
+          showToast('Está ficando bem tarde... Melhor ir dormir!');
+        } else if (state.timeMinutes >= 1560) {
+          runtime.passingOut = true;
+          showToast('02:00 — Você caiu no sono de cansaço!');
+          setTimeout(() => {
+            runtime.passingOut = false;
+            performNewDay(true);
+          }, 900);
+        }
       }
     }
   }
@@ -6458,6 +6925,17 @@
         if (pt) {
           const prefix = aimedH ? '[E] ' : '';
           drawWorldTag(pt.x, pt.y, `${prefix}🧑‍🌾 ${h.name}${h.activity ? ` • ${h.activity}` : ''}`);
+        }
+      }
+    }
+    // Jogadores remotos (Multijogador Online — visíveis de longe para se encontrarem fácil na fazenda!)
+    for (const rp of (runtime.remotePlayers || [])) {
+      const distR = Math.hypot(rp.x - state.player.x, rp.y - state.player.y);
+      if (distR < 45) {
+        const pt = renderer3d.projectToScreen(rp.x + 0.5, groundY(rp.x + 0.5, rp.y + 0.5) + (rp.ridingHorse ? 2.05 : 1.45), rp.y + 0.5);
+        if (pt) {
+          const distTag = distR >= 10 ? ` (${Math.round(distR)}m)` : '';
+          drawWorldTag(pt.x, pt.y, `🌐 ${rp.name || 'Amigo'}${distTag}`);
         }
       }
     }
@@ -6916,6 +7394,28 @@
       });
     }
 
+    for (const rp of (runtime.remotePlayers || [])) {
+      drawQueue.push({
+        sortY: (rp.y + 0.88) * TILE_SIZE,
+        draw: () => {
+          const cx = (rp.x + 0.5) * TILE_SIZE;
+          const cy = (rp.y + 0.88) * TILE_SIZE;
+          SPRITES.drawCharacter(ctx, cx, cy, {
+            dir: rp.dir || 'down',
+            walkPhase: rp.moving ? (rp.walkPhase || 0) : 0,
+            swingPhase: rp.swingTimer || 0,
+            shirtColor: rp.shirtColor || '#3c77b8',
+            hairColor: rp.hairColor || '#5e391b',
+            skinColor: rp.skinColor || '#f5c79e',
+            hasHat: true,
+            hatColor: '#e3b256',
+            sun
+          });
+          drawWorldTag(cx, cy - 58, `🌐 ${rp.name || 'Amigo'}`);
+        }
+      });
+    }
+
     for (const ani of Object.values(state.animalStates || {})) {
       if (ani.inside) continue;
       const def = (ANIMALS && ANIMALS[ani.species]) || { color2d: '#fff', accent2d: '#333' };
@@ -7362,6 +7862,8 @@
       } else if (runtime.activeNpcId) {
         closeDialogue(false);
         openPauseMenu();
+      } else if (runtime.mpChatOpen) {
+        closeMpChat(true);
       } else if (runtime.activeModal === 'pause') {
         closeModal(true);
       } else if (runtime.activeModal) {
@@ -7384,7 +7886,8 @@
         Digit2: 'controles',
         Digit3: 'som',
         Digit4: 'graficos',
-        Digit5: 'save'
+        Digit5: 'save',
+        Digit6: 'multiplayer'
       };
       if (pauseTabKeys[e.code]) {
         e.preventDefault();
@@ -7419,6 +7922,12 @@
     if (e.code === 'F3') {
       e.preventDefault();
       toggleFpsCounter();
+      return;
+    }
+
+    if (e.code === 'KeyT' && mp && mp.isOnline() && !isUiBlocked()) {
+      e.preventDefault();
+      openMpChat();
       return;
     }
 
@@ -7613,6 +8122,29 @@
   }, { passive: true });
 
   // Botões da HUD
+  if (btnMultiplayer) {
+    btnMultiplayer.addEventListener('click', () => {
+      AUDIO.playClick();
+      if (runtime.activeModal === 'pause' && runtime.pauseTab === 'multiplayer') closeModal(true);
+      else openPauseMenu('multiplayer');
+    });
+  }
+  if (elMpPill) {
+    elMpPill.addEventListener('click', () => {
+      AUDIO.playClick();
+      openPauseMenu('multiplayer');
+    });
+  }
+  if (elMpChatForm && elMpChatInput) {
+    elMpChatForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const text = elMpChatInput.value.trim();
+      closeMpChat(true);
+      if (text && mp && mp.isOnline()) {
+        await mp.sendChat(text);
+      }
+    });
+  }
   if (btnPause) {
     btnPause.addEventListener('click', () => {
       AUDIO.playClick();
@@ -7706,13 +8238,42 @@
   // -------------------- INICIALIZAÇÃO E LOOP --------------------
 
   window.addEventListener('resize', resizeCanvas);
-  window.addEventListener('pagehide', () => saveGame(true));
+  window.addEventListener('pagehide', () => {
+    saveGame(true);
+    if (mp && mp.isOnline()) mp.flushWorldSync('pagehide');
+  });
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') saveGame(true);
+    if (document.visibilityState === 'hidden') {
+      saveGame(true);
+      if (mp && mp.isOnline()) mp.flushWorldSync('hidden');
+    }
   });
   resizeCanvas();
   renderHud();
   renderHotbar();
+
+  // Convite por link (?sala=VALE-1234): entra automaticamente se já tiver nome, ou abre tela de Multijogador pronta!
+  if (MULTIPLAYER && mp) {
+    const inviteCode = MULTIPLAYER.getInviteCodeFromUrl();
+    if (inviteCode) {
+      const prof = mp.getProfile();
+      if (prof.name) {
+        mp.joinRoom(inviteCode, { name: prof.name, shirtColor: prof.shirtColor, state }).then((res) => {
+          if (res && res.ok) {
+            renderHud();
+            renderHotbar();
+            showToast(`🌐 Conectado à fazenda compartilhada ${res.roomCode}!`);
+          } else {
+            runtime.mpPendingInviteCode = inviteCode;
+            openPauseMenu('multiplayer');
+          }
+        });
+      } else {
+        runtime.mpPendingInviteCode = inviteCode;
+        openPauseMenu('multiplayer');
+      }
+    }
+  }
 
   if (state.dayTotal === 1 && state.timeMinutes === 360) {
     showToast('Bem-vindo a Vale Dourado! Pressione H para ver o guia.');

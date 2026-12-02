@@ -247,6 +247,7 @@ const scripts = [
   'src/models_nature.js',
   'src/models_tripo.js',
   'src/renderer3d.js',
+  'src/multiplayer.js',
   'src/game.js'
 ];
 // O teste carrega exatamente o que o index.html carrega, na mesma ordem (sem esquecer um arquivo novo)
@@ -643,8 +644,8 @@ assert.strictEqual(elements['modal-overlay'].classList.contains('hidden'), false
 assert.strictEqual(elements['modal-overlay'].classList.contains('modal-fullscreen-menu'), true, 'Pause Menu must open in full-screen videogame mode');
 assert.ok(elements['modal-title'].textContent.includes('Pausado'), 'Modal title must indicate Pause Menu');
 
-// Alternar pelas 5 abas segregadas do menu fullscreen (1=Geral, 2=Controles, 3=Som, 4=Gráficos, 5=Save)
-for (const code of ['Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit1']) {
+// Alternar pelas 6 abas segregadas do menu fullscreen (1=Geral, 2=Controles, 3=Som, 4=Gráficos, 5=Save, 6=Multijogador)
+for (const code of ['Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit1']) {
   dispatch(winListeners, 'keydown', { code, preventDefault: () => {} });
   assert.strictEqual(elements['modal-overlay'].classList.contains('modal-fullscreen-menu'), true, `Pause tab ${code} stays in full-screen mode`);
 }
@@ -1090,6 +1091,35 @@ assert.ok(bootDrawCalls > drawsBefore, 'Frames within the FPS limit must render'
   r3.renderScene(hState, testRuntime, Object.assign({}, hBase, { yaw: Math.atan2(hDx, -hDz), pitch: Math.atan2(hDy, Math.hypot(hDx, hDz)) }));
   const hitH = r3.raycastTarget(480, 300, hState, 7.5);
   assert.ok(hitH && hitH.kind === 'helper' && hitH.helperId === 'ze', `Raycast should pick hired helper (got ${JSON.stringify(hitH)})`);
+}
+
+// Multijogador Firebase: módulo carregado e renderização 3D de jogadores remotos sem erros
+{
+  assert.ok(sandbox.ValeDourado.MULTIPLAYER && sandbox.ValeDourado.GAME_MP, 'MULTIPLAYER and GAME_MP should be loaded in browser');
+  const mpState = sandbox.ValeDourado.STATE.createNewGameState();
+  const mpRuntime = Object.assign({}, testRuntime, {
+    remotePlayers: [
+      {
+        uid: 'friend_1',
+        name: 'Ana',
+        shirtColor: '#8b57b5',
+        hairColor: '#5e391b',
+        skinColor: '#f5c79e',
+        x: mpState.player.x + 1.5,
+        y: mpState.player.y + 2.0,
+        rotY: 0.4,
+        dir: 'down',
+        moving: true,
+        walkPhase: 3.2,
+        swingTimer: 0.15,
+        heldItem: 'watering_can',
+        ridingHorse: false
+      }
+    ]
+  });
+  enabledAttrs.clear();
+  r3.renderScene(mpState, mpRuntime, { mode: 'first', yaw: 0, pitch: -0.1, dist: 9 });
+  r3.renderScene(mpState, mpRuntime, { mode: 'orbit', yaw: 0.3, pitch: -0.45, dist: 10 });
 }
 
 console.log(`Browser + 1st-Person Pointer Lock + PBR V2Fun 3D/360 + GLB test OK: ${Object.keys(ITEMS).length} itens, ${A3D.ASSET_SPECS.length} ativos GLB e ${drawCalls} draw calls!`);
